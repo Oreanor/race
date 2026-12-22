@@ -127,6 +127,14 @@ export function bodyPaint(file: string, placement: THREE.Matrix4, length: number
           float exhaust = smoothstep(0.452, 0.458, -vBody.z)
                         * (1.0 - smoothstep(0.038, 0.042, abs(vBody.x))) * smoothstep(0.061, 0.068, vBody.y);
           floorMask *= 1.0 - exhaust;` : ''}
+          ${file === 'vw-bug.glb' ? `// Leave the exposed running boards in body colour.
+          floorMask *= 1.0 - smoothstep(0.145, 0.16, abs(vBody.x)) * paintBand(vBody.z, -0.164, 0.212);
+          // Follow the inward-facing returns of the wings up to the rolled lip.
+          vec2 axle = vec2(0.080 - vBody.y, (vBody.z > 0.022 ? 0.318 : -0.274) - vBody.z);
+          float depth = abs(vBody.x);
+          float insideArch = step(0.088, depth) * step(length(axle), 0.112);
+          float inward = dot(face.yz, axle) / max(length(face), 1e-14);
+          floorMask = max(floorMask, insideArch * max(step(0.035, inward), step(depth, 0.120)));` : ''}
           // The later matte pass would otherwise restore the original body colour.
           ${matte ? 'paintMatte *= 1.0 - floorMask;' : ''}
           outgoingLight = mix(outgoingLight, vec3(0.004, 0.005, 0.006) * (0.65 + 0.35 * slope), floorMask);

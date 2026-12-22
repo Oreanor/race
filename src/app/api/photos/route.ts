@@ -69,9 +69,12 @@ export async function POST(request: Request) {
   const result = replace
     ? db().prepare(`UPDATE photos SET id=?, taken=?, filter='original', original=?, print=NULL, thumb=?
         WHERE owner=? AND id=? RETURNING slot`).get(id, taken, original, thumb, owner, replace)
-    : db().prepare(`INSERT INTO photos(owner,slot,id,taken,original,thumb)
-        SELECT ?, count(*)+1, ?, ?, ?, ? FROM photos WHERE owner=? HAVING count(*) < ?
-        RETURNING slot`).get(owner, id, taken, original, thumb, owner, PHOTO_LIMIT);
+    : db().prepare(`WITH RECURSIVE slots(slot) AS (
+        SELECT 1 UNION ALL SELECT slot+1 FROM slots WHERE slot < ?
+      ) INSERT INTO photos(owner,slot,id,taken,original,thumb)
+        SELECT ?, slot, ?, ?, ?, ? FROM slots
+        WHERE slot NOT IN (SELECT slot FROM photos WHERE owner=?)
+        ORDER BY slot LIMIT 1 RETURNING slot`).get(PHOTO_LIMIT, owner, id, taken, original, thumb, owner);
   return result ? json({ id, slot: result.slot, taken, filter: 'original' }, 201) : conflict(owner);
 }
 
@@ -94,4 +97,13 @@ export async function PATCH(request: Request) {
   const result = db().prepare('UPDATE photos SET filter=?, print=?, thumb=? WHERE owner=? AND id=?')
     .run(filter, print, thumb, owner, id);
   return result.changes ? json({ filter }) : missing();
+}
+
+export function DELETE(request: Request) {
+  const owner = ownerOf(request);
+  if (!owner) return unauthorized();
+  const id = new URL(request.url).searchParams.get('id');
+  if (!validKey(id)) return invalid();
+  const result = db().prepare('DELETE FROM photos WHERE owner=? AND id=?').run(owner, id);
+  return result.changes ? json(album(owner)) : missing();
 }

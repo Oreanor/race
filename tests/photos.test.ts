@@ -81,6 +81,10 @@ test('registration takes guest photos, devices share progress, stale writes and 
   account.DELETE(request('DELETE', first));
   assert.equal(account.GET(request('GET', first)).status, 401);
   assert.equal(account.GET(request('GET', second)).status, 200);
+  assert.equal(photos.DELETE(request('DELETE', auth, '?id=' + photo.id)).status, 404);
+  assert.equal(photos.DELETE(request('DELETE', first, '?id=' + photo.id)).status, 401);
+  assert.deepEqual(await photos.DELETE(request('DELETE', second, '?id=' + photo.id)).json(), []);
+  assert.equal(get().status, 404);
 });
 
 test('two simultaneous last shots cannot overfill an album, only an explicit current selection can replace a shot', async () => {
@@ -103,4 +107,29 @@ test('two simultaneous last shots cannot overfill an album, only an explicit cur
   assert.equal(after.length, list.length);
   assert.notEqual(after[4].id, old.id);
   assert.deepEqual(after.slice(5), list.slice(5));
+});
+
+test('only the owner can delete a photo, and simultaneous new shots reuse free slots', async () => {
+  const auth = 'Guest ' + randomKey(), jpeg = await frame();
+  const add = () => photos.POST(request('POST', auth, '', jpeg));
+  const first = await (await add()).json();
+  const middle = await (await add()).json();
+  const last = await (await add()).json();
+  const remove = (id: string, key = auth) => photos.DELETE(request('DELETE', key, '?id=' + id));
+  assert.equal(remove(middle.id, '').status, 401);
+  assert.equal(remove('bad').status, 400);
+  assert.equal(remove(middle.id, 'Guest ' + randomKey()).status, 404);
+  assert.equal((await photos.PATCH(request('PATCH', auth, '?id=' + middle.id + '&filter=mono'))).status, 200);
+  const deleted = remove(middle.id);
+  assert.equal(deleted.status, 200);
+  assert.deepEqual(await deleted.json(), [first, last]);
+  assert.equal(photos.GET(request('GET', '', '?share=' + middle.id)).status, 404);
+  assert.equal(photos.GET(request('GET', '', '?share=' + middle.id + '&thumb=1')).status, 404);
+  assert.equal(photos.GET(request('GET', auth, '?original=' + middle.id)).status, 404);
+  const added = await Promise.all([add(), add()]);
+  assert.deepEqual(added.map(r => r.status), [201, 201]);
+  const slots = (await Promise.all(added.map(r => r.json()))).map(p => p.slot).sort();
+  assert.deepEqual(slots, [2, 4]);
+  assert.equal(remove(middle.id).status, 404);
+  assert.equal((await photos.GET(request('GET', auth)).json()).length, 4);
 });

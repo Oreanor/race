@@ -11,9 +11,9 @@ import { METERS_PER_DEGREE, metersBetween } from './meters.ts';
 import { DINO_ID, DRAGON_ID, POLICE_COPTER_ID, MECH_ARM_RANGE, MECH_FLAME_RANGE, MECH_ID, MECH_SALVO_STEP_MS, MECH_SINGLE_ROCKET_MS, trackedOf, mechShotInterval, resolveLoadout, robotVoiceFor } from './mech/MechSpec.ts';
 import { FIGHTER_ID, type FighterImpact } from './Fighter.ts';
 import { UFO_ID } from './events/Invasion.ts';
-import { BATTLE_PAINT } from './events/Battle.ts';
 import { LIZARD_ID } from './Spider.ts';
 import type { HudParticipant } from './offers.ts';
+import { isCityRaider } from './traffic/CityPatrol.ts';
 import { AMBULANCE_ID, FIRE_TRUCK_ID, isEmergencyResponse, isPatrolCar, MISSION_COLORS, PARKED_ATTACK_MS, POLICE_IDS, PURSUIT_ESCAPE_M, TRAFFIC_MARKER_COLORS, WRECK_COSTS } from './tuning.ts';
 import type { GameEngine } from './GameEngine.ts';
 
@@ -334,6 +334,14 @@ export class Combat {
     this.damagePlayer(bumpDamage(impact) * TRAIN_BLOW, 240);
   }
 
+  private roster = new Map<string, HudParticipant>();
+
+  // Simulation teams are relative to the player. Labels follow the faction.
+  private teamColor(hostile: boolean) {
+    const beasts = !!this.game.car && isCityRaider(this.game.car.id);
+    return beasts === hostile ? '#246beb' : '#dc302b';
+  }
+
   hudParticipants(): HudParticipant[] {
     const now = performance.now();
     const distanceTo = (position: Position) => metersBetween(this.game.vehicle.position, position);
@@ -346,25 +354,25 @@ export class Combat {
     const specialIds = new Set(combatants.map(target => target.id));
     const threatIds = this.game.sharedTraffic.hudThreatIds(now);
     for (const [id, until] of this.playerThreats) if (now >= until) this.playerThreats.delete(id);
-    return [
+    const participants: HudParticipant[] = [
       {
         id: 'player',
         name: this.game.playerName || t('you'),
-        color: '#111111',
+        color: this.game.mode === 'arena' || this.game.wanted?.fight ? this.teamColor(false) : '',
         hp: this.game.playerHp,
         maxHp: this.game.playerMaxHp,
         money: Math.floor(this.game.playerMoney),
         wins: this.wins.get('player') ?? 0,
         distance: null,
       },
-      ...combatants.map(target => ({ id: target.id, name: driverLabel(target), color: target.team === 'blue' ? BATTLE_PAINT.blue : BATTLE_PAINT.red,
+      ...combatants.map(target => ({ id: target.id, name: driverLabel(target), color: this.teamColor(target.team !== 'blue'),
         hp: target.hp, maxHp: target.maxHp, money: NaN, wins: NaN, distance: distanceTo(target.position), hostile: target.team !== 'blue' })),
       // other players: their health as they report it; money and wins are their own business
       ...this.game.players.others().map((p) => {
         const distance = distanceTo(p.position);
         const hostile = p.hp > 0 && distance <= PURSUIT_ESCAPE_M && this.playerThreats.has(p.id);
         return {
-          id: `net:${p.id}`, name: p.name, color: PLAYER_MARKER_COLOR, hp: p.hp,
+          id: `net:${p.id}`, name: p.name, color: hostile ? this.teamColor(true) : PLAYER_MARKER_COLOR, hp: p.hp,
           maxHp: vehicleMaxHp(p.car), money: NaN, wins: NaN, distance, hostile,
         };
       }),
@@ -380,7 +388,7 @@ export class Combat {
           return [{
             id: bot.id,
             name: driverLabel(bot),
-            color: police ? MISSION_COLORS.bounty.main : dead ? '#8b9198' : TRAFFIC_MARKER_COLORS[index % TRAFFIC_MARKER_COLORS.length],
+            color: hostile ? this.teamColor(true) : dead ? '#8b9198' : TRAFFIC_MARKER_COLORS[index % TRAFFIC_MARKER_COLORS.length],
             hp: target?.hp ?? bot.car.maxHp,
             maxHp: target?.maxHp ?? bot.car.maxHp,
             money: police ? NaN : bot.money,
@@ -390,10 +398,15 @@ export class Combat {
           }];
         }),
       ...(threatIds.size ? this.game.combatLayer?.extraHealth() ?? [] : []).filter(target => threatIds.has(target.id)).map(target => ({
-        id: target.id, name: driverLabel(target), color: BATTLE_PAINT.red,
+        id: target.id, name: driverLabel(target), color: this.teamColor(true),
         hp: target.hp, maxHp: target.maxHp, money: NaN, wins: NaN, distance: distanceTo(target.position), hostile: true,
       })),
     ];
+    this.roster.clear();
+    for (const participant of participants) {
+      this.roster.set(participant.id, participant);
+    }
+    return participants;
   }
 
   addWin(id: string) {
@@ -658,20 +671,28 @@ export class Combat {
       const invasion = h.id === UFO_ID;
       // a dragon gets its bar once it is down out of its portal; a cloaked saucer shows none
       if (h.hp <= 0 || h.arriving || (!invasion && !h.team) || invasion && this.game.board?.invasion?.pose.hidden) continue;
-      out.push({ id: h.id, name: driverLabel(h), hp: h.hp, maxHp: h.maxHp, ...at(h.id, h.car.id, h.position, h.altitude, invasion) });
+      out.push({ id: h.id, name: driverLabel(h), hp: h.hp, maxHp: h.maxHp,
+        color: this.teamColor(h.team !== 'blue'), ...at(h.id, h.car.id, h.position, h.altitude, invasion) });
     }
     this.game.trafficBots.forEach((bot, index) => {
       if (this.game.isPropBot(bot.id)) return;
       if (layer && !layer.isTargetAlive(bot.id)) return;
       const h = health.get(bot.id);
+      if (h?.team) return; // already included with its team above
       out.push({ id: bot.id, name: driverLabel(bot), hp: h?.hp ?? bot.car.maxHp, maxHp: h?.maxHp ?? bot.car.maxHp,
         color: bot.id === 'wanted' ? MISSION_COLORS.bounty.main : TRAFFIC_MARKER_COLORS[index % TRAFFIC_MARKER_COLORS.length],
         ...at(bot.id, bot.car.id, bot.position, h?.altitude) });
     });
     for (const e of layer?.extraHealth() ?? []) {
-      if ((this.game.board?.surviving || e.id.includes(':k')) && e.hp >= e.maxHp) continue;
+      if (!this.roster.has(e.id) && (this.game.board?.surviving || e.id.includes(':k')) && e.hp >= e.maxHp) continue;
       out.push({ id: e.id, name: driverLabel(e), hp: e.hp, maxHp: e.maxHp,
         color: e.city ? e.color : undefined, ...at(e.id, e.car.id, e.position, e.altitude, e.id === UFO_ID) });
+    }
+    for (const meter of out) {
+      const participant = this.roster.get(meter.id);
+      if (!participant) continue;
+      meter.name = participant.name;
+      meter.color = participant.color;
     }
     return out;
   }

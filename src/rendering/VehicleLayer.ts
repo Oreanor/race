@@ -15,7 +15,7 @@ import { releaseParts, type WreckPiece } from './mech/wreckParts.ts';
 import { WalkerSurface } from './mech/walkerSurface.ts';
 import { RigSurface } from './mech/rigSurface.ts';
 import { DEFAULT_LOADOUT } from '@/game/mech/MechSpec';
-import { aimedHose, hosePoint, type HosePath } from './effects/hoseTrajectory.ts';
+import { aimedHose, directHose, hosePoint, HOSE_TIME_SCALE, type HosePath } from './effects/hoseTrajectory.ts';
 import { WreckFire } from './effects/WreckFire.ts';
 import { blastLight, flicker, glowLights } from './effects/glowLights.ts';
 import { JUDGMENT_DAY } from '../world3d/map/judgmentDay.ts';
@@ -2899,6 +2899,11 @@ export function vehicleLayer(
 
   const carAimRadius = 2.15;
 
+  function hoseTargetMotion(target: { speed?: number; heading: number }) {
+    const speed = target.speed ?? 0;
+    return { e: Math.sin(target.heading) * speed, n: Math.cos(target.heading) * speed };
+  }
+
   /** One ribbon per nozzle. Only the player's water pushes cars. */
   function fireHose(here: Position, carAlt: number, path: HosePath, now: number, nozzle: 'truck' | THREE.Object3D, pushCars = false) {
     const muzzleAt = path.from;
@@ -2916,11 +2921,11 @@ export function vehicleLayer(
     });
     let prevPos = offsetPosition(here, muzzleAt.e, muzzleAt.n);
     let prevAlt = carAlt + muzzleAt.u;
-    const samples = 28;
+    const samples = path.gravity === 0 ? Math.max(28, Math.ceil(Math.hypot(path.velocity.e, path.velocity.n, path.velocity.u) * path.duration / 2)) : 28;
     let duration = path.duration;
     for (let i = 1; i <= samples; i++) {
       const time = path.duration * i / samples;
-      const pt = hosePoint(muzzleAt, path.velocity, time);
+      const pt = hosePoint(muzzleAt, path.velocity, time, path.gravity);
       const at = offsetPosition(here, pt.e, pt.n);
       const alt = carAlt + pt.u;
       const train = resolveTrain(prevPos, prevAlt, at, alt);
@@ -2931,7 +2936,11 @@ export function vehicleLayer(
         duration = time;
         break;
       }
-      const car = burningCars.find((candidate) => Math.hypot(pt.e - candidate.e, pt.n - candidate.n, pt.u - candidate.u) < 1.9);
+      const car = burningCars.find((candidate) => {
+        const motion = path.gravity === 0 && !candidate.target.destroyed ? hoseTargetMotion(candidate.target) : { e: 0, n: 0 };
+        return Math.hypot(pt.e - candidate.e - motion.e * time / HOSE_TIME_SCALE,
+          pt.n - candidate.n - motion.n * time / HOSE_TIME_SCALE, pt.u - candidate.u) < 1.9;
+      });
       if (car) {
         carHit = pt;
         duration = time;
@@ -2963,7 +2972,11 @@ export function vehicleLayer(
     }
     const clip = houseHit ?? trainHit ?? carHit;
     const flatSquared = path.velocity.e ** 2 + path.velocity.n ** 2;
-    if (clip && flatSquared > 1) {
+    if (clip && path.gravity === 0) {
+      const v = path.velocity;
+      const along = (clip.e - muzzleAt.e) * v.e + (clip.n - muzzleAt.n) * v.n + (clip.u - muzzleAt.u) * v.u;
+      duration = Math.max(path.duration / samples, Math.min(path.duration, along / (flatSquared + v.u * v.u)));
+    } else if (clip && flatSquared > 1) {
       const along = (clip.e - muzzleAt.e) * path.velocity.e + (clip.n - muzzleAt.n) * path.velocity.n;
       duration = Math.max(path.duration / samples, Math.min(path.duration, along / flatSquared));
     }
@@ -2975,15 +2988,21 @@ export function vehicleLayer(
       for (const target of targets.values()) {
         if (target.destroyed || target.fighter || target.ufo || !isWheeledCar(target.car.id)) continue;
         const d = eastNorth(here, target.position);
-        const along = ((d.east - muzzleAt.e) * v.e + (d.north - muzzleAt.n) * v.n) / flatSquared;
-        const at = hosePoint(muzzleAt, v, Math.max(0, Math.min(duration, along)));
+        const motion = path.gravity === 0 ? hoseTargetMotion(target) : { e: 0, n: 0 };
+        const ve = v.e - motion.e / HOSE_TIME_SCALE, vn = v.n - motion.n / HOSE_TIME_SCALE;
+        const along = ((d.east - muzzleAt.e) * ve + (d.north - muzzleAt.n) * vn) / (ve * ve + vn * vn || 1);
+        const time = Math.max(0, Math.min(duration, along));
+        const at = hosePoint(muzzleAt, v, time, path.gravity);
         const reach = Math.max(carAimRadius, target.car.length / 2 + 0.6);
-        if ((d.east - at.e) ** 2 + (d.north - at.n) ** 2 > reach * reach) continue;
         const base = targetLift(target);
         const hit = at.u > base + 3 ? splashAt : at;
         if (hit.u < base - 0.5 || hit.u > base + 3) continue;
+        const hitTime = hit === splashAt ? duration : time;
+        const east = d.east + motion.e * hitTime / HOSE_TIME_SCALE;
+        const north = d.north + motion.n * hitTime / HOSE_TIME_SCALE;
+        if (path.gravity !== 0 && (d.east - at.e) ** 2 + (d.north - at.n) ** 2 > reach * reach) continue;
         // Extend the sight's hit circle only along the vehicle, never into the next lane.
-        const e = hit.e - d.east, n = hit.n - d.north;
+        const e = hit.e - east, n = hit.n - north;
         const sin = Math.sin(target.heading), cos = Math.cos(target.heading);
         const side = e * cos - n * sin;
         const end = Math.max(0, Math.abs(e * sin + n * cos) - (reach - carAimRadius));
@@ -3067,8 +3086,8 @@ export function vehicleLayer(
     const radius = carAimRadius;
     /** first car (target or another player) an upright-cylinder test finds along a ray, before maxT */
     const firstCar = (oe: number, ou: number, on: number, ue: number, uu: number, un: number, maxT: number) => {
-      let best: { t: number; up: number } | null = null;
-      const test = (position: Position, rel: number, tall = false) => {
+      let best: { t: number; up: number; lead?: Pick<Enu, 'e' | 'n'> } | null = null;
+      const test = (position: Position, rel: number, tall = false, lead?: Pick<Enu, 'e' | 'n'>) => {
         const delta = eastNorth(here, position);
         const ox = oe - delta.east, oz = on - delta.north;
         const a = ue * ue + un * un;
@@ -3081,18 +3100,20 @@ export function vehicleLayer(
         if (t < 0.35 || t > (best?.t ?? maxT)) return;
         const up = ou + uu * t;
         if (up < rel - 0.4 || up > rel + (tall ? 5.5 : 2.6)) return;
-        best = { t, up: water ? up : Math.max(rel + 0.35, Math.min(rel + 1.6, up)) };
+        best = { t, up: water ? up : Math.max(rel + 0.35, Math.min(rel + 1.6, up)), lead };
       };
       for (const target of targets.values()) {
-        if ((water || target.battle?.team !== 'blue') && !target.ufo && !target.fighter && (canBeHit(target) || (water && fires.has(target)))) test(target.position, targetLift(target), water && Boolean(target.rig));
+        if ((water || target.battle?.team !== 'blue') && !target.ufo && !target.fighter && (canBeHit(target) || (water && fires.has(target)))) test(target.position, targetLift(target), water && Boolean(target.rig),
+          waterNozzle && !target.destroyed && isWheeledCar(target.car.id) ? hoseTargetMotion(target) : undefined);
       }
       for (const remote of remotes.values()) test(remote.spec.position, remote.spec.altitude - carAlt, Boolean(remote.rig));
-      return best as { t: number; up: number } | null;
+      return best as { t: number; up: number; lead?: Pick<Enu, 'e' | 'n'> } | null;
     };
 
     // 1. Cursor pick is already 3D (façade height from map.pickScreen). Only steal
     //    the aim if a car sits closer on that same ray.
     let aimE = ground.east, aimN = ground.north, aimU = groundAlt - carAlt, aimGround = !coin && !aim.wall && !aim.air;
+    let waterLead: Pick<Enu, 'e' | 'n'> | undefined;
     {
       const view = cameraPose(here, carAlt);
       const vx = aimE - view.east, vy = aimU - view.up, vz = aimN - view.north;
@@ -3102,6 +3123,7 @@ export function vehicleLayer(
         if (car) {
           aimE = view.east + vx / vl * car.t; aimN = view.north + vz / vl * car.t; aimU = car.up;
           aimGround = false;
+          waterLead = car.lead;
         }
       }
     }
@@ -3127,7 +3149,8 @@ export function vehicleLayer(
     if (weapon === 'water' && mech) {
       const cursor = { e: aimE, n: aimN, u: aimU };
       for (const tube of waterNozzle ? [waterNozzle] : mech.model.mgMuzzles) {
-        const path = aimedHose(mech.muzzleEnu(tube, heading), cursor, waterNozzle ? 40 : undefined);
+        const muzzle = mech.muzzleEnu(tube, heading);
+        const path = waterNozzle ? directHose(muzzle, cursor, waterLead) : aimedHose(muzzle, cursor);
         if (path) {
           fireHose(here, carAlt, path, now, tube, true);
           playerWaterUntil = now + gap + 65;
@@ -7576,7 +7599,7 @@ export function vehicleLayer(
             }
             if (farewell) sceneLayer.onDragonFarewell(target.position);
             if (burst) {
-              shotHandler('rocket', target.position);
+              shotHandler('dragonDeathBlast', target.position);
               fx.sphericalShockwave(target.position, floor + 3 * DRAGON_SCALE, 200, now);
             }
             if (death.done) {

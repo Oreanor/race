@@ -21,7 +21,7 @@ import { readGlb, writeGlb } from '../glb.mjs';
 // (CAR_ROOT: build into another folder, to look at a car while the game's files are being rebuilt)
 export const ROOT = process.env.CAR_ROOT ?? 'public/models';
 export const LEVELS = { near: '', mid: 'mid/', far: 'lod/' };
-const FINISHES = ['glass', 'matte', 'bright', 'glow'];
+const FINISHES = ['glass', 'matte', 'bright', 'glow', 'chrome'];
 const fittings = { 'vw-bug': beetleParts, 'ford-32-tudor': tudorParts, 'ferrari-f40': f40Parts, 'ferrari-diaboro': diaboroParts, howler: haulerParts, optimus: optimusParts, 'audi-quattro-87': audiParts, 'mclaren-f1-gtr': mclarenParts };
 
 // three.js looks for its pictures' tools here; without them it only leaves a car's picture out
@@ -136,7 +136,7 @@ const extent = (position, pick) => [0, 1, 2].map(k => {
 });
 
 /** Puts the parts of `name` into its file at `level`. Parts written before are replaced. */
-export async function bakeParts(name, level) {
+export async function bakeParts(name, level, chrome = []) {
   const file = `${ROOT}/${LEVELS[level]}${name}.glb`;
   const glb = readGlb(file), { json } = glb, swaps = new Map();
   // The F7 panes share their edges with the body. Only its builder has the matching cuts.
@@ -165,8 +165,9 @@ export async function bakeParts(name, level) {
   }
   let added = false;
   for (const finish of FINISHES) {
-    if (!parts[finish].length) continue;
-    const { position, normal, color, index } = joined(parts[finish], finish !== 'glass');
+    const surfaces = finish === 'chrome' ? chrome : parts[finish];
+    if (!surfaces.length) continue;
+    const { position, normal, color, index } = joined(surfaces, finish !== 'glass');
     // On a shallow pane 8-bit slopes quantise large areas to a single
     // direction. The resulting highlight shows every triangle in the fan.
     const pane = finish === 'glass' && level === 'near' && json.asset.extras?.refined;

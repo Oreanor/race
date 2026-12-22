@@ -69,7 +69,7 @@ export type WormMotion = { under: boolean; seq: number; rear: number; speed: num
   arch: WormArch | null; archSeq: number; slam: WormSlam | null; slamSeq: number;
   emerge: { ok: boolean } | null };
 export type AimPoint = { ground: Position; screen: [number, number]; altitude?: number; wall?: boolean; air?: boolean; aircraftId?: string; coin?: { point: Position; altitude: number } };
-export type VehicleShotKind = 'gun' | 'cannon' | 'heavyCannon' | 'water' | 'rocket' | 'impact' | 'splash' | 'launch' | 'jetLaunch' | 'bolt' | 'laser' | 'tankLaser' | 'laserEyes' | 'roar' | 'dragonRoar' | 'dragonSpiralRoar' | 'dragonRearRoar' | 'dragonTailRoar' | 'fireballBlast' | 'dragonRearVolley' | 'wormRoar' | 'fireball' | 'mine' | 'bite' | 'tail';
+export type VehicleShotKind = 'gun' | 'cannon' | 'heavyCannon' | 'water' | 'rocket' | 'impact' | 'splash' | 'launch' | 'jetLaunch' | 'bolt' | 'laser' | 'tankLaser' | 'laserEyes' | 'roar' | 'dragonRoar' | 'dragonSpiralRoar' | 'dragonRearRoar' | 'dragonTailRoar' | 'fireballBlast' | 'dragonDeathBlast' | 'dragonRearVolley' | 'wormRoar' | 'fireball' | 'mine' | 'bite' | 'tail';
 
 export type MissionBeaconSpec = {
   id: string;

@@ -985,10 +985,13 @@ export class GameAudio {
   }
 
   /** a car blows up — `at` out in the world (null: ours, right here) */
-  explosion(at: Position | null) {
+  explosion(at: Position | null, dragonDeath = false) {
     const now = performance.now();
-    if (now - this.lastBoom < 70) return;
-    const { gain, pan } = this.placed(at, 2500);
+    if (!dragonDeath && now - this.lastBoom < 70) return;
+    const placed = this.placed(at, dragonDeath ? 4000 : 2500);
+    // The final burst must carry over the score just as the farewell does.
+    const gain = dragonDeath ? Math.min(1, 3.5 * Math.sqrt(placed.gain)) : placed.gain;
+    const { pan } = placed;
     if (gain < 0.01) return;
     this.lastBoom = now;
     // the recorded blast slowed right down into a long roar, the deep boom under it

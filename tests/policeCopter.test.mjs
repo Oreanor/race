@@ -74,11 +74,8 @@ for (const key of ['KeyA', 'KeyD']) test(`police helicopter ${key}: swing under 
 test('only the last swing direction is blocked for three seconds after levelling out', () => {
   const { game, step, tap, twice } = flight();
   twice('KeyA');
-  step(85);
-  tap('KeyD');
-  step(5);
-  tap('KeyD');
-  assert.ok(!game.copterDodging, 'no input queued during the swing');
+  step(90);
+  assert.ok(!game.copterDodging);
   twice('KeyA');
   assert.ok(!game.copterDodging);
   step(172);
@@ -96,6 +93,31 @@ test('only the last swing direction is blocked for three seconds after levelling
   step(90);
   twice('KeyA');
   assert.ok(game.copterDodging, 'alternating sides needs no delay');
+});
+
+test('opposite double taps chain at levelling out without turning the nose', () => {
+  const { game, step, tap, twice } = flight();
+  const heading = game.vehicle.heading;
+  twice('KeyA');
+  step(60);
+  twice('KeyD');
+  step(23, 'KeyD');
+  assert.ok(game.copterDodging);
+  assert.equal(game.modelRoll, 0);
+  assert.equal(game.vehicle.heading, heading);
+  step(45, 'KeyD');
+  assert.ok(game.modelRoll < -1);
+  // The next pair straddles the transition, with its first key still held.
+  step(42);
+  tap('KeyA');
+  step(5, 'KeyA');
+  assert.equal(game.vehicle.heading, heading);
+  assert.ok(!game.copterDodging);
+  tap('KeyA');
+  assert.ok(game.copterDodging);
+  step(45, 'KeyA');
+  assert.ok(game.modelRoll > 1);
+  assert.equal(game.vehicle.heading, heading);
 });
 
 test('touching down ends protection but does not reset the last direction', () => {

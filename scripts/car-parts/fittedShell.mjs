@@ -46,7 +46,7 @@ export function bridge(faces, a, b) {
 
 // Each split also puts its new vertex on the other panel sharing that
 // edge. Even cuts ending at a window corner leave no T-junction.
-function glaze(faces, panes) {
+export function glaze(faces, panes) {
   const edgeKey = (a,b) => [a,b].sort().join();
   let pieces = faces.map(poly => ({ poly }));
   for (const [pane, planes] of panes.entries()) {
@@ -151,7 +151,7 @@ export async function buildShell({ name, source, faces, panes, glassNormal, whee
     });
     fittedGlass.set(name + '/' + level, windows);
     mesh(body, shell, 47);
-    fittings?.(body, level);
+    const chrome = fittings?.(body, level, windows);
 
     body.low = [0,0,0];
     body.middle = 0;
@@ -164,7 +164,7 @@ export async function buildShell({ name, source, faces, panes, glassNormal, whee
     json.scenes = [{ nodes: [0], extras: { wheelMounts } }];
     json.asset.extras = { packed: 1, rebuilt: 1, refined: 1, masterSide: 1, ...extras };
     body.write(dest, { keepNormals:true });
-    files.push(await bakeParts(name, level));
+    files.push(await bakeParts(name, level, chrome));
     console.log(file, (body.index.length + windows.reduce((sum,p) => sum+p.index.count,0))/3, 'triangles');
   }
   execFileSync(process.execPath, ['scripts/optimize-models.mjs', ...files, '--write'], { stdio:'inherit' });

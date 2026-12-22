@@ -96,6 +96,9 @@
 .actions button[aria-pressed=true], .actions button[aria-pressed=true]:hover { color: #382818; background: #fbefd0; }
 .actions .primary:enabled { color: #17241f; background: #9ce0c7; }
 .actions .primary:enabled:hover { background: #c3f6e2; }
+.actions .danger:enabled { color: #ffd1cf; border-color: #df8c8966; }
+.actions .danger:enabled:hover { background: #b94a4666; }
 .actions button:disabled { opacity: .43; cursor: default; }
+.editor > p { margin: 0; }
 .pair figure { display: grid; justify-items: center; gap: 8px; margin: 12px; }
 .pair img { width: min(44vw, 88vh); box-shadow: 0 5px 20px #0005; border: 6px solid #fffdf6; }

@@ -189,8 +189,7 @@ function syncRoster(root: HTMLElement, store: Map<string, RosterNodes>, drivers:
     nodes.entry.classList.toggle('is-hostile', driver.hostile === true);
     const distance = driver.distance == null ? '' : formatRange(driver.distance);
     if (nodes.distance.textContent !== distance) nodes.distance.textContent = distance;
-    // the player's own line takes the theme's ink (its marker colour is near-black, unreadable at night)
-    nodes.name.style.color = dead ? '#8b9198' : driver.id === 'player' ? '' : (driver.color || '');
+    nodes.name.style.color = dead ? '#8b9198' : driver.color;
     nodes.meter.className = `roster-health ${dead ? 'dead' : healthColor(driver.hp, driver.maxHp)}`;
     nodes.meter.setAttribute('aria-valuemax', String(driver.maxHp));
     nodes.meter.setAttribute('aria-valuenow', String(Math.ceil(driver.hp)));

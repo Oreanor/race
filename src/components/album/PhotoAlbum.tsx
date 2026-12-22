@@ -45,17 +45,18 @@ export function usePhotography(toast: (message: string, duration: number) => voi
       } else toast(t('photo.error'), 3500);
     } finally { busy.current = false; }
   }, [toast]);
-  const close = useCallback((saved?: Photo) => {
+  const close = useCallback((saved?: Photo, replaced?: boolean) => {
     setAlbum(undefined);
-    if (saved) toast(t(album?.photos ? 'photo.replaced' : 'photo.saved', { n: saved.slot, of: PHOTO_LIMIT }), 2400);
-  }, [album, toast]);
+    if (saved) toast(t(replaced ? 'photo.replaced' : 'photo.saved', { n: saved.slot, of: PHOTO_LIMIT }), 2400);
+  }, [toast]);
   return { album, openAlbum: () => setAlbum({}), close, takePhoto };
 }
 
-export default function PhotoAlbum({ initial, close }: { initial: Album; close: (saved?: Photo) => void }) {
+export default function PhotoAlbum({ initial, close }: { initial: Album; close: (saved?: Photo, replaced?: boolean) => void }) {
   const lang = useLang();
   const [photos, setPhotos] = useState(initial.photos);
   const [selected, select] = useState<Photo>();
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [failed, setFailed] = useState(initial.failed);
   const [busy, setBusy] = useState(false);
   const [stale, setStale] = useState(false);
@@ -90,9 +91,10 @@ export default function PhotoAlbum({ initial, close }: { initial: Album; close: 
 
   const back = useCallback(() => {
     if (busy) return;
-    if (selected) { select(undefined); setFailed(false); }
+    if (confirmDelete) { setConfirmDelete(false); setFailed(false); }
+    else if (selected) { select(undefined); setFailed(false); }
     else close();
-  }, [busy, close, selected]);
+  }, [busy, close, confirmDelete, selected]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -119,7 +121,22 @@ export default function PhotoAlbum({ initial, close }: { initial: Album; close: 
         setStale(!!selected);
         select(undefined);
         setPhotos(result);
-      } else close(result);
+      } else close(result, !!selected);
+    } catch { setFailed(true); }
+    finally { setBusy(false); }
+  };
+
+  const remove = async () => {
+    if (!selected || busy) return;
+    setBusy(true);
+    setFailed(false);
+    try {
+      let res = await privateRequest('/api/photos?id=' + selected.id, { method: 'DELETE' });
+      if (res.status === 404) res = await privateRequest('/api/photos');
+      if (!res.ok) throw new Error('Photo deletion failed');
+      setPhotos(await res.json());
+      setConfirmDelete(false);
+      select(undefined);
     } catch { setFailed(true); }
     finally { setBusy(false); }
   };
@@ -131,7 +148,7 @@ export default function PhotoAlbum({ initial, close }: { initial: Album; close: 
         const photo = photos?.find(p => p.slot === slot);
         const number = String(slot).padStart(2, '0');
         return photo ? (
-          <button type="button" className={styles.print} key={photo.id} disabled={!!flip} onClick={() => select(photo)}>
+          <button type="button" className={styles.print} key={photo.id} disabled={!!flip || busy} onClick={() => select(photo)}>
             <img src={preview(photo)} alt={t('photo.frame', { n: slot })} draggable={false} />
             <span className={styles.caption}>
               <b>№ {number}</b>
@@ -149,10 +166,12 @@ export default function PhotoAlbum({ initial, close }: { initial: Album; close: 
     <dialog ref={dialog} aria-label={t('photo.title')} className={`${bookStyles.backdrop} ${styles.album}`}
       onCancel={e => { e.preventDefault(); back(); }} onClick={e => { if (e.target === e.currentTarget) back(); }}>
       {selected && !pending ? (
-        <Editor photo={selected} back={back} busy={busy} setBusy={setBusy} onSave={filter => {
-          setPhotos(list => list?.map(p => p.id === selected.id ? { ...p, filter } : p));
-          select(undefined);
-        }} />
+        <Editor photo={selected} back={back} busy={busy} setBusy={setBusy}
+          confirmDelete={confirmDelete} deleteFailed={!!failed} onRequestDelete={() => setConfirmDelete(true)} onDelete={remove}
+          onSave={filter => {
+            setPhotos(list => list?.map(p => p.id === selected.id ? { ...p, filter } : p));
+            select(undefined);
+          }} />
       ) : pending && (selected || !photos) ? (
         <section className={styles.compare}>
           <h2>{selected ? t('photo.confirm', { n: selected.slot }) : t('photo.error')}</h2>
@@ -172,7 +191,7 @@ export default function PhotoAlbum({ initial, close }: { initial: Album; close: 
         <section className={bookStyles.shell}>
           <div className={styles.header}>
             {pending && pendingUrl && <img src={pendingUrl} alt={t('photo.new')} />}
-            <h2>{pending ? t(stale ? 'photo.stale' : 'photo.full') : t('photo.title')}</h2>
+            <h2>{pending ? t(stale || photos.length < PHOTO_LIMIT ? 'photo.stale' : 'photo.full') : t('photo.title')}</h2>
             {!pending && <span>{t('photo.hint')}</span>}
           </div>
           <AlbumBook book={book} left={v => page((v - 1) * 2)} right={v => page(v * 2 - 1)} />
@@ -180,8 +199,10 @@ export default function PhotoAlbum({ initial, close }: { initial: Album; close: 
             <button type="button" className={bookStyles.arrow} onClick={() => go(-1)} disabled={view === 1} aria-label={t('album.prev')}>‹</button>
             <span className={bookStyles.where}>{t('album.spread', { n: view, of: SPREADS })} · {photos.length} / {PHOTO_LIMIT}</span>
             <button type="button" className={bookStyles.arrow} onClick={() => go(1)} disabled={view === SPREADS} aria-label={t('album.next')}>›</button>
+            {pending && photos.length < PHOTO_LIMIT && <button type="button" className={bookStyles.close} disabled={busy} onClick={replace}>{t(busy ? 'photo.saving' : 'photo.save')}</button>}
             <button type="button" className={bookStyles.close} onClick={back}>{t(pending ? 'settings.restart.no' : 'album.close')}</button>
           </footer>
+          {pending && failed && <p role="alert">{t('photo.error')}</p>}
         </section>
       ) : (
         <div className={styles.actions}>
@@ -194,8 +215,9 @@ export default function PhotoAlbum({ initial, close }: { initial: Album; close: 
   );
 }
 
-function Editor({ photo, back, onSave, busy, setBusy }: {
+function Editor({ photo, back, onSave, busy, setBusy, confirmDelete, deleteFailed, onRequestDelete, onDelete }: {
   photo: Photo; back: () => void; onSave: (filter: PhotoFilter) => void; busy: boolean; setBusy: (busy: boolean) => void;
+  confirmDelete: boolean; deleteFailed: boolean; onRequestDelete: () => void; onDelete: () => void;
 }) {
   const [filter, setFilter] = useState(photo.filter);
   const [source, setSource] = useState<ImageData>();
@@ -252,18 +274,28 @@ function Editor({ photo, back, onSave, busy, setBusy }: {
         <span role="status">{t(error ? 'photo.unavailable' : 'photo.loading')}</span>
         {!source && error && <button type="button" onClick={() => setAttempt(n => n + 1)}>{t('photo.retry')}</button>}
       </div>}
-      <div className={styles.actions}>
-        {FILTERS.map(f => <button key={f} type="button" disabled={!source || busy} aria-pressed={filter === f}
-          onClick={() => { setFilter(f); setShare(undefined); }}>{t(`photo.${f}`)}</button>)}
-      </div>
-      <div className={styles.actions}>
-        <button type="button" onClick={back} disabled={busy}>{t(changed ? 'settings.restart.no' : 'settings.back')}</button>
-        <button type="button" disabled={busy || changed} onClick={copy} title={t('photo.shareHint')}>
-          {t(share === 'copied' ? 'photo.copied' : 'photo.share')}
-        </button>
-        <button type="button" className={styles.primary} disabled={busy || !changed} onClick={save}>{t(busy ? 'photo.saving' : 'photo.save')}</button>
-      </div>
-      {share === 'manual' && <input readOnly value={url(photo)} aria-label={t('photo.share')} autoFocus onFocus={e => e.currentTarget.select()} />}
+      {confirmDelete ? <>
+        <p role="status">{t('photo.deleteConfirm', { n: photo.slot })}</p>
+        {deleteFailed && <p role="alert">{t('photo.deleteError')}</p>}
+        <div className={styles.actions}>
+          <button type="button" onClick={back} disabled={busy}>{t('settings.restart.no')}</button>
+          <button type="button" className={styles.danger} disabled={busy} onClick={onDelete}>{t(busy ? 'photo.deleting' : 'photo.delete')}</button>
+        </div>
+      </> : <>
+        <div className={styles.actions}>
+          {FILTERS.map(f => <button key={f} type="button" disabled={!source || busy} aria-pressed={filter === f}
+            onClick={() => { setFilter(f); setShare(undefined); }}>{t(`photo.${f}`)}</button>)}
+        </div>
+        <div className={styles.actions}>
+          <button type="button" onClick={back} disabled={busy}>{t(changed ? 'settings.restart.no' : 'settings.back')}</button>
+          <button type="button" disabled={busy || changed} onClick={copy} title={t('photo.shareHint')}>
+            {t(share === 'copied' ? 'photo.copied' : 'photo.share')}
+          </button>
+          <button type="button" className={styles.danger} disabled={busy} onClick={onRequestDelete}>{t('photo.delete')}</button>
+          <button type="button" className={styles.primary} disabled={busy || !changed} onClick={save}>{t(busy ? 'photo.saving' : 'photo.save')}</button>
+        </div>
+        {share === 'manual' && <input readOnly value={url(photo)} aria-label={t('photo.share')} autoFocus onFocus={e => e.currentTarget.select()} />}
+      </>}
     </section>
   );
 }

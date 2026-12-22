@@ -186,8 +186,8 @@ export class GameEngine {
   private hunterLean = { pitch: 0, roll: 0 };
   private hunterLegs = 1;
   private hunterSpeedBefore = 0;
-  private copterTap: { key: 'KeyA' | 'KeyD'; at: number; heading: number } | null = null;
-  private copterSwing: { key: 'KeyA' | 'KeyD'; elapsed: number } | null = null;
+  private copterTap: { key: 'KeyA' | 'KeyD'; at: number; heading: number; wait: number } | null = null;
+  private copterSwing: { key: 'KeyA' | 'KeyD'; elapsed: number; next?: 'KeyA' | 'KeyD' } | null = null;
   private copterWater = false;
   private timeMachineFlight = false;
   private saucerPreviousAltitude = 0;
@@ -305,6 +305,7 @@ export class GameEngine {
   /** light traffic shared with the players around */
   sharedTraffic!: SharedTraffic;
   mode: 'roam' | 'arena' | 'race' = 'roam';
+  get inCombat() { return this.mode === 'arena' || !!this.wanted.fight; }
   eventOffer: MissionKind | null = null;
   /** bounty hunt: the active job (kept across trips), the offer on screen, the fight */
   /** local pin where you drive to take a pending wanted job */
@@ -745,6 +746,7 @@ export class GameEngine {
       this.combatLayer.onShot = (kind, at, gunMass) => {
         this.shotHeard(kind, at);
         if (kind === 'rocket') this.audio.explosion(at ?? null);
+        else if (kind === 'dragonDeathBlast') this.audio.explosion(at ?? null, true);
         else if (kind === 'fireballBlast') this.audio.fireballBlast(at ?? null);
         // a rocket into a wall or the ground: nothing there to blow up but the warhead
         else if (kind === 'impact') this.audio.impact(at ?? null);
@@ -923,6 +925,7 @@ export class GameEngine {
       this.keys.clear();
       this.fighter.clearTaps();
       this.copterTap = null;
+      if (this.copterSwing) this.copterSwing.next = undefined;
       this.copterWater = false;
       this.sideRide.clearInput();
       if (this.rampTool.charging) this.rampTool.commit();
@@ -1786,7 +1789,7 @@ export class GameEngine {
   private shotHeard(kind: VehicleShotKind, at?: Position) {
     const now = performance.now();
     if (at) {
-      const reach = kind === 'rocket' ? 320 : kind === 'impact' ? 140 : 0;
+      const reach = kind === 'rocket' || kind === 'dragonDeathBlast' ? 320 : kind === 'impact' ? 140 : 0;
       if (reach) this.sharedTraffic.noise(now, at, reach, true);
       return;
     }
@@ -2547,6 +2550,7 @@ export class GameEngine {
     this.map.setStreamCalm(false);
     this.keys.clear();
     this.copterTap = null;
+    if (this.copterSwing) this.copterSwing.next = undefined;
     this.copterWater = false;
     this.sideRide?.clearInput();
     this.dragging = false;
@@ -3171,16 +3175,22 @@ export class GameEngine {
   }
 
   private tapCopter(key: 'KeyA' | 'KeyD', at: number) {
-    if (this.car.id !== POLICE_COPTER_ID || this.copterDodging || !this.saucer.airborne
+    if (this.car.id !== POLICE_COPTER_ID || !this.saucer.airborne
       || this.approaching || this.ground.plunge || this.combat.dying || this.fuel.empty
       || this.ufoBeam?.pilotAltitude != null || this.combatLayer?.immobilized?.('player', at)) return;
+    if (this.copterSwing?.next) return;
     // Keep only the last direction locked for three seconds after levelling out.
     if (key === this.copterSwing?.key) {
       this.copterTap = null;
       return;
     }
     if (this.copterTap?.key !== key || at - this.copterTap.at > TAP_WINDOW_MS) {
-      this.copterTap = { key, at, heading: this.vehicle.heading };
+      this.copterTap = { key, at, heading: this.vehicle.heading, wait: this.copterDodging ? TAP_WINDOW_MS / 1000 : 0 };
+      return;
+    }
+    if (this.copterDodging && this.copterSwing) {
+      this.copterSwing.next = key;
+      this.copterTap = null;
       return;
     }
     // Undo the first tap's turn. The cabin hangs below the hub, so positive roll swings it left.
@@ -3209,9 +3219,13 @@ export class GameEngine {
       : Math.max(0, this.hunterRotor - dt * 0.3);
     // on the ground it does not move off till they are up to speed
     if (landed && this.hunterRotor < 1) keys = new Set([...keys].filter((key) => key !== 'Space'));
-    if (this.copterDodging && (keys.has('KeyA') || keys.has('KeyD'))) {
+    // A first tap made during the swing can become a double tap just after levelling out.
+    // Keep the nose steady while that tap is still eligible to chain.
+    const tap = this.copterTap;
+    if ((this.copterDodging || (tap && tap.wait > 0)) && (keys.has('KeyA') || keys.has('KeyD'))) {
       keys = new Set([...keys].filter(key => key !== 'KeyA' && key !== 'KeyD'));
     }
+    if (tap && tap.wait > 0) tap.wait -= dt;
     this.altitude = this.saucer.step(dt, this.vehicle, this.altitude, keys, (p, at) => ({
       ground: this.map.groundAt(p, at) ?? this.map.waterLevelAt(p),
       roof: this.map.world.roofSupportAt(p, HUNTER_FOOTPRINT, this.map.exaggeration, () => 0),
@@ -3247,6 +3261,8 @@ export class GameEngine {
         // A touchdown ends protection and starts the same repeat delay as levelling out.
         swing.elapsed = POLICE_SWING_SECONDS;
         this.modelRoll = this.hunterLean.roll = 0;
+        if (canSwing && swing.next) this.copterSwing = { key: swing.next, elapsed: 0 };
+        swing.next = undefined;
       } else if (active) {
         // Ease into the full bank and settle back on course. Leave room for the low blade near a roof.
         const t = swing.elapsed / POLICE_SWING_SECONDS;
@@ -3667,7 +3683,7 @@ export class GameEngine {
       if (!this.hoverFlight()) this.crime.hijackHint();
       this.combat.syncExtraTargets(dt, now);
       this.crime.tickAlarm(now);
-      if (!this.purgatory) {
+      if (!this.purgatory && !this.inCombat) {
         this.updateFuel(dt);
         if (!this.fighterAirborne()) this.travel.update();
       }
@@ -3888,8 +3904,8 @@ export class GameEngine {
       const speed = this.isMech() && this.ground.airborne ? Math.hypot(this.vehicle.speed, this.vehicle.strafe) : this.vehicle.speed;
       this.hud(msToKmh(speed), this.vehicle.distance, this.fps, this.combat.hudParticipants());
       if (!this.approachFrom) {
-        const near = nearestStation(this.vehicle.position, [...this.places.stations.values()]);
-        const hub = nearestHub(this.vehicle.position, [...this.travel.hubs.values()]);
+        const near = this.inCombat ? null : nearestStation(this.vehicle.position, [...this.places.stations.values()]);
+        const hub = this.inCombat ? null : nearestHub(this.vehicle.position, [...this.travel.hubs.values()]);
         // only hint the hub when you're close enough that it matters (not from across town)
         const hubHint = hub?.hub.kind === 'airport' ? 800 : hub?.hub.kind === 'station' ? 220 : 120;
         const hubHud = hub && hub.distance < hubHint

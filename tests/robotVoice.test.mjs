@@ -271,6 +271,19 @@ test('the entrance stays fixed and the farewell is reserved for the last hit', t
   assert.deepEqual(heard, new Set(linesFor('dragon')));
 });
 
+test('the dragon death blast carries as far as the farewell and survives a nearby explosion', t => {
+  const { sound } = radioFixture(t);
+  const samples = [];
+  sound.sample = (name, gain) => samples.push({ name, gain });
+  const position = [0, 0.027];
+  sound.explosion(null);
+  samples.length = 0;
+  sound.explosion(position, true);
+  assert.deepEqual(samples.map(({ name }) => name), ['explosion', 'rumble', 'debris']);
+  assert.ok(samples[0].gain > 0.25);
+  assert.ok(samples[1].gain > 0.1);
+});
+
 test('the horn key makes the dragon say a random line, not over itself and not the one just said', async t => {
   const { sound, played } = radioFixture(t);
   assert.equal(sound.dragonTaunt(), true);

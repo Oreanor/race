@@ -14,7 +14,7 @@ import { BATTLE_TANK_ID } from '../mech/MechSpec.ts';
 import type { GameEngine } from '../GameEngine.ts';
 
 /** What this part reads and drives in the game. */
-export type PlacesGame = Pick<GameEngine, 'collisions' | 'driving' | 'feed' | 'fuelLayer' | 'jobs' | 'map' | 'mapLabelsAt' | 'mapLabelsAtPos' | 'mapLoaded' | 'mapViewOpen' | 'overview' | 'overviewTarget' | 'settings' | 'travel' | 'vehicle'>;
+export type PlacesGame = Pick<GameEngine, 'collisions' | 'driving' | 'feed' | 'fuelLayer' | 'inCombat' | 'jobs' | 'map' | 'mapLabelsAt' | 'mapLabelsAtPos' | 'mapLoaded' | 'mapViewOpen' | 'overview' | 'overviewTarget' | 'settings' | 'travel' | 'vehicle'>;
 
 /**
  * The places on the map from the real data: fuel stations, car services, dealerships, banks,
@@ -63,6 +63,7 @@ export class Places {
   }
 
   mapLabelOn(kind: MapLabelKind) {
+    if (this.game.inCombat && !this.game.mapViewOpen()) return false;
     return this.mapLabelFilters[kind] !== false;
   }
 

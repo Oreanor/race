@@ -51,7 +51,7 @@ for (const altitude of [0, 180]) test(`dragon at ${altitude} m lands and breaks 
   const cues = [];
   layer.onTargetDestroyed = (_id, _position, _reward, duration) => cues.push(['roar', duration]);
   layer.onDragonFarewell = () => cues.push(['voice', now]);
-  layer.onShot = kind => { if (kind === 'rocket') { bursts++; cues.push(['blast', now]); } };
+  layer.onShot = kind => { if (kind === 'dragonDeathBlast') { bursts++; cues.push(['blast', now]); } };
   const mission = new Missions({ combatLayer: layer, driving: true });
   mission.raiderInvasion = { variant: 'dragon', units: [{ bot }] };
   const end = t.mock.method(mission, 'endInvasion', () => {});
@@ -150,7 +150,7 @@ for (const altitude of [0, 180]) test(`Purgatory waits for the player's roar, fa
   game.combat = new Combat(game);
   layer.onTargetDestroyed = () => assert.fail('the player is not a kill');
   layer.onDragonFarewell = () => cues.push(['voice', now]);
-  layer.onShot = kind => { if (kind === 'rocket') game.audio.explosion(); };
+  layer.onShot = kind => { if (kind === 'dragonDeathBlast') game.audio.explosion(); };
   render();
   game.combat.damagePlayer(1);
   assert.deepEqual(cues, [['roar', altitude ? 3.65 : 1.65]]);

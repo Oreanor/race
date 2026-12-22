@@ -871,17 +871,30 @@ test('the roster shows live distances for rivals, police and other players', () 
 
 test('Battle roster lists living blue and red units with their current health', () => {
   const car = cars.find(entry => entry.id === MECH_ID);
-  const combat = new Combat({
+  const game = {
+    mode: 'arena', car, renderVehicle: { position: [0, 0] },
     vehicle: { position: [0, 0] }, trafficBots: [], players: { others: () => [] },
     sharedTraffic: { hudThreatIds: () => new Set() },
-    combatLayer: { targetHealth: () => [
+    combatLayer: { carriedPose: () => null, targetHealth: () => [
       { id: 'red-1', car, driver: 'Mech 1', team: 'red', hp: 300, maxHp: 1200, position: offsetPosition([0, 0], 500, 0) },
       { id: 'blue-1', car, driver: 'Mech 2', team: 'blue', hp: 700, maxHp: 1200, position: offsetPosition([0, 0], 350, 0) },
       { id: 'red-2', car, driver: 'Mech 3', team: 'red', hp: 0, maxHp: 1200, position: offsetPosition([0, 0], 100, 0) },
     ], extraHealth: () => [] },
-  });
+  };
+  const combat = new Combat(game);
   assert.deepEqual(combat.hudParticipants().slice(1).map(driver => [driver.id, driver.hp, Math.round(driver.distance), driver.hostile]),
     [['blue-1', 700, 350, false], ['red-1', 300, 500, true]]);
+  for (const id of [MECH_ID, DRAGON_ID, WORM_ID, DINO_ID, SPIDER_ID, LIZARD_ID]) {
+    game.car = { id };
+    const roster = combat.hudParticipants();
+    const meters = combat.meterTargets();
+    const [ally, enemy] = id === MECH_ID ? ['#246beb', '#dc302b'] : ['#dc302b', '#246beb'];
+    assert.deepEqual(roster.map(p => p.color), [ally, ally, enemy]);
+    for (const p of roster) {
+      const meter = meters.find(m => m.id === p.id);
+      assert.deepEqual([meter.name, meter.color], [p.name, p.color]);
+    }
+  }
 });
 
 test('changing language updates vehicle names and keeps numbered mission units stable', () => {
@@ -1631,7 +1644,7 @@ test('tank support follows a low crushed car and keeps the tank grounded on the 
 });
 const { WindowFires } = await import('../src/rendering/WindowFires.ts');
 const { BurningHouse } = await import('../src/rendering/BurningHouse.ts');
-const { aimedHose, hosePoint } = await import('../src/rendering/effects/hoseTrajectory.ts');
+const { aimedHose, directHose, hosePoint, HOSE_TIME_SCALE } = await import('../src/rendering/effects/hoseTrajectory.ts');
 const { WorldParticles } = await import('../src/rendering/effects/WorldParticles.ts');
 
 test('cloned emergency beacons double flash, alternate and go completely dark between bursts', async () => {
@@ -1964,6 +1977,16 @@ for (const id of [FIRE_TRUCK_ID, MECH_ID, POLICE_COPTER_ID]) test(`water from ${
       assert.ok(push.n > 0 && side * (hit.e * push.n - hit.n * push.e) > 0);
     }
   }
+  if (police) {
+    const hose = t.mock.method(WorldParticles.prototype, 'hose', () => 0);
+    layer.setTargets([{ id: 'moving-taxi', car, driver: '', heading: Math.PI / 2, speed: 18, position: offsetPosition(here, 0, 60) }]);
+    layer.setAim({ screen: [400, 300], ground: offsetPosition(here, 0, 60), altitude: 0 });
+    hits.length = 0;
+    render(60);
+    const [, jet] = hose.mock.calls.at(-1).arguments;
+    assert.ok(jet.impact.e > 8, 'water leads the moving taxi');
+    assert.deepEqual(hits.map(hit => hit.id), ['moving-taxi']);
+  }
 });
 
 test('both mech hoses converge at the sight on the ground and on an elevated façade', () => {
@@ -2005,6 +2028,32 @@ test('aimed water follows the downward path in the particle renderer', () => {
   // it lands and is gone: nothing of it is drawn once its last drop is down
   fx.update(1000 + flightMs + 200, 1 / 60, [0, 0], 0, new THREE.Vector3());
   assert.equal(scene.children[2].visible, false);
+  fx.dispose();
+});
+
+test('police water cannon follows a straight descending line and leads a moving car', () => {
+  const from = { e: 0, n: 0, u: 20 }, target = { e: 0, n: 200, u: 0 };
+  const lead = { e: 18, n: 0 };
+  const path = directHose(from, target, lead);
+  const arrival = path.duration / HOSE_TIME_SCALE;
+  assert.equal(path.gravity, 0);
+  assert.ok(path.velocity.u < 0);
+  assert.ok(Math.abs(path.impact.e - lead.e * arrival) < 1e-8);
+  assert.ok(Math.abs(path.impact.n - target.n) < 1e-8);
+  const middle = hosePoint(path.from, path.velocity, path.duration / 2, path.gravity);
+  assert.ok(Math.abs(middle.u - 10) < 1e-8);
+  assert.ok(Math.abs(middle.e - path.impact.e / 2) < 1e-8);
+  const scene = new THREE.Scene();
+  const fx = new WorldParticles(scene);
+  const flight = fx.hose([0, 0], path, path.duration, 1000, 'police');
+  fx.update(1000 + flight / 2, 1 / 60, [0, 0], 0, new THREE.Vector3());
+  const water = scene.children[2].geometry;
+  const positions = water.getAttribute('position');
+  assert.ok(water.drawRange.count > 0);
+  for (let i = 0; i < water.drawRange.count; i++) {
+    const vertex = water.index.getX(i);
+    assert.ok(Math.abs(positions.getY(vertex) - (20 - positions.getZ(vertex) / 10)) < 0.6);
+  }
   fx.dispose();
 });
 
@@ -8104,6 +8153,8 @@ test('police helicopter keeps its skids on the roof, spins both rotors and fires
   const [, jet, , , nozzle] = hose.mock.calls.at(-1).arguments;
   assert.equal(nozzle.name, 'muzzle-water');
   assert.ok(jet.from.e < -2);
+  assert.equal(jet.gravity, 0);
+  assert.ok(jet.velocity.u < 0);
   assert.ok(layer.waterSpraying(performance.now()));
   assert.equal(shots.length, 3, 'water and guns can fire together');
   motion.water = false;

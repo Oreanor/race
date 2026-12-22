@@ -187,8 +187,8 @@
   --brand-rise: 1s cubic-bezier(.45,.05,.55,.95);
   --brand-status-out: .4s;
   position:absolute;inset:0;z-index:4;display:flex;align-items:flex-start;justify-content:center;
-  padding:calc(50vh - 88px) 12px 40px;box-sizing:border-box;pointer-events:none;overflow:auto;
-  scrollbar-gutter:stable;
+  /* The draggable menu can extend past the screen without scrolling the stage. */
+  padding:calc(50vh - 88px) 12px 40px;box-sizing:border-box;pointer-events:none;overflow:clip;
   transition:padding-top var(--brand-rise);
 }
 .brand-stage.is-revealing,

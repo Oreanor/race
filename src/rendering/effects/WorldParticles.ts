@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { Position } from '@/game/VehicleController';
-import { HOSE_GRAVITY, type HosePath } from './hoseTrajectory.ts';
+import { HOSE_TIME_SCALE, type HosePath } from './hoseTrajectory.ts';
 import { WaterStreams } from './waterStreams.ts';
 import { addRefractor, removeRefractor, ringRefraction, SWELL_GLSL } from './refraction.ts';
 import { blastLight, glowLights } from './glowLights.ts';
@@ -634,11 +634,11 @@ export class WorldParticles {
    * `landing` the splash where it comes down. Returns its time in the air (ms).
    */
   hose(here: Position, path: HosePath, duration: number, now: number, key: unknown, landing?: { at: Enu; normal: Enu; scale?: number }, widthScale = 1) {
-    const timeScale = 3;
+    const timeScale = HOSE_TIME_SCALE;
     const seconds = duration / timeScale;
     const flightMs = seconds * 1000;
     const { from, velocity } = path;
-    const gravity = HOSE_GRAVITY * timeScale * timeScale;
+    const gravity = path.gravity * timeScale * timeScale;
     const o = this.fromAnchor(here);
     const elapsed = Math.min(100, this.streams.emit(key, o.east + from.e, o.north + from.n, this.altitude + from.u,
       velocity.e * timeScale, velocity.n * timeScale, velocity.u * timeScale, gravity, seconds, now, widthScale));
