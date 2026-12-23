@@ -26,7 +26,7 @@ test('procedural body paint ships without an atlas or UVs at every detail level'
     'gaz-24-militia.glb', 'family-car.glb', 'datsun-280zx-turbo.glb', 'howler.glb',
     'mclaren-f1-gtr.glb', 'gallardo-police.glb', 'batmobile.glb', 'ford-31.glb',
     'double-decker.glb', 'fire-truck-no5.glb', 'optimus.glb',
-    'mustang-65.glb', 'mustang-2018.glb', 'haval-f7.glb', 'nissan-note.glb', 'dodge-hellcat.glb',
+    'mustang-65.glb', 'mustang-2018.glb', 'haval-f7.glb', 'nissan-note.glb', 'dodge-hellcat.glb', 'supra-82.glb',
   ]) {
     for (const tier of ['', 'mid/', 'lod/']) {
       const far = tier === 'lod/';

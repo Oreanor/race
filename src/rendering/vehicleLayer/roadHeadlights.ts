@@ -10,8 +10,8 @@ const lenses: Record<string, Lenses> = {
   '/models/ferrari-diaboro.glb': [151, 145, 356.7, 356.7, 363.1, 363.1], // upper housings, above the fog lights
   '/models/ford-31.glb': [103, 149, 426, 426, 416, 416],
   '/models/howler.glb': [98, 80, 481.9, 481.7, 481.6, 481.7],
-  '/models/supra-82.glb': [106, 131, 474, 474, 454, 453.8],
-  '/models/gt40.glb': [146, 125, 397, 397, 398, 397],
+  '/models/supra-82.glb': [109, 118, 477.7, 477.7, 477.6, 477.6],
+  '/models/gt40.glb': [150, 119, 411.4, 411.4, 409.8, 410.2],
   '/models/batmobile.glb': [115, 59, 487, 487, 483, 483], // amber strips
   '/models/vaz2108.glb': [131, 155, 452.4, 452.4, 451.7, 451.7],
   '/models/ford-32-tudor.glb': [94, 255, 427.5, 427.5, 414, 414],
@@ -22,7 +22,7 @@ const lenses: Record<string, Lenses> = {
   '/models/mustang-2018.glb': [161, 132, 406, 405.9, 402, 402],
   '/models/optimus.glb': [133, 165, 499.7, 499.9, 489.1, 488.9],
   '/models/vw-bug.glb': [135, 156, 442, 442, 426, 426],
-  '/models/gaz-24-militia.glb': [145, 156, 473.2, 473.2, 473.2, 473.2],
+  '/models/gaz-24-militia.glb': [146, 158.5, 475.3, 474.7, 469.1, 469.2],
   '/models/family-car.glb': [169, 145, 489, 489, 485.2, 485.1],
   '/models/fire-truck-no5.glb': [104, 232, 305, 306, 306, 303],
   '/models/double-decker.glb': [86, 97, 491, 491, 488.4, 489.5],
@@ -30,7 +30,7 @@ const lenses: Record<string, Lenses> = {
   '/models/gallardo-police.glb': [169, 165, 370, 370, 379, 379],
   '/models/ferrari-f40.glb': [146, 116, 446, 446, 440, 440],
   '/models/laferrari.glb': [149, 132, 362, 361, 364, 364],
-  '/models/lada-niva.glb': [153, 187, 453.5, 453.5, 440.4, 440.4],
+  '/models/lada-niva.glb': [152, 191, 453.3, 453.3, 453.1, 453.3],
   '/models/golf-mk2.glb': [149, 168, 454, 454, 451.8, 452.6],
   '/models/audi-quattro-87.glb': [130, 147, 432.6, 432.6, 439.9, 439.9], // rectangular headlights
   '/models/datsun-280zx-turbo.glb': [143, 140, 406.5, 406.6, 401.1, 400.9],

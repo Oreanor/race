@@ -113,26 +113,27 @@ function mesh(body, faces, crease, mirror = true) {
 }
 
 // First two panes are the screens, followed by one side's door and quarter panes.
+// `whole`: the faces and the panes are those of both sides already, nothing is mirrored.
 export async function buildShell({ name, source, faces, panes, glassNormal, wheelMounts,
-  details, fittings, extras, preserve, tiers = [['near', Infinity, 0], ['mid', 1230, 5], ['far', 650, 12]] }) {
+  details, fittings, trims, extras, preserve, whole = false, crease = 47, tiers = [['near', Infinity, 0], ['mid', 1230, 5], ['far', 650, 12]] }) {
   const files = [];
   for (const [level, limit, tolerance] of tiers) {
     const file = LEVELS[level] + name + '.glb', dest = path.join(ROOT,file);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     const body = new Body(readGlb(source)), { json } = body.glb;
     body.dropPicture();
-    mesh(body, faces, 80, false);
-    for (let i=2; i<body.position.length; i+=3) if (!body.position[i] || preserve?.(body.at((i-2)/3))) body.fixed.add((i-2)/3);
+    mesh(body, typeof faces === 'function' ? faces(level) : faces, 80, false);
+    for (let i=2; i<body.position.length; i+=3) if ((!whole && !body.position[i]) || preserve?.(body.at((i-2)/3))) body.fixed.add((i-2)/3);
     body.simplify(limit, tolerance);
     const half = [];
     for (let i = 0; i < body.index.length; i += 3) {
       const tri = body.index.slice(i,i+3).map(v => body.at(v));
-      if (tri.some(p => p[2])) half.push(tri);
+      if (whole || tri.some(p => p[2])) half.push(tri);
     }
     const { shell, glass } = typeof panes === 'function' ? panes(half, level) : glaze(half, panes);
     if (level === 'near') details?.(shell);
     const windows = glass.flatMap((surface, id) => {
-      mesh(body, surface, 60);
+      mesh(body, surface, 60, !whole);
       // Smooth glass reflects one continuous horizon, even over long triangles.
       const p = body.position, n = [];
       for (let i=0; i<p.length; i+=3) {
@@ -140,7 +141,7 @@ export async function buildShell({ name, source, faces, panes, glassNormal, whee
         n.push(...glassNormal(id, x, y, z));
       }
       // Orient each pane from its own centre when baking the glass.
-      const sides = id < 2 ? [0] : [1,-1];
+      const sides = whole || id < 2 ? [0] : [1,-1];
       return sides.map(side => {
         const index = body.index.filter(i => !side || p[3*i+2]*side > 0);
         const ids = [...new Set(index)], map = new Map(ids.map((v,i) => [v,i]));
@@ -150,7 +151,7 @@ export async function buildShell({ name, source, faces, panes, glassNormal, whee
       });
     });
     fittedGlass.set(name + '/' + level, windows);
-    mesh(body, shell, 47);
+    mesh(body, shell, crease, !whole);
     const chrome = fittings?.(body, level, windows);
 
     body.low = [0,0,0];
@@ -164,7 +165,7 @@ export async function buildShell({ name, source, faces, panes, glassNormal, whee
     json.scenes = [{ nodes: [0], extras: { wheelMounts } }];
     json.asset.extras = { packed: 1, rebuilt: 1, refined: 1, masterSide: 1, ...extras };
     body.write(dest, { keepNormals:true });
-    files.push(await bakeParts(name, level, chrome));
+    files.push(await bakeParts(name, level, trims?.(level).chrome ?? chrome, trims?.(level).matte));
     console.log(file, (body.index.length + windows.reduce((sum,p) => sum+p.index.count,0))/3, 'triangles');
   }
   execFileSync(process.execPath, ['scripts/optimize-models.mjs', ...files, '--write'], { stdio:'inherit' });

@@ -58,9 +58,9 @@ test('makers\' stripes go on only by the garage switch of their own copy; traffi
     const data = readFileSync(new URL('../public' + url.slice(url.indexOf('/models/')), import.meta.url));
     return this.parseAsync(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength), '');
   });
-  // The Mustangs, Beetle and Haval wear theirs unless the garage takes them off.
+  // The Mustangs, Beetle, Haval, GT40 and the militia Volga wear theirs unless the garage takes them off.
   assert.deepEqual(cars.filter(c => hasDecals(c.path)).map(c => c.path).sort(),
-    ['/models/audi-quattro-87.glb', '/models/bmw-m3-e30.glb', '/models/dodge-hellcat.glb', '/models/haval-f7.glb', '/models/mustang-2018.glb', '/models/mustang-65.glb', '/models/nissan-note.glb', '/models/vw-bug.glb']);
+    ['/models/audi-quattro-87.glb', '/models/bmw-m3-e30.glb', '/models/dodge-hellcat.glb', '/models/gaz-24-militia.glb', '/models/gt40.glb', '/models/haval-f7.glb', '/models/lada-niva.glb', '/models/mustang-2018.glb', '/models/mustang-65.glb', '/models/nissan-note.glb', '/models/supra-82.glb', '/models/vw-bug.glb']);
   const compile = root => {
     const shader = { ...THREE.ShaderLib.phong, uniforms: {} };
     const body = root.getObjectByName('car-model').getObjectByProperty('isMesh', true);

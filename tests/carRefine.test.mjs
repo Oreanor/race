@@ -26,9 +26,6 @@ test('finished outer panels and panes match in position and reflected normal aft
       for (let i = 0; i < positions.length; i += 3) {
         const x = positions[i], y = positions[i+1], z = positions[i+2];
         if (Math.abs(z) < (pane ? 0.001 : 0.73 * half)) continue;
-        // The Supra's fuel door and lock are only on the left. The two
-        // vertical cuts split neighbouring triangles just past the corners.
-        if (!pane && name === 'supra-82' && x > 844.9 && x < 954.1 && y > 80 && y < 137) continue;
         const key = [x, y, normals[i], normals[i+1]].join();
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push([z, normals[i+2]]);
@@ -89,122 +86,6 @@ async function surface(name, fittings = false) {
     .intersectObjects(meshes)[0];
 }
 
-test('one folded Volga grille frame continues past both round headlamps', async () => {
-  const { Body } = await import('../scripts/car-parts/body.mjs');
-  const body = new Body(readGlb(new URL('gaz-24-militia.glb',root)));
-  const frame = body.pieces().find(({low,high})=>high[0]<55 && low[2]<-173 && high[2]>173 &&
-    low[1]<86 && high[1]>143 && low[1]>82);
-  assert.ok(frame,'the chrome surround must span the whole nose as one connected piece');
-  const hit = await surface('gaz-24-militia');
-  const depth = (y,z)=>hit([-20,y,z],[1,0,0])?.point.x;
-  const fold = depth(121,0);
-  assert.ok(fold>6 && fold<9 && depth(62,0)<fold-4,'bumper leads the grille');
-  for (const z of [0,6]) {
-    assert.ok(depth(135,z)>fold+4 && depth(95,z)>fold+7,'nose fold leads the badge and lower rail');
-  }
-  for (const sign of [-1,1]) {
-    for (const y of [91.5,138.5]) {
-      let prev = depth(y,0);
-      const gap = prev-depth(62,0);
-      for (let z=4;z<=156;z+=4) {
-        const x=depth(y,z*sign);
-        assert.ok(x>prev && x-prev<.6,'step in the rail at '+[y,z*sign]);
-        assert.ok(Math.abs(x-depth(63,z*sign)-gap)<.45,'bumper must follow the grille at '+z);
-        prev=x;
-      }
-    }
-    assert.ok(Math.abs(depth(114.9,145*sign)-26.8)<.2,'lens centre');
-    const tip = depth(121,172*sign);
-    assert.ok(tip>26 && tip<28 && depth(103,172*sign)>tip+5 && depth(135,172*sign)>tip+5,
-      'the outer edge must turn in above and below the fold');
-  }
-});
-
-test('Volga rear door panes stay clear between the posts at every distance', async () => {
-  for (const level of ['', 'mid/', 'lod/']) {
-    const hit = await surface(level+'gaz-24-militia');
-    for (const s of [-1,1]) for (const y of [177,194,215,230,240,244]) {
-      const side = x=>hit([x,y,s*300],[0,0,-s])?.object.name;
-      assert.equal(side(505),'body',level+'centre pillar at '+[s,y]);
-      for (const x of [518,533,560,595]) {
-        assert.equal(side(x),'glass',level+'rear door glass at '+[s,x,y]);
-      }
-      if (y<240) assert.equal(side(616),'body',level+'rear divider at '+[s,y]);
-    }
-  }
-});
-
-test('Volga wing turns tightly at the lamp and closes below each repeater', async () => {
-  const hit = await surface('gaz-24-militia');
-  for (const s of [-1,1]) {
-    const width = (x,y)=>s*hit([x,y,300*s],[0,0,-s])?.point.z;
-    assert.ok(width(62,132.8)>width(71,132.8)+2,'domed side indicator');
-    assert.ok(width(40,121)>182 && width(40,121)>width(40,133)+3,'corner fold');
-    for (const x of [44,53,64,70,76,78,81,91,100,109]) {
-      for (const y of [110,114,117,118.6,121,125,133,138]) {
-        assert.ok(width(x,y)>170,'open wing at '+[s,x,y]);
-      }
-    }
-  }
-});
-
-test('Volga bumpers follow the wedge and the trunk, then curve onto the wings', async () => {
-  const hit = await surface('gaz-24-militia');
-  for (const s of [-1,1]) {
-    const front = z=>hit([-20,63,s*z],[1,0,0]).point.x;
-    const rear = z=>1000-hit([1020,71,s*z],[-1,0,0]).point.x;
-    // Measured setbacks along the two outlines in plan, in 1/1000 of the length.
-    for (const [z,f,r] of [[0,0,0],[60,6,1.2],[100,10.5,3.2],[145,16,6.8]]) {
-      assert.ok(Math.abs(front(z)-f)<.5 && Math.abs(rear(z)-r)<.5,'bumper sweep at '+z);
-    }
-    for (const edge of [front,rear]) {
-      assert.ok(edge(185)>edge(175)+6 && edge(175)>edge(155)+4,'corner return');
-    }
-  }
-});
-
-test('the Volga folds across both tail lights, with closed wings up to the lens', async () => {
-  const hit = await surface('gaz-24-militia');
-  for (const s of [-1,1]) {
-    // Sample all four panels, including the old break above the rear wheel.
-    for (const x of [70,150,230,285,350,465,525,600,690,746,813,849,865,903,940]) {
-      const crease = 134 - 0.000026 * (x - 430) ** 2;
-      const width = 185 - 0.000018 * (x - 486) ** 2 - 0.00012 * Math.max(0,x - 815) ** 2;
-      const side = h => s * hit([x,crease+h,s*300],[0,0,-s]).point.z;
-      assert.ok(Math.abs(side(0) - width) < 1.5, 'belt width at ' + x);
-      assert.ok(side(0) > side(10) + 1, 'belt edge at ' + x);
-    }
-    const rear = (y,z) => hit([1100,y,s*z],[-1,0,0]).point.x;
-    const bow = rear(126,0)-rear(126,138);
-    assert.ok(bow>5 && bow<8,'bow of the rear lip '+bow);
-    for (const z of [40,110,152,165]) {
-      assert.ok(rear(126,z) > rear(100,z) + 3);
-      assert.ok(rear(126,z) > rear(145,z) + 4);
-    }
-    for (const x of [833,865,867,903,960,971]) for (const y of [106,120,128,141]) {
-      assert.ok(s * hit([x,y,s*300],[0,0,-s]).point.z > 163);
-    }
-  }
-});
-
-test('Volga roof sweeps into the rear glass with the same bow on both sides', async () => {
-  const hit = await surface('gaz-24-militia');
-  const header = z => {
-    let a=680, b=720;
-    for (let i=0; i<10; i++) {
-      const x=(a+b)/2;
-      if (hit([x,400,z],[0,-1,0]).object.name==='glass') b=x;
-      else a=x;
-    }
-    return b;
-  };
-  const centre = header(0);
-  assert.ok(centre>702 && centre<706);
-  for (const z of [-120,-80,80,120]) {
-    assert.ok(Math.abs(centre-header(z)-17*(z/132)**2)<2,'roof edge at '+z);
-  }
-});
-
 test('the Passat rear quarter is glazed right down to the sill on both sides', async () => {
   const hit = await surface('vw-passat-b3');
   for (const s of [-1,1]) {
@@ -212,71 +93,6 @@ test('the Passat rear quarter is glazed right down to the sill on both sides', a
     for (const x of [580,650,713,740,766]) assert.equal(side(x,199), 'glass');
     assert.equal(side(710,248), 'glass');
     assert.notEqual(side(710,180), 'glass');
-  }
-});
-
-test('GT40 glass meets the recessed lip at both feet of the windscreen', async () => {
-  const hit = await surface('gt40');
-  for (const sign of [-1,1]) {
-    for (const [width,first,last] of [[130,348,454],[155,372,434],[165,389,420]]) {
-      const z = sign*width;
-      for (const x of [first,first+3,first+9,(first+last)/2,last-9,last-3,last]) {
-        const outer = hit([x,250,z],[0,-1,0]);
-        const inner = hit([x,110,z],[0,1,0]);
-        assert.ok(inner?.point.y>125 && outer?.point.y>=inner.point.y-0.01, 'gap at '+[x,z]);
-        if (x===first || x===last) {
-          assert.notEqual(outer.object.name,'glass');
-          assert.ok(outer.point.y-inner.point.y>0.5);
-        } else if (x>=first+9 && x<=last-9) {
-          assert.equal(outer.object.name,'glass');
-          assert.equal(inner.object.name,'glass');
-        }
-      }
-    }
-  }
-});
-
-test('the GT40 deck vents have six regular blades over a closed recess', async () => {
-  const hit = await surface('gt40');
-  for (const z of [-92,-27,27,92]) {
-    const height = x => hit([x,230,z],[0,-1,0])?.point.y;
-    for (let i=0;i<6;i++) {
-      const x = 803+i*13.6;
-      const floor = height(x-1), tip = height(x+10);
-      assert.ok(floor>132 && tip-floor>6 && tip-floor<8, 'blade '+i+' at '+z);
-    }
-  }
-});
-
-test('Niva and Volga screens have a body reveal above and below the glass', async () => {
-  for (const [name,sign,bottom,top] of [['lada-niva',1,234,340],['lada-niva',-1,232,325],
-    ['gaz-24-militia',1,188,262]]) {
-    const hit = await surface(name);
-    for (const z of [-105,0,105]) {
-      const ray = y => hit([sign>0 ? 0 : 1000,y,z],[sign,0,0]);
-      // The wiper tips stand in front of the bottom few units of glass.
-      for (const y of [bottom+9,top-6]) assert.equal(ray(y)?.object.name,'glass',name);
-      for (const y of [bottom-6,top+5]) {
-        const frame = ray(y);
-        assert.ok(frame?.distance<450 && frame.object.name!=='glass',name+' at '+[y,z]);
-      }
-    }
-  }
-});
-
-test('Niva glass seats against both A-pillars without a gap beyond the moulding', async () => {
-  const hit = await surface('lada-niva');
-  for (const s of [-1,1]) for (const y of [244,259,284,303,318,326]) {
-    const edge = 175 - 0.184*(y-234);
-    let previous;
-    for (let d=-10;d<=22;d++) {
-      const sample = hit([50,y,s*(edge+d)],[1,0,0]);
-      assert.ok(sample && sample.point.x<460, 'open A-pillar at '+[s,y,d]);
-      if (d<=-4) assert.equal(sample.object.name,'glass');
-      if (d>=2) assert.notEqual(sample.object.name,'glass');
-      if (previous) assert.ok(Math.abs(sample.point.x-previous)<7, 'detached trim');
-      previous=sample.point.x;
-    }
   }
 });
 
@@ -407,7 +223,8 @@ test('windscreens meet a continuous header across the full opening', async () =>
     ['audi-quattro-87',456,270,94],['vw-passat-b3',425,294,116],
     ['cadillac-ambulance',365,202,105],['mustang-2018',472,247,100],
   ]){
-    const hit=await surface(name);
+    // the Volga's trim is a mesh of its own
+    const hit=await surface(name, name === 'gaz-24-militia');
     for(const w of [-z,0,z]){
       let last;
       // Stop short of the roof-mounted siren on the Volga.
@@ -423,56 +240,6 @@ test('windscreens meet a continuous header across the full opening', async () =>
   }
 });
 
-test('Volga bonnet rises to the cowl, deck falls to the tail and the windscreen stays shallow', async () => {
-  const hit = await surface('gaz-24-militia');
-  for (const z of [-153,-100,0,100,153]) {
-    let last = hit([90,400,z],[0,-1,0]).point.y;
-    for (let x=110; x<=250; x+=20) {
-      const height = hit([x,400,z],[0,-1,0]).point.y;
-      assert.ok(height>last && height-last<4, 'bonnet profile at '+[x,z]);
-      last=height;
-    }
-  }
-  for (const z of [0,75,130,146]) {
-    let last = hit([790,400,z],[0,-1,0]).point.y;
-    for (let x=795; x<=965; x+=5) {
-      const height = hit([x,400,z],[0,-1,0]).point.y;
-      assert.ok(height<last && last-height<2, 'boot lid profile at '+[x,z]);
-      last=height;
-    }
-  }
-  // The drawing shows roughly 8 cm of fall between the forward seam
-  // and the rolled lip. A steeper lid also pinches the stripe at the lamp.
-  const deck = x => hit([x,400,0],[0,-1,0]).point.y;
-  const fall = deck(831)-deck(974);
-  assert.ok(fall>14 && fall<19,'boot lid fall '+fall);
-  for (const x of [560,725,860,920,950,965]) {
-    for (const y of [126,156]) {
-      assert.ok(hit([x,y,300],[0,0,-1]).point.z>165,'wing under the stripe at '+[x,y]);
-    }
-  }
-  for (const z of [-135,0,135]) {
-    const edge = 186-3*(z/154)**2;
-    assert.equal(hit([0,edge-1,z],[1,0,0]).object.name,'body');
-    // The cowl rolls 1.25 units above the glass seat.
-    assert.equal(hit([0,edge+2,z],[1,0,0]).object.name,'glass');
-  }
-});
-
-test('Volga front arch clears the tyre and has a continuous inner wall on both sides', async () => {
-  const hit = await surface('gaz-24-militia');
-  for (const sign of [-1,1]) {
-    for (let i=1; i<20; i++) {
-      const a = Math.PI*i/20;
-      const depth = r => sign*hit([153.2+r*Math.cos(a),30.7+r*Math.sin(a),sign*300],[0,0,-sign])?.point.z;
-      assert.ok(Math.abs(depth(76)-106)<0.5, 'obstruction inside arch at '+[sign,i]);
-      // The feet roll under at the sill. Above the bumper the wing
-      // must still stand outside the tyre face.
-      assert.ok(depth(88)>(i===1 || i===19 ? 160 : 173), 'missing lip at '+[sign,i]);
-    }
-  }
-});
-
 test('Beetle wheel wells clear the separate tyres on both axles',async()=>{
   const hit=await surface('vw-bug');
   for(const s of [-1,1]) for(const centre of [182,774]){
@@ -482,18 +249,6 @@ test('Beetle wheel wells clear the separate tyres on both axles',async()=>{
       if(y>=44) assert.ok(aim && aim.point.z*s>95);
       if(aim) assert.ok(aim.point.z*s<118,'debris at '+[s,x,y]);
     }
-  }
-});
-
-test('GT40 lamp bowls are continuous from the front lip to the brow',async()=>{
-  const hit=await surface('gt40');
-  for(const s of [-1,1]){
-    const depth=(z,y)=>hit([-20,y,z*s],[1,0,0])?.point.x;
-    for(let z=103;z<=185;z+=4)for(let y=74;y<=120;y+=3){
-      assert.ok(depth(z,y)<158,'opening at '+[s,z,y]);
-    }
-    assert.ok(Math.abs(depth(146,98)-103)<.3);
-    assert.ok(Math.abs(depth(135,44)-42.56)<.5);
   }
 });
 

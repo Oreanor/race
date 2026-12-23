@@ -136,7 +136,7 @@ const extent = (position, pick) => [0, 1, 2].map(k => {
 });
 
 /** Puts the parts of `name` into its file at `level`. Parts written before are replaced. */
-export async function bakeParts(name, level, chrome = []) {
+export async function bakeParts(name, level, chrome = [], matte = []) {
   const file = `${ROOT}/${LEVELS[level]}${name}.glb`;
   const glb = readGlb(file), { json } = glb, swaps = new Map();
   // The F7 panes share their edges with the body. Only its builder has the matching cuts.
@@ -148,6 +148,7 @@ export async function bakeParts(name, level, chrome = []) {
   if (cabin && json.asset.extras?.e30Cabin) return `${name}.glb`;
   const box = await gameBox(file, name, level);
   const parts = partsOf(name, box, level, !!json.asset.extras?.tailRecess);
+  parts.matte.push(...matte);
   const had = dropParts(glb);
   if (cabin) {
     const { body, glass, seal } = e30Windows(glb, box);

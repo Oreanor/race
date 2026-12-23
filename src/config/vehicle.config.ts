@@ -82,18 +82,18 @@ const carSpecs = [
   { id: '09', name: 'Fleetline Police', path: '/models/fleetline-police.glb', length: 4.9, yaw: CAR_MODEL_YAW, color: '#2c3a52', acceleration: 10, maxSpeed: kmhToMs(150), mass: 1550, engine: 3.5, fuel: { tank: 60, perKm: 0.16 } },
   { id: '21', name: 'Gallardo Police', path: '/models/gallardo-police.glb', length: 4.3, yaw: CAR_MODEL_YAW, color: '#1f6feb', acceleration: 16, maxSpeed: kmhToMs(310), mass: 1500, engine: 5.2, fuel: { tank: 90, perKm: 0.2 } },
   { id: '12', name: 'Mustang 65', path: '/models/mustang-65.glb', length: 4.6, yaw: CAR_MODEL_YAW, color: '#c45c2a', acceleration: 10.5, maxSpeed: kmhToMs(190), mass: 1280, engine: 4.7, fuel: { tank: 60, perKm: 0.17 } },
-  { id: '04', name: 'Toyota Supra 82', path: '/models/supra-82.glb', length: 4.6, yaw: CAR_MODEL_YAW, color: '#d9d4c8', acceleration: 11, maxSpeed: kmhToMs(200), mass: 1300, engine: 2.8, fuel: { tank: 61, perKm: 0.12 } },
+  { id: '04', name: 'Toyota Supra 82', path: '/models/supra-82.glb', length: 4.6, yaw: CAR_MODEL_YAW, color: '#dc1412', acceleration: 11, maxSpeed: kmhToMs(200), mass: 1300, engine: 2.8, fuel: { tank: 61, perKm: 0.12 } },
   { id: '01', name: 'Ferrari Diaboro', path: '/models/ferrari-diaboro.glb', length: 4.2, yaw: CAR_MODEL_YAW, color: '#f1a453', acceleration: 16, maxSpeed: kmhToMs(349), mass: 1300, engine: 4.7, fuel: { tank: 45, perKm: 0.18 } },
   { id: '14', name: 'Optimus', path: '/models/optimus.glb', length: 5.8, yaw: CAR_MODEL_YAW, color: '#b71c1c', acceleration: 12, maxSpeed: kmhToMs(180), mass: 3800, engine: 14.0, fuel: { tank: 150, perKm: 0.4 } },
   { id: '13', name: 'Mustang GT 2018', path: '/models/mustang-2018.glb', length: 4.8, yaw: CAR_MODEL_YAW, color: '#1a3a6b', acceleration: 13.5, maxSpeed: kmhToMs(250), mass: 1700, engine: 5.0, fuel: { tank: 59, perKm: 0.13 } },
   // the mech: walks at one pace (MechSpec's chassis sets it), built in code from its parts
   { id: MECH_ID, name: 'Walker Mech', path: 'mech:walker', length: 4.2, yaw: 0, color: MILITARY_PAINT, acceleration: 8, maxSpeed: kmhToMs(25), maxHp: 3000, mass: 32000, engine: 20.0, fuel: { tank: 250, perKm: 0.9 } },
-  { id: '05', name: 'Ford GT40', path: '/models/gt40.glb', length: 4.1, yaw: CAR_MODEL_YAW, color: '#4a78c2', acceleration: 15, maxSpeed: kmhToMs(300), mass: 1000, engine: 4.7, fuel: { tank: 70, perKm: 0.25 } },
+  { id: '05', name: 'Ford GT40', path: '/models/gt40.glb', length: 4.1, yaw: CAR_MODEL_YAW, color: '#dc1a0c', acceleration: 15, maxSpeed: kmhToMs(300), mass: 1000, engine: 4.7, fuel: { tank: 70, perKm: 0.25 } },
   { id: '06', name: 'Batmobile', path: '/models/batmobile.glb', length: 5.2, yaw: CAR_MODEL_YAW, color: '#30333a', acceleration: 17, maxSpeed: kmhToMs(320), mass: 2300, engine: 7.0, fuel: { tank: 80, perKm: 0.3 } },
   { id: '11', name: 'McLaren F1 GTR', path: '/models/mclaren-f1-gtr.glb', length: 4.4, yaw: CAR_MODEL_YAW, color: '#e8e4da', acceleration: 16.5, maxSpeed: kmhToMs(330), mass: 1050, engine: 6.1, fuel: { tank: 90, perKm: 0.2 } },
   { id: '22', name: 'Ferrari F40', path: '/models/ferrari-f40.glb', length: 4.8, yaw: CAR_MODEL_YAW, color: '#dc143c', acceleration: 15, maxSpeed: kmhToMs(324), mass: 1250, engine: 2.9, fuel: { tank: 70, perKm: 0.22 } },
   { id: '23', name: 'Ferrari LaFerrari', path: '/models/laferrari.glb', length: 4.7, yaw: CAR_MODEL_YAW, color: '#dc143c', acceleration: 18, maxSpeed: kmhToMs(350), mass: 1565, engine: 6.3, fuel: { tank: 80, perKm: 0.15 } },
-  { id: '24', name: 'Lada Niva', path: '/models/lada-niva.glb', length: 3.9, yaw: CAR_MODEL_YAW, color: '#8f9d8f', acceleration: 6.5, maxSpeed: kmhToMs(137), mass: 1210, engine: 1.7, fuel: { tank: 43, perKm: 0.11 } },
+  { id: '24', name: 'Lada Niva', path: '/models/lada-niva.glb', length: 3.9, yaw: CAR_MODEL_YAW, color: '#7d9a45', acceleration: 6.5, maxSpeed: kmhToMs(137), mass: 1210, engine: 1.7, fuel: { tank: 43, perKm: 0.11 } },
   { id: '28', name: 'BMW M3 E30', path: '/models/bmw-m3-e30.glb', length: 4.4, yaw: CAR_MODEL_YAW, color: '#dc143c', acceleration: 4.8, maxSpeed: kmhToMs(280), mass: 960, engine: 2.3, fuel: { tank: 60, perKm: 0.1 } },
   { id: '29', name: 'VW Passat B3', path: '/models/vw-passat-b3.glb', length: 4.5, yaw: CAR_MODEL_YAW, color: '#1a3a6b', acceleration: 4.5, maxSpeed: kmhToMs(240), mass: 1050, engine: 2.0, fuel: { tank: 65, perKm: 0.09 } },
   { id: FIGHTER_ID, name: 'Kestrel Fighter', path: FIGHTER_PATH, length: 15, yaw: 0, color: FIGHTER_PAINT, acceleration: 18, maxSpeed: FIGHTER_MAX_SPEED, maxHp: 2500, mass: 13000, engine: 0, fuel: { tank: 1200, perKm: 2.5 } },
@@ -225,7 +225,7 @@ export const cardNumber = (car: { id: string }) => NUMBERS.get(car.id) ?? 0;
 export const compareCards = (a: { id: string }, b: { id: string }) => cardNumber(a) - cardNumber(b);
 
 /** Liveries delivered with their switchable stripes enabled. */
-const factoryStripes = new Set(['mustang-65.glb', 'mustang-2018.glb', 'vw-bug.glb', 'haval-f7.glb']);
+const factoryStripes = new Set(['mustang-65.glb', 'mustang-2018.glb', 'vw-bug.glb', 'haval-f7.glb', 'gt40.glb', 'gaz-24-militia.glb']);
 export function decalsByDefault(path: string) {
   return factoryStripes.has(path.slice(path.lastIndexOf('/') + 1));
 }

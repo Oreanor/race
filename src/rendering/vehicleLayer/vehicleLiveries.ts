@@ -82,109 +82,6 @@ const diaboro = livery(/* glsl */ `
   base = mix(base,black,endplate);
 `);
 
-const gt40 = livery(/* glsl */ `
-  float flank = paintBand(z,165.0,230.0);
-  float stripes = paintBand(x,447.0,1010.0)*paintBand(y,113.0,300.0)*paintBand(z,7.0,29.0);
-  float upper = paintBand(y,131.0,139.0)*paintBand(x,339.0,647.0);
-  float lower = paintBand(y,70.0,78.0)*paintBand(x,339.0,705.0);
-  base = mix(base,ivory,max(stripes,flank*(upper+lower)));
-
-  // The door numbers read left to right on both sides. The third faces
-  // forwards on the bonnet, just behind the radiator outlet.
-  vec2 door = vec2((x-476.0)*sign(vBody.x), y-101.0);
-  vec2 bonnet = vec2(vBody.x*1000.0, x-229.0);
-  float onHood = paintBand(x,135.0,317.0)*paintBand(y,85.0,185.0);
-  vec2 badge = mix(door,bonnet,onHood);
-  float roundel = max(onHood,flank)*fillShape(length(badge)-57.0);
-  float seven = max(panel(badge,vec2(0.0,34.0),vec2(28.0,8.0),1.0),
-    paintBand(badge.x-0.42*badge.y,-2.0,15.0)*paintBand(badge.y,-43.0,29.0));
-  base = mix(base,mix(ivory,black,seven),roundel);
-
-  float glass = max(spanEdge(x-0.002*z*z,295.0,432.0), max(z+0.52*(y-159.0)-162.0,158.0-y));
-  float doorGlass = max(spanEdge(y,158.0,212.0-0.002*(x-486.0)*(x-486.0)),max(409.0+1.07*(y-158.0)-x, x-611.0));
-  float pane = min(glass,max(doorGlass,111.0-z));
-  base = mix(base,black,uFarBody*fillShape(pane-4.0));
-  base = mix(base,uGlassTint,uFarBody*fillShape(pane));
-  float mirrors = panel(side,vec2(343.0,173.0),vec2(22.0,17.0),4.0)*paintBand(z,173.0,227.0);
-  base = mix(base,ivory,mirrors);
-  float scoop = panel(side,vec2(671.0,186.0),vec2(11.0,18.0),5.0)*paintBand(z,124.0,181.0);
-  float duct = panel(side,vec2(650.0,122.0),vec2(9.0,22.0),4.0)*flank;
-  float radiator = panel(deck,vec2(112.0,0.0),vec2(18.0,77.0),6.0)*paintBand(y,70.0,166.0);
-  base = mix(base,black,max(max(scoop,duct),radiator));
-  float vents = panel(deck,vec2(842.5,59.0),vec2(44.6,39.1),1.0)*paintBand(y,139.0,213.0);
-  float depth = 181.2-0.125*(x-806.0)+0.009*z-y;
-  float vanes = mix(1.0-smoothstep(3.0,9.0,depth),slats(x/13.0,0.32),uFarBody);
-  base = mix(base,black*(0.6+5.0*vanes),vents);
-
-  float nose = paintBand(x,-10.0,92.0);
-  float grille = panel(end,vec2(0.0,64.0),vec2(78.0,23.0),6.0);
-  float fog = length(end-vec2(135.0,71.0));
-  base = mix(base,black,nose*max(grille,fillShape(fog-22.0)));
-  base = mix(base,ivory,nose*fillShape(fog-15.0));
-  float light = length(vec2(z-146.0,(y-125.0)*mix(1.7,1.6,uFarBody)));
-  float pod = mix(paintBand(x,81.0,135.0),paintBand(x,88.0,119.0),uFarBody);
-  base = mix(base,black,pod*fillShape(light-mix(31.0,39.0,uFarBody)));
-  base = mix(base,chrome,(1.0-uFarBody)*pod*paintBand(light,26.0,28.8));
-  base = mix(base,ivory,pod*fillShape(light-mix(23.8,30.0,uFarBody)));
-  float tail = paintBand(x,909.0,1010.0);
-  base = mix(base,black,tail*panel(end,vec2(0.0,100.0),vec2(135.0,37.0),14.0));
-  float brake = length(end-vec2(155.0,119.0));
-  base = mix(base,chrome,tail*fillShape(brake-20.0));
-  base = mix(base,red,tail*fillShape(brake-17.0));
-  float well = length(vec2(min(abs(x-248.0),abs(x-808.0)),y-78.0));
-  base = mix(base,black,fillShape(well-104.0)*paintBand(z,105.0,181.0)*fillShape(y-137.0));
-`);
-
-const niva = livery(/* glsl */ `
-  float sy = y-73.2+0.00026*z*z;
-  float frontSeal = panel(vec2(z+0.184*(sy-234.0),sy),vec2(0,287),vec2(178.5,56.5),12.0);
-  sy = y-73.2+0.00013*z*z;
-  float rearSeal = panel(vec2(z+0.156*(sy-232.0),sy),vec2(0,278.5),vec2(148.5,50),11.5);
-  base = mix(base,black,(1.0-uFarBody)*max(frontSeal*paintBand(x,306.0,460.0),
-    rearSeal*paintBand(x,870.0,967.0)));
-  float flank = paintBand(z,185.0,270.0);
-  float well = length(vec2(min(abs(x-203.0),abs(x-765.0)),y-92.0));
-  base = mix(base,black,max(fillShape(well-136.0)*paintBand(z,70.0,196.0),fillShape(y-103.0)));
-  float mirror = panel(side,vec2(383.0,313.0),vec2(45.0,43.0),8.0)*paintBand(z,216.0,285.0);
-  mirror = max(mirror,(1.0-uFarBody)*panel(side,vec2(389,280.2),vec2(8,5.5),5.5)*paintBand(z,212.0,218.0));
-  float mudflap = paintBand(x,890.0,927.0)*paintBand(y,62.0,143.0);
-  float underbody = paintBand(z,-10.0,152.0)*fillShape(y-144.0);
-  float bumpers = max(paintBand(x,-10.0,78.0)*paintBand(y,114.0,151.0),
-                      paintBand(x,912.0,1010.0)*paintBand(y,146.0,180.0));
-  base = mix(base,black,max(max(mirror,bumpers),max(mudflap,underbody)));
-  float handle = panel(side,vec2(581.0,279.0),vec2(20.0,5.0),2.0);
-  float indicator = panel(side,vec2(107.0,237.0),vec2(17.0,6.0),2.0);
-  base = mix(base,chrome,handle*flank);
-  base = mix(base,amber,indicator*flank);
-  float bonnet = panel(deck,vec2(249.0,0.0),vec2(35.0,53.0),5.0)*paintBand(y,254.0,321.0);
-  base = mix(base,black*(1.0+3.0*slats(z/12.0,0.26)),bonnet);
-
-  // The shadow under each of the five louvres in the rear pillar.
-  float vent = paintBand(z,160.0,215.0);
-  for (int i = -2; i <= 2; ++i) {
-    vec2 slot = side - vec2(856.0-9.0*float(i),359.5+15.0*float(i));
-    base = mix(base,black,vent*panel(slot,vec2(0.0),vec2(14.0,1.8),1.6));
-  }
-
-  float nose = paintBand(x,-10.0,89.0);
-  float grille = panel(end,vec2(0.0,187.0),vec2(185.0,36.0),5.0);
-  float mesh = slats(z/16.0,0.13)+slats(y/8.0,0.22);
-  base = mix(base,black*(0.7+1.9*mesh),nose*grille);
-  float light = length(end-vec2(153.0,187.0));
-  base = mix(base,chrome,nose*fillShape(light-32.0));
-  base = mix(base,ivory,nose*fillShape(light-26.0));
-  float fog = panel(end,vec2(76.0,166.0),vec2(25.0,13.0),3.0);
-  base = mix(base,amber,paintBand(x,-10.0,26.0)*fog);
-  float marker = panel(end,vec2(156.0,242.0),vec2(32.0,12.0),3.0);
-  base = mix(base,mix(ivory,amber,paintBand(z,154.0,210.0)),nose*marker);
-  float tail = paintBand(x,920.0,1010.0);
-  float lamp = panel(end,vec2(154.0,245.0),vec2(29.0,16.0),4.0);
-  base = mix(base,mix(vec3(0.37,0.002,0.004),amber,paintBand(y,251.0,270.0)),tail*lamp);
-  float plate = nose*panel(end,vec2(0.0,123.0),vec2(74.0,14.0),2.0)
-              + tail*panel(end,vec2(0.0,217.0),vec2(74.0,13.0),2.0);
-  base = mix(base,ivory,plate);
-`);
-
 // Both 1950s bodies have an upright chrome grille, round headlamps,
 // wraparound bumpers and a bright strip beneath the doors.
 function chevyTrim(taxi: boolean) {
@@ -294,8 +191,6 @@ const fleetline = livery(/* glsl */ `
 
 export const liveries = {
   'ferrari-diaboro.glb': { color: '#ce1025', paint: diaboro },
-  'gt40.glb': { color: '#126dd2', paint: gt40 },
-  'lada-niva.glb': { color: '#d41511', paint: niva },
   'chevy-taxi.glb': { color: '#eda60d', paint: taxi },
   'fleetline-police.glb': { color: '#14171d', paint: fleetline },
 };

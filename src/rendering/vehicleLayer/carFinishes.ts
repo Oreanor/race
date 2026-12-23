@@ -32,7 +32,9 @@ export const exhausts: Record<string, Exhaust> = {
   'audi-quattro-87.glb': { pipes: audiPipes.offsets.map(z => [audiPipes.end, audiPipes.height, z] as const) },
   'vaz2108.glb': { pipes: mirrored(998, 73, 66, 90) },
   'gallardo-police.glb': { pipes: mirrored(978, 90, 156) },
-  'gt40.glb': { pipes: mirrored(993, 116, 11) },
+  'gt40.glb': { pipes: mirrored(971, 83, 20) },
+  'supra-82.glb': { pipes: [[983, 60, -103.5]] },
+  'gaz-24-militia.glb': { pipes: [[966, 72, 67]] },
   'mclaren-f1-gtr.glb': { pipes: mirrored(mclarenTail.pipes.end, mclarenTail.pipes.height, ...mclarenTail.pipes.offsets) },
   // the jet nozzle in the tail: one wide mouth
   'batmobile.glb': { pipes: mirrored(967, 72, 0), size: 1.8 },

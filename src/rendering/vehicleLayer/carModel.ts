@@ -35,9 +35,10 @@ export const WATER_TRUCK_ID = '18';
  * The closed cars already have lenses. The open fire engine carries a pair of
  * round lamps above the first rung of each ladder.
  */
-const BEACON_FIT: Record<string, { lights: ('red' | 'blue')[]; forward: number; drop: number; railSpacing?: number }> = {
+const BEACON_FIT: Record<string, { lights: ('red' | 'blue')[]; forward: number; drop: number; railSpacing?: number; spread?: number; middleDrop?: number }> = {
   '09': { lights: ['red'], forward: 0.15, drop: 0.16 },
-  '16': { lights: ['blue', 'red', 'blue'], forward: 0.35, drop: 0.2 },
+  // two red lamps on the rack, the blue one on its mast; the top is the aerial's
+  '16': { lights: ['red', 'blue', 'red'], forward: 0, drop: 0.387, spread: 0.544, middleDrop: 0.184 },
   [WATER_TRUCK_ID]: { lights: ['blue', 'blue'], forward: -0.58, drop: 0.066, railSpacing: 1.59 },
   '21': { lights: ['blue'], forward: 0, drop: 0.2 },
   '20': { lights: ['red'], forward: -0.7, drop: 0.14 },
@@ -148,12 +149,13 @@ export function addBeacons(root: THREE.Group, car: Car, size: THREE.Vector3, sca
   const alongX = size.x >= size.z;
   const top = size.y * scale - fit.drop;
   const along = -fit.forward;
-  const spread = fit.railSpacing ?? Math.min(size.x, size.z) * scale * 0.26;
+  const spread = fit.railSpacing ?? fit.spread ?? Math.min(size.x, size.z) * scale * 0.26;
   const lens = fit.railSpacing ? new THREE.CylinderGeometry(0.078, 0.094, 0.14, 12) : null;
   lights.forEach((color, i) => {
     const phase = lights.length === 2 ? i * 480 : color === 'blue' ? 480 : 0;
     const offset = (i - (lights.length - 1) / 2) * spread;
-    const at = new THREE.Vector3(alongX ? along : offset, top, alongX ? offset : along);
+    const height = offset === 0 && fit.middleDrop !== undefined ? size.y * scale - fit.middleDrop : top;
+    const at = new THREE.Vector3(alongX ? along : offset, height, alongX ? offset : along);
     if (lens) {
       const lamp = new THREE.Mesh(lens, beaconMats[color]);
       lamp.position.copy(at);
@@ -339,8 +341,7 @@ function sealFloor(model: THREE.Object3D, file: string, box: THREE.Box3) {
 function polish(object: THREE.Object3D, length: number, path = '') {
   const file = path.slice(path.lastIndexOf('/') + 1);
   const lacquer = LACQUER_OF[file] ?? LACQUER;
-  // Both traffic Volgas use the simplified grille and window surrounds.
-  const coarsePaint = path.includes('/lod/') || (file === 'gaz-24-militia.glb' && path.includes('/mid/'));
+  const coarsePaint = path.includes('/lod/');
   const top = tyreTop(length);
   object.updateMatrixWorld(true);
   object.traverse((child) => {

@@ -55,7 +55,9 @@ const PART = 2500;
 
 // Side platform, machinery, open cockpit, time machine fittings, and
 // ladders centred on the axles instead of the bounding box, respectively.
-export const ASYMMETRIC = new Set(['double-decker', 'howler', 'ford-31', 'vaz2108', 'fire-truck-no5']);
+// The last four come from scans (scripts/scan-cars.mjs): one mirror, wipers, a pipe, the driver's roof bubble.
+export const ASYMMETRIC = new Set(['double-decker', 'howler', 'ford-31', 'vaz2108', 'fire-truck-no5',
+  'gaz-24-militia', 'gt40', 'lada-niva', 'supra-82']);
 
 export class Body {
   constructor(glb) {

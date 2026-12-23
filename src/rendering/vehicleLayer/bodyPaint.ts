@@ -11,6 +11,7 @@ import { timeMachineLivery } from './timeMachineLivery.ts';
 import { havalLivery } from './havalLivery.ts';
 import { hellcatLivery } from './hellcatLivery.ts';
 import { noteLivery } from './noteLivery.ts';
+import { scanLiveries } from './scanLiveries.ts';
 import { markingTools } from './vehicleMarkings.ts';
 import { decalSwitch } from './garagePaint.ts';
 import { howlerArt, howlerArtTools } from './howlerArt.ts';
@@ -67,8 +68,8 @@ export function bodyPaint(file: string, placement: THREE.Matrix4, length: number
   const frame = placement.clone().multiplyScalar(1 / length);
   const windows = paintedWindows(file);
   const f40 = file === 'ferrari-f40.glb';
-  const matte = file === 'optimus.glb' || file === 'fire-truck-no5.glb' || file === 'howler.glb' || file === 'supra-82.glb'
-    || file === 'dodge-hellcat.glb' || file === 'haval-f7.glb' || file === 'nissan-note.glb' || file === 'gaz-24-militia.glb'
+  const matte = file === 'optimus.glb' || file === 'fire-truck-no5.glb' || file === 'howler.glb' || file in scanLiveries
+    || file === 'dodge-hellcat.glb' || file === 'haval-f7.glb' || file === 'nissan-note.glb'
     ? 'diffuse' : f40 || file === 'double-decker.glb';
   return {
     key: file,
@@ -101,19 +102,8 @@ export function bodyPaint(file: string, placement: THREE.Matrix4, length: number
           float inset = (1.0 - smoothstep(0.123, 0.14, abs(vBody.x)))
                       * (1.0 - smoothstep(0.412, 0.437, abs(vBody.z)));
           floorMask = max(floorMask, inset * (1.0 - smoothstep(0.103, 0.125, vBody.y)));
-          ${file === 'gaz-24-militia.glb' ? `// The axle tunnels rise above the main floor.
-          float axle = min(abs(vBody.z - 0.345), abs(vBody.z + 0.25));
-          float tunnel = (1.0 - smoothstep(0.134, 0.151, abs(vBody.x)))
-                       * (1.0 - smoothstep(0.115, 0.126, axle));
-          floorMask = max(floorMask, tunnel * (1.0 - smoothstep(0.166, 0.18, vBody.y)));
-          // The front arch turns inwards almost to the tyre face.
-          float well = 1.0 - smoothstep(0.093, 0.097, abs(vBody.z - 0.347));
-          float returnFace = 1.0 - smoothstep(0.08, 0.34, abs(face.x) / max(length(face), 1e-14));
-          floorMask = max(floorMask, well * returnFace * paintBand(vBody.y, 0.069, 0.153)
-                                     * paintBand(abs(vBody.x), 0.106, 0.186));
-          float trunk = smoothstep(0.31, 0.34, -vBody.z) * (1.0 - smoothstep(0.46, 0.478, -vBody.z));
-          floorMask = max(floorMask, trunk * (1.0 - smoothstep(0.145, 0.16, vBody.y))
-                                     * (1.0 - smoothstep(0.145, 0.161, abs(vBody.x))));` : ''}
+          ${file === 'gt40.glb' ? `// The nose slopes as gently as a floor, all the way down to the mouth.
+          floorMask *= 1.0 - smoothstep(0.330, 0.345, abs(vBody.z)) * smoothstep(0.036, 0.046, vBody.y);` : ''}
           ${file === 'nissan-note.glb' ? `// Both rounded bumper corners slope under the car above the dark tray.
           floorMask *= 1.0 - smoothstep(0.420, 0.430, abs(vBody.z)) * smoothstep(0.057, 0.067, vBody.y);` : ''}
           ${f40 ? `// The rear diffuser rises nearly vertically behind the axle.
@@ -367,55 +357,12 @@ const beetlePaint = /* glsl */ `{
   diffuseColor.rgb *= base;
 }`;
 
-// The Supra's rear louvres are modelled in relief. Colour the whole assembly
-// in one pass so its own ridges and gaps determine the highlight pattern.
-const supraPaint = /* glsl */ `{
-  float x = 0.5 - vBody.z;
-  float y = vBody.y;
-  float z = abs(vBody.x);
-  vec3 black = vec3(0.008, 0.009, 0.012);
-  float upper = paintBand(y, 0.110, 0.35);
-  float pinstripe = paintBand(y, 0.126, 0.136) * paintBand(z, 0.137, 0.25);
-  vec3 base = mix(black, uBodyColor, upper - pinstripe);
-  float bumper = paintBand(x, 0.941, 1.03) * paintBand(y, -0.02, 0.133);
-  base = mix(base, black, bumper);
-
-  float arch = length(vec2(min(abs(x-0.201), abs(x-0.766)), y-0.076));
-  float flare = paintBand(arch, -1.0, 0.099) * paintBand(z, 0.102, 0.25);
-  base = mix(base, black, flare);
-  float handle = paintBand(x, 0.589, 0.632) * paintBand(y, 0.176, 0.182);
-  float mirror = paintBand(x, 0.38, 0.444) * paintBand(y, 0.188, 0.221) * paintBand(z, 0.166, 0.24);
-  base = mix(base, black, max(handle * paintBand(z, 0.15, 0.24), mirror));
-
-  float front = max(max(0.333 + 1.55*z*z - x, x - 0.461 - 0.66*z*z),
-                    max(0.207-y, z + 0.40*(y-0.21)-0.146));
-  base = trimWindow(base, front, 0.004, black, uGlassTint);
-  // The door and quarter panes are separate meshes. Keep the seal on
-  // the B-pillar and off the roof and the painted rear quarter.
-  float pillar = paintBand(x, 0.642, 0.666) * paintBand(y, 0.198, 0.277) * paintBand(z, 0.115, 0.167);
-  base = mix(base, black, pillar);
-
-  float louvres = paintBand(x, 0.725, 0.963) * paintBand(z, -1.0, 0.111+0.057*(x-0.726))
-                * paintBand(y, 0.192, 0.30);
-  base = mix(base, black, louvres);
-  paintMatte = 0.94*louvres;
-  float grille = paintBand(x, -0.02, 0.049) * paintBand(y, 0.119, 0.143);
-  float lights = paintBand(z, 0.084, 0.156);
-  vec3 lens = mix(vec3(0.79,0.82,0.79), vec3(1.0,0.26,0.012), paintBand(z, 0.128, 0.17));
-  base = mix(base, mix(black, lens, lights), grille);
-  float tail = paintBand(x, 0.961, 1.02) * paintBand(y, 0.142, 0.174);
-  vec3 brake = mix(vec3(0.50,0.004,0.009), vec3(1.0,0.16,0.006), paintBand(z, 0.142, 0.165));
-  base = mix(base, mix(black, brake, paintBand(z, 0.089, 0.163)), tail);
-  diffuseColor.rgb *= base;
-}`;
-
-const projected = { ...liveries, ...classicLiveries, ...serviceLiveries, ...sportsLiveries, ...raceLiveries, ...eightiesLiveries, ...timeMachineLivery, ...havalLivery, ...hellcatLivery, ...noteLivery };
+const projected = { ...liveries, ...classicLiveries, ...serviceLiveries, ...sportsLiveries, ...raceLiveries, ...eightiesLiveries, ...timeMachineLivery, ...havalLivery, ...hellcatLivery, ...noteLivery, ...scanLiveries };
 const schemes: Record<string, { color: string; paint: string; decals?: boolean }> = {
   ...projected,
   'mustang-65.glb': { color: '#0a3984', paint: mustangPaint(true), decals: true },
   'mustang-2018.glb': { color: '#101972', paint: mustangPaint(false), decals: true },
   'vw-bug.glb': { color: '#eea319', paint: beetlePaint, decals: true },
-  'supra-82.glb': { color: '#dc1412', paint: supraPaint },
 };
 
 // Elevations in thousandths of car length. Measure from the floor to keep
