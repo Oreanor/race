@@ -141,11 +141,16 @@ export type WormMoves = { arch?: WormArch | null; slam?: WormSlam | null; swipe?
 
 export type WormKeys = ReadonlySet<string>;
 
+/** the second press of W (or S) this soon after the first stands it up on its other end (ms) */
+const STAND_TAP_MS = 320;
+
 /**
- * Driving it: W crawls at one pace, A/D turn it (alone, it creeps on as it turns), S holds it up on
- * its tail. Going into the ground or coming out, it keeps crawling until the whole of it is through.
- * RMB held digs: down it goes and crawls on under the ground by itself (S holds it still there).
- * Let go, it comes up: half way, or with W held right out. Under a house it crawls on until it can.
+ * Driving it. It has a head at either end: W crawls one way, S the other, at one pace, and nothing
+ * else moves it (A/D alone creep on as they turn). Turning about, the end that leads is where it is
+ * driven from. RMB only says how deep: held, it goes into the ground as it crawls and stays there;
+ * let go, it comes out as it crawls. No key, and it stays as it is, half in the ground too.
+ * WW or SS (the second press held) stands that end up: on the ground, or with RMB held out of the
+ * ground, its other end staying under. The key let go then, it arches over into the ground ahead.
  */
 export class WormDrive {
   /** underground (it went in and has not come up yet) */
@@ -160,10 +165,19 @@ export class WormDrive {
   peekSeq = 0;
   /** there is room over its head to come up (no house, no water): set each step by what drives it */
   peekOk = true;
-  /** W during the rise carries it straight through the top of the shaft. */
+  /** there is room ahead, where it would crawl out: set each step by what drives it */
+  exitOk = true;
+  /** RMB let go with its key held: straight on through the top of the shaft. */
   private pullingOut = false;
-  /** it crawls on its own until it has gone this far (the car's distance): all of it through the hole */
-  private forceUntil = -Infinity;
+  /** the key of the end that leads, W or S */
+  lead: 'KeyW' | 'KeyS' = 'KeyW';
+  /** counts the times it turned about, so what draws it turns its body round once each */
+  flipSeq = 0;
+  /** the key pressed twice and still held: this end up */
+  private stand: string | null = null;
+  private tapped = { key: '', at: -Infinity };
+  /** where it has crawled: which of it is in the ground, and where its other end lies */
+  private path = new WormBody();
   /** the count of dives and surfacings, so the body that draws it sees each one once */
   seq = 0;
   /** RMB half way up: arching over into the ground ahead */
@@ -182,6 +196,9 @@ export class WormDrive {
   swipeSeq = 0;
 
   reset() {
+    this.path = new WormBody();
+    this.lead = 'KeyW';
+    this.stand = null;
     this.under = false;
     this.rear = 0;
     this.peek = 0;
@@ -191,8 +208,40 @@ export class WormDrive {
     this.slam = null;
     this.slamWanted = false;
     this.swipe = null;
-    this.forceUntil = -Infinity;
     this.seq++;
+  }
+
+  /** W or S pressed (ms): the second time soon after the first, that end stands up while it is held. */
+  tap(key: string, now: number) {
+    if (this.tapped.key === key && now - this.tapped.at < STAND_TAP_MS) {
+      this.stand = key;
+      this.tapped.at = -Infinity;
+    } else this.tapped = { key, at: now };
+  }
+
+  /** the end that leads is to stand up */
+  get standing() { return this.stand === this.lead; }
+
+  /**
+   * The key of its other end alone held: that end leads now, and the car is there, facing out.
+   * Says where (false: it leads already, or it is up, arching or striking: that is done first).
+   */
+  turnAbout(body: VehicleController, keys: WormKeys, altitude = 0) {
+    const other = this.lead === 'KeyW' ? 'KeyS' : 'KeyW';
+    if (keys.has(this.lead) || !keys.has(other) || this.arch || this.slam || this.swipe || this.rear > 0) return null;
+    if (this.peek > 0) { this.peeking = false; return null; }
+    this.path.follow(0, body.position, body.heading, altitude, this.under, this.seq, 0, 0, this.archSeq);
+    const end = this.path.flip();
+    if (end.under !== this.under) {
+      this.under = end.under;
+      this.path.seq = ++this.seq;
+    }
+    this.lead = other;
+    this.flipSeq++;
+    body.position = [...end.p] as Position;
+    body.heading = end.heading;
+    body.speed = 0;
+    return end;
   }
 
   /** Up on its tail: slam a bite down onto the ground somewhere across the fan ahead (false if not up, or slamming). */
@@ -203,7 +252,7 @@ export class WormDrive {
     return true;
   }
 
-  /** RMB pressed with S held: slam now, or once it is up and the last slam is over. */
+  /** RMB pressed as it stands: slam now, or once it is up and the last slam is over. */
   slamSoon(body: VehicleController) {
     this.slamWanted = !this.slamDown(body);
   }
@@ -258,81 +307,81 @@ export class WormDrive {
 
   /** Under the ground: up out of it half way where the head is (false if it cannot). */
   peekUp() {
-    if (!this.under || this.passing || this.peeking || !this.peekOk) return false;
+    if (!this.under || this.passing || this.peek > 0 || !this.peekOk) return false;
     this.peeking = true;
     this.peekSeq++;
     return true;
   }
 
-  get passing() { return this.forceUntil > -Infinity; }
+  /** its head is in the ground, on its way out too: no house or tree stops it there */
+  get buried() { return this.under || this.path.tipDepth > 0.5; }
+
+  /** some of it is still on the other side of a hole */
+  get passing() { return this.path.straddles(this.under); }
 
   /** Into the ground where the head is; false while reared, snapping round or already under. */
-  dive(body: VehicleController) {
+  dive() {
     if (this.under || this.rear > 0.05 || this.swipe) return false;
     this.under = true;
     this.seq++;
-    this.forceUntil = body.distance + WORM_LENGTH + WORM_RAMP;
     return true;
   }
 
   /** Up out of the ground where the head is. */
-  surface(body: VehicleController) {
+  surface() {
     // not while it is sinking back from half way up; from half way up it is pulled right out
     if (!this.under || this.peek > 0 && !this.peeking) return false;
-    const fromPeek = this.peeking;
     this.under = false;
+    this.stand = null;
     this.peeking = false;
     this.pullingOut = false;
     this.seq++;
-    this.forceUntil = body.distance + WORM_LENGTH + WORM_RAMP * (fromPeek ? 1 : 2);
     return true;
   }
 
-  /** RMB held (`dig`): down, and from half way up over into the ground ahead. Let go: up again where there is room. */
-  private burrow(body: VehicleController, dig: boolean, keys: WormKeys, open: (p: Position) => boolean) {
+  /** RMB held (`dig`): down as it crawls (`go`), or its end up out of the ground. Let go: out as it crawls, where there is room. */
+  private burrow(body: VehicleController, dig: boolean, go: boolean, dropped: boolean, open: (p: Position) => boolean) {
     if (dig) {
-      if (!this.under) { if (!keys.has('KeyS')) this.dive(body); }
-      // no room to arch over (water ahead): straight back down the hole
-      else if (this.peeking && this.peek >= 0.5 && !this.archDive(body, open)) this.peeking = false;
+      // half way out of a hole its head comes right out first: down again from there it would break its back
+      if (!this.under) { if (go && !this.standing && this.path.tipDepth < 0.01) this.dive(); }
+      else if (this.standing) this.peekUp();
+      // its key let go: over into the ground ahead (no room, water there: straight back down the hole)
+      else if (this.peeking && (dropped || go) && !this.archDive(body, open)) this.peeking = false;
       return;
     }
-    if (!this.under || this.peeking || !this.peekOk) return;
-    if (!keys.has('KeyW')) this.peekUp();
     // the head has to be all the way down first, or the hole in and the hole out run together
-    else if (this.forceUntil - body.distance <= WORM_LENGTH) this.surface(body);
+    if (go && this.under && !this.peeking && this.exitOk && this.path.tipDepth > 0.99) this.surface();
   }
 
   /**
    * `open`: where the head may go while it is under the ground (false over water: it does not dig there).
-   * `dig`: RMB held or not; null leaves it above or under the ground as it is.
+   * `dig`: RMB held or not; null leaves it above or under the ground as it is. `altitude`: of the ground here.
    */
-  step(dt: number, body: VehicleController, keys: WormKeys, open: (p: Position) => boolean = () => true, dig: boolean | null = null) {
+  step(dt: number, body: VehicleController, keys: WormKeys, open: (p: Position) => boolean = () => true, dig: boolean | null = null, altitude = 0) {
+    this.path.follow(dt, body.position, body.heading, altitude, this.under, this.seq, body.speed, this.peek, this.archSeq);
     if (this.arch) { this.stepArch(dt, body, this.arch, open); return; }
     // a slam under way keeps it up on its tail till it is done
     if (this.slam && (this.slam.p += dt / WORM_SLAM_S) >= 1) this.slam = null;
     if (this.swipe && (this.swipe.p += dt / WORM_SWIPE_S) >= 1) this.swipe = null;
-    const rearing = (keys.has('KeyS') || this.slam != null) && !this.under && !this.passing && !this.swipe;
+    const go = keys.has(this.lead), stood = this.standing;
+    if (this.stand && !keys.has(this.stand)) this.stand = null;
+    const rearing = (this.standing || this.slam != null) && !this.under && !this.passing && !this.swipe;
     this.rear = Math.max(0, Math.min(1, this.rear + (rearing ? 1 : -1) * dt / WORM_REAR_S));
-    if (body.distance >= this.forceUntil) this.forceUntil = -Infinity;
-    if (this.slamWanted && (!keys.has('KeyS') || this.slamDown(body))) this.slamWanted = false;
-    if (dig != null) this.burrow(body, dig, keys, open);
+    if (this.slamWanted && (!this.standing || this.slamDown(body))) this.slamWanted = false;
+    if (dig != null) this.burrow(body, dig, go, stood && !this.standing, open);
     if (this.arch) return;
     // Both the tunnel and its exit ramp meet the vertical pose. Switching paths before it
     // gets there would move the partly raised head by the full depth of the tunnel in one frame.
-    if (!this.peeking) this.pullingOut = false;
-    else if (keys.has('KeyW') && !dig) this.pullingOut = true;
-    if (this.pullingOut && this.peek === 1) this.surface(body);
+    this.pullingOut = this.peeking && go && dig === false;
+    if (this.pullingOut && this.peek === 1) this.surface();
     if (!this.under) this.peeking = false;
     this.peek = Math.max(0, Math.min(1, this.peek + (this.peeking ? 1 : -1) * dt / WORM_PEEK_S));
     const steer = Number(keys.has('KeyD')) - Number(keys.has('KeyA'));
-    const held = this.rear > 0 || this.peeking;
-    // under the ground it crawls by itself while RMB is held, or while it looks for room to come up
-    const digging = this.under && dig != null && (dig || !this.peekOk);
-    const still = held || this.under && keys.has('KeyS') && !this.passing;
-    const crawl = still ? 0 : keys.has('KeyW') || this.passing || digging ? 1 : steer !== 0 ? WORM_CREEP : 0;
-    // one pace, reached quickly; rearing, it pulls up short; let go of W, it slides to a stop
+    const still = this.rear > 0 || this.peeking;
+    const crawl = still ? 0 : go ? 1 : steer !== 0 ? WORM_CREEP : 0;
+    // one pace, reached at once and dropped at once
     const goal = WORM_SPEED * crawl;
-    body.speed = goal + (body.speed - goal) * Math.exp(-dt * (this.rear > 0 || rearing || this.peeking ? 14 : 3));
+    body.speed = goal + (body.speed - goal) * Math.exp(-dt * 14);
     if (goal === 0 && body.speed < 0.05) body.speed = 0;
     // it turns as it crawls (the body follows the head round), not on the spot
     if (this.rear === 0) body.heading += steer * WORM_TURN_RATE * Math.min(1, body.speed / (WORM_SPEED * WORM_CREEP)) * dt;
@@ -374,7 +423,9 @@ const HOLE_ALONG = (() => {
   for (let i = 0; i < 30; i++) { const mid = (lo + hi) / 2; if (smooth(mid) < wanted) lo = mid; else hi = mid; }
   return lo * WORM_RAMP;
 })();
-type SpinePoint = { e: number; n: number; u: number; depth: number };
+/** Crawling out of the ground, its head breaks through this far ahead (m), and is all the way up at the ramp's end. */
+export const WORM_EXIT_AHEAD = WORM_RAMP - HOLE_ALONG;
+type SpinePoint = { e: number; n: number; u: number; depth: number; /** where on the path */ s?: number };
 const JOINTS = [0, ...WORM_RINGS.map((ring, i) => WORM_STATIONS[i] + ring.length / 2)];
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -392,7 +443,7 @@ export class WormBody {
   private tunnels: { from: number; to: number; shaft?: number }[] = [];
   private phase = 0;
   private stir = 0;
-  private seq = -1;
+  seq = -1;
   private archSeq = -1;
   /** where it last went into the ground or came out of it, once each, for the dirt flying */
   holes: { position: Position; altitude: number; out: boolean }[] = [];
@@ -508,6 +559,55 @@ export class WormBody {
     return deep;
   }
 
+  /** How deep the very tip of it is. */
+  get tipDepth() { return this.depthAt(this.head); }
+
+  /** Whether some of it is not yet where the head is going (`under` or out). */
+  straddles(under: boolean) {
+    return JOINTS.some(c => { const deep = this.depthAt(this.head - c); return under ? deep < 0.999 : deep > 0.001; });
+  }
+
+  /**
+   * It turns about: its other end is the head now, and the path runs back the way it came, tunnels
+   * and all. Says where that end is and which way it faces, and whether it is under the ground.
+   * `to`: where it is known to be (another player's worm: as they sent it).
+   */
+  flip(to?: { position: Position; altitude: number; under: boolean; seq: number }) {
+    const old = this.trail, head = this.head;
+    const tip = old[0], next = old[1];
+    const tail = this.crawlSpine(tip.p, tip.u, 0)[JOINTS.length - 1].s!;
+    // the path the other way round: what was at `tail` is at `head`, and the other way about
+    const back = (s: number) => head + tail - s;
+    const end = this.at(tail), inner = this.at(tail + 3), way = eastNorth(inner.p, end.p);
+    const ahead = eastNorth(next.p, tip.p), run = Math.hypot(ahead.east, ahead.north) || 1;
+    const p = to?.position ?? end.p, u = to?.altitude ?? end.u;
+    this.trail = [{ p: [...p] as Position, s: head, u }];
+    for (let i = old.length - 1; i >= 0; i--) if (old[i].s > tail + 0.2) this.trail.push({ ...old[i], s: back(old[i].s) });
+    // and a bit more path past what was the head, for the body to slide on
+    for (let d = 2; d <= WORM_RAMP * 3; d += 2) {
+      const beyond = offsetPosition(tip.p, ahead.east / run * d, ahead.north / run * d);
+      this.trail.push({ p: beyond, s: tail - d, u: this.ground?.(beyond) ?? tip.u });
+    }
+    this.tunnels = this.tunnels.map(({ from, to: end, shaft }) => {
+      const left = shaft == null ? 0 : Math.max(0, 1 - (head - shaft) / (2 * HOLE_ALONG));
+      return { from: back(end - HOLE_ALONG * left * left), to: back(from) };
+    });
+    // what lies ahead of it is not its path any more; on a slope it goes on the way the slope does:
+    // up out of the hole it went in by, or back down the one it was coming out of
+    this.tunnels = this.tunnels.filter(t => t.from < head);
+    const deep = this.tipDepth;
+    const under = to?.under ?? (deep > 0.999 || deep > 0.001 && this.depthAt(head + 0.5) > deep);
+    const last = this.tunnels.findIndex(t => t.to > head);
+    if (last >= 0) {
+      const [tunnel] = this.tunnels.splice(last, 1);
+      this.tunnels.push(under ? { from: tunnel.from, to: Infinity } : { from: tunnel.from, to: Math.min(tunnel.to, head + WORM_RAMP) });
+    } else if (under) this.tunnels.push({ from: head, to: Infinity });
+    this.coming = [];
+    this.laid = false;
+    if (to) this.seq = to.seq;
+    return { p, u, heading: Math.atan2(way.east, way.north), under };
+  }
+
   /** Of the head: how deep it is now (0…1). */
   get headDepth() { return this.depthAt(this.head - WORM_STATIONS[0]); }
 
@@ -553,7 +653,7 @@ export class WormBody {
       const t = Math.min(1, (wanted - distance) / Math.max(1e-6, span));
       const a = eastNorth(origin, front.p), b = eastNorth(origin, back.p);
       return { e: mix(a.east, b.east, t), n: mix(a.north, b.north, t), u: mix(u0, u1, t),
-        depth: this.depthAt(mix(front.s, back.s, t)) };
+        depth: this.depthAt(mix(front.s, back.s, t)), s: mix(front.s, back.s, t) };
     });
   }
 

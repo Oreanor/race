@@ -372,6 +372,8 @@ test('the worm lies flat along its path, follows the head round a turn, and goes
       body.follow(1 / 60, car.position, car.heading, 0, drive.under, drive.seq, car.speed, drive.peek, drive.archSeq);
     }
   };
+  /** the second press of W, held: its front end up */
+  const stand = () => { drive.tap('KeyW', 0); drive.tap('KeyW', 100); };
   crawl(3, ['KeyW']);
   assert.ok(Math.abs(car.speed - WORM_SPEED) < 0.5, `crawls at one pace: ${car.speed}`);
   // every ring rests on the ground: its middle a little under its radius up, nothing in the air
@@ -386,24 +388,26 @@ test('the worm lies flat along its path, follows the head round a turn, and goes
   rings = body.pose(car.position, 0, car.heading, 0);
   const tailDir = Math.atan2(rings[rings.length - 1].dir.e, rings[rings.length - 1].dir.n);
   assert.ok(Math.abs(Math.atan2(Math.sin(car.heading - tailDir), Math.cos(car.heading - tailDir))) > 0.3, 'the body bends round the turn');
-  // in it goes, and it keeps crawling until all of it is under
-  assert.ok(drive.dive(car));
-  crawl(0.2, []);
+  // in it goes, all of it as far as it crawls
+  assert.ok(drive.dive());
+  crawl(0.2, ['KeyW']);
   assert.ok(drive.passing);
-  crawl(4, []);
+  crawl(4, ['KeyW']);
+  assert.ok(!drive.passing);
   rings = body.pose(car.position, 0, car.heading, 0);
   assert.ok(rings.every(ring => ring.depth > 0.95 && ring.u < -5), 'all of it underground');
   // and out again: the head first, the rest after it through the same hole
-  assert.ok(drive.surface(car));
-  crawl(0.9 * WORM_SCALE, []);
+  assert.ok(drive.surface());
+  crawl(0.9 * WORM_SCALE, ['KeyW']);
   rings = body.pose(car.position, 0, car.heading, 0);
   assert.ok(rings[0].depth < 0.05 && rings[rings.length - 1].depth > 0.9, 'head out, tail still under');
-  crawl(5, []);
+  crawl(5, ['KeyW']);
   rings = body.pose(car.position, 0, car.heading, 0);
   assert.ok(rings.every(ring => ring.depth < 0.01), 'all of it out');
   // up on its tail, RMB: the column topples over and its jaws slam the ground, somewhere across the fan ahead, then back up
   {
-    crawl(1, ['KeyS']);
+    stand();
+    crawl(1, ['KeyW']);
     assert.ok(drive.slamDown(car));
     while (drive.slam && drive.slam.p < WORM_SLAM_HIT) crawl(1 / 60, []);
     const slammed = body.pose(car.position, 0, car.heading, drive.rear, 0, { slam: drive.slam });
@@ -422,47 +426,60 @@ test('the worm lies flat along its path, follows the head round a turn, and goes
     crawl(1.5, []);
     assert.equal(drive.slam, null);
   }
-  // S: up on its tail, and it stands still
+  // WW: up on its other end, and it stands still
   const at = [...car.position];
-  crawl(1, ['KeyS', 'KeyW']);
+  stand();
+  crawl(1, ['KeyW']);
   assert.equal(drive.rear, 1);
   const { metersBetween } = await import('../src/game/meters.ts');
   assert.ok(metersBetween(car.position, at as [number, number]) < 2.5, `it stops to rear: ${metersBetween(car.position, at as [number, number])} ${drive.passing}`);
   rings = body.pose(car.position, 0, car.heading, 1);
   assert.ok(rings[0].u > 20, `head held high: ${rings[0].u}`);
   assert.ok(Math.abs(rings[rings.length - 1].u - rings[rings.length - 1].radius * 0.9) < 0.05, 'tail on the ground');
-  // RMB held: down it goes and crawls on by itself; let go: up half way out of the hole, and still
+  // RMB held and no key: nothing. With W it goes under as it crawls, and stops as W is let go, its tail still out
   crawl(1.5, []);
-  crawl(4, [], true);
-  assert.ok(drive.under && !drive.passing && Math.abs(car.speed - WORM_SPEED) < 0.5, `crawls under by itself: ${car.speed}`);
-  crawl(1.5, ['KeyS'], true);
-  assert.ok(drive.under && car.speed < 1, 'S holds it still under the ground');
-  crawl(1, [], false);
+  const still = car.distance;
+  crawl(1, [], true);
+  assert.ok(!drive.under && car.distance === still, 'RMB alone does nothing');
+  crawl(1.5, ['KeyW'], true);
+  crawl(0.5, [], true);
+  assert.ok(drive.under && drive.passing && car.speed < 0.1, `stops half in: ${car.speed}`);
+  rings = body.pose(car.position, 0, car.heading, 0);
+  assert.ok(rings[0].depth > 0.9 && rings[6].depth < 0.05, 'head in, tail out');
+  crawl(3, ['KeyW'], true);
+  crawl(0.5, [], false);
+  assert.ok(drive.under && !drive.passing && !drive.peeking, 'RMB let go and no key: it stays there');
+  // W then takes it out, and it stops half way as W is let go
+  crawl(2, ['KeyW'], false);
+  crawl(0.5, [], false);
+  rings = body.pose(car.position, 0, car.heading, 0);
+  assert.ok(!drive.under && drive.passing && car.speed < 0.1 && rings[0].depth < 0.05 && rings[6].depth > 0.9, 'half out, and still');
+  // RMB again on the way out: back in from there, then right out
+  crawl(1.5, ['KeyW'], true);
+  assert.ok(drive.under && body.pose(car.position, 0, car.heading, 0)[0].depth > 0.9);
+  crawl(8, ['KeyW'], false);
+  assert.ok(!drive.under && !drive.passing);
+  // under a house: it crawls on till there is room
+  crawl(4, ['KeyW'], true);
+  drive.peekOk = drive.exitOk = false;
+  crawl(1, ['KeyW'], false);
+  assert.ok(drive.under && car.speed > WORM_SPEED * 0.9, 'crawls on under the house');
+  drive.peekOk = drive.exitOk = true;
+  // RMB held, WW: its front end stands up out of the ground; RMB let go, right out
+  crawl(1, ['KeyW'], true);
+  stand();
+  crawl(1, ['KeyW'], true);
   assert.equal(drive.peek, 1);
-  assert.equal(car.speed, 0);
+  assert.ok(car.speed < 0.01, `it stands still: ${car.speed}`);
   rings = body.pose(car.position, 0, car.heading, 0, drive.peek);
   assert.ok(rings[0].u > 12 && rings[0].depth < 0.05, `the front stands up out of the hole: ${rings[0].u}`);
-  assert.ok(rings[rings.length - 1].depth > 0.9, 'the tail stays under');
+  assert.ok(rings[6].depth > 0.9, 'the other end stays under');
   crawl(0.1, ['KeyW'], false);
-  assert.ok(!drive.under, 'W pulls it out');
-  crawl(4, [], false);
+  assert.ok(!drive.under, 'RMB let go: W pulls it out');
+  crawl(5, ['KeyW'], false);
   rings = body.pose(car.position, 0, car.heading, 0, drive.peek);
-  assert.ok(rings.every(ring => ring.depth < 0.01), 'all of it out of the hole');
-  // let go with W held: right out, never standing half way
-  crawl(4, ['KeyW'], true);
-  const peeks = drive.peekSeq;
-  crawl(5, ['KeyW'], false);
-  assert.ok(!drive.under && drive.peekSeq === peeks, 'W held: all of it out at once');
-  // let go under a house: it crawls on until there is room over it
-  crawl(4, [], true);
-  drive.peekOk = false;
+  assert.ok(rings.every(ring => ring.depth < 0.01) && drive.rear < 0.01, 'all of it out of the hole, and on along the ground');
   crawl(1, [], false);
-  assert.ok(drive.under && drive.peek < 0.01 && car.speed > WORM_SPEED * 0.9, 'looks for room by itself');
-  drive.peekOk = true;
-  crawl(1, [], false);
-  assert.equal(drive.peek, 1);
-  crawl(5, ['KeyW'], false);
-  crawl(2, [], false);
   // RMB tapped flat on the ground: the body snaps into a C, the other way each time, no link stretched, and back in line
   {
     const side = () => {
@@ -481,7 +498,7 @@ test('the worm lies flat along its path, follows the head round a turn, and goes
       return Math.sign(head);
     };
     assert.ok(drive.bodySwipe());
-    assert.equal(drive.dive(car), false);
+    assert.equal(drive.dive(), false);
     crawl(0.45, [], false);
     const first = side();
     crawl(1, [], false);
@@ -490,20 +507,20 @@ test('the worm lies flat along its path, follows the head round a turn, and goes
     crawl(0.45, [], false);
     assert.equal(side(), -first, 'the next one goes the other way');
     crawl(1, [], false);
-    crawl(0.1, ['KeyS'], false);
+    stand();
+    crawl(0.1, ['KeyW'], false);
     assert.equal(drive.bodySwipe(), false, 'not while it rises on its tail');
     // RMB pressed on the way up: it slams once it is up
     drive.slamSoon(car);
     assert.equal(drive.slam, null);
-    crawl(0.8, ['KeyS'], false);
+    crawl(0.8, ['KeyW'], false);
     assert.ok(drive.slam, 'the slam waits for it to rise');
     crawl(2, [], false);
   }
-  // half way up, RMB held: over in an arch into the ground ahead, all of it through, then under the ground on from there
-  crawl(1, []);
-  assert.ok(drive.dive(car));
-  crawl(4, []);
-  crawl(1, [], false);
+  // stood up out of the ground, W let go with RMB held: over in an arch into the ground ahead, all of it through
+  crawl(5, ['KeyW'], true);
+  stand();
+  crawl(1, ['KeyW'], true);
   const hole = [...car.position] as [number, number];
   crawl(1 / 60, [], true);
   assert.ok(drive.arch);
@@ -536,8 +553,8 @@ test('under the ground the worm stops at water, and will not bite down into it',
   const crawl = (seconds: number, keys: string[], dig: boolean | null = null) => {
     for (let i = 0; i < seconds * 60; i++) drive.step(1 / 60, car, new Set(keys), p => open(p as [number, number]), dig);
   };
-  assert.ok(drive.dive(car));
-  crawl(4, []);
+  assert.ok(drive.dive());
+  crawl(4, ['KeyW']);
   const into = eastNorth(origin, car.position as [number, number]).north;
   assert.ok(drive.under && into <= 30.5 && into > 20, `it stops at the bank (${into.toFixed(1)} m)`);
   const face = (want: number) => {
@@ -548,16 +565,17 @@ test('under the ground the worm stops at water, and will not bite down into it',
     }
   };
   face(Math.PI / 2 + 0.25);
-  for (let i = 0; i < 12 * 60 && drive.passing; i++) drive.step(1 / 60, car, new Set(), p => open(p as [number, number]));
+  for (let i = 0; i < 12 * 60 && drive.passing; i++) drive.step(1 / 60, car, new Set(['KeyW']), p => open(p as [number, number]));
   assert.ok(!drive.passing && eastNorth(origin, car.position as [number, number]).north <= 30.5);
   face(0);
-  drive.peekOk = true;
-  crawl(1, [], false);
+  drive.tap('KeyW', 0);
+  drive.tap('KeyW', 100);
+  crawl(1, ['KeyW'], true);
   assert.equal(drive.peek, 1);
   assert.equal(drive.archDive(car, p => open(p as [number, number])), false);
   assert.equal(drive.arch, null);
   crawl(1, [], true);
-  assert.ok(drive.under && drive.peek < 0.01 && !drive.arch, 'RMB there: straight back down the hole');
+  assert.ok(drive.under && drive.peek < 0.01 && !drive.arch, 'W let go there: straight back down the hole');
 });
 
 test('planes and tanks are not sold; a fighter bought before that stays in the garage', async () => {

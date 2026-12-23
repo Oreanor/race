@@ -580,6 +580,11 @@ export class BuildingCollisions {
     return this.hits(start, end, heading, scale, altitude, depth, candidates);
   }
 
+  /** No wall touches it standing there. */
+  clearAt(at: Position, heading: number, scale: number, altitude: WallClearance) {
+    return this.depth(this.local(at), heading, scale, altitude) === 0;
+  }
+
   /** Fit the next lean of a stationary car. Below the tipping point it may
    * slide a few cm away from one face, never into the opposite wall. */
   fitLean(at: Position, heading: number, shape: WallClearance, canSlide: boolean): Position | null {

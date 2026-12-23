@@ -533,7 +533,7 @@ export function vehicleLayer(
   spiderMotion: () => SpiderMotion = () => ({ crouch: 0, airborne: false }),
   dinoMotion: () => { crouch: number; airborne: boolean; canAttack?: boolean } = () => ({ crouch: 0, airborne: false }),
   timeMachineThrust: () => number = () => 0,
-  wormMotion: () => WormMotion = () => ({ under: false, seq: 0, rear: 0, speed: 0, peek: 0, peekSeq: 0, arch: null, archSeq: 0, slam: null, slamSeq: 0, swipe: null, swipeSeq: 0, emerge: null }),
+  wormMotion: () => WormMotion = () => ({ under: false, seq: 0, flipSeq: 0, rear: 0, speed: 0, peek: 0, peekSeq: 0, arch: null, archSeq: 0, slam: null, slamSeq: 0, swipe: null, swipeSeq: 0, emerge: null }),
   carAirRoll: () => number = () => 0,
   parachuteSize: () => number = () => 0,
   /** the bed of a river or a lake under a foot (null: no water there) */
@@ -1314,7 +1314,7 @@ export function vehicleLayer(
       target.wormSwipe = p < 1 && !burrow?.under ? { p, side: target.wormSwipe.side } : null;
     }
     const swipe = target.wormSwipe;
-    rig.update(dt, target.position, target.heading, base, { under: burrow?.under, seq: burrow?.seq, speed: target.speed ?? 0, peek, rear: slam ? 1 : rear,
+    rig.update(dt, target.position, target.heading, base, { under: burrow?.under, seq: burrow?.seq, flipSeq: burrow && 'flipSeq' in burrow ? burrow.flipSeq : undefined, speed: target.speed ?? 0, peek, rear: slam ? 1 : rear,
       slam, swipe,
       open: peek > 0.15 || rear > 0.3 || slam ? WORM_PALM : now < (target.cityBreathUntil ?? 0) ? 1 : rig.body.headDepth > 0.02 && rig.body.headDepth < 0.98 ? 0.9 : 0 });
     for (const hole of rig.body.holes.splice(0)) {
@@ -5966,7 +5966,7 @@ export function vehicleLayer(
     const going = rig.body.headDepth;
     const sight = aim ? { position: aim.ground, altitude: aim.altitude ?? map.groundAt(aim.ground) ?? carAlt } : null;
     const sightEnu = sight ? eastNorth(here, sight.position) : null;
-    rig.update(dt, here, heading, carAlt, { under: motion.under, seq: motion.seq, speed: motion.speed, rear: motion.rear, peek: motion.peek,
+    rig.update(dt, here, heading, carAlt, { under: motion.under, seq: motion.seq, flipSeq: motion.flipSeq, speed: motion.speed, rear: motion.rear, peek: motion.peek,
       arch: motion.arch, archSeq: motion.archSeq, slam: motion.slam, swipe: motion.swipe,
       aim: sight && sightEnu ? { e: sightEnu.east, n: sightEnu.north, u: sight.altitude - carAlt } : null,
       open: motion.peek > 0.15 || motion.rear > 0.3 ? WORM_PALM : wormSpit && !motion.under ? 1 : going > 0.02 && going < 0.98 ? 0.9 : 0 });
@@ -6070,7 +6070,8 @@ export function vehicleLayer(
     wormRing.visible = Boolean(motion.emerge);
     if (motion.emerge) {
       const pulse = 1 + 0.08 * Math.sin(now * 0.008);
-      wormRing.position.set(0, 0.35, 0);
+      const { ahead } = motion.emerge, spot = offsetPosition(here, Math.sin(heading) * ahead, Math.cos(heading) * ahead);
+      wormRing.position.set(0, (map.groundAt(spot, carAlt) ?? carAlt) - carAlt + 0.35, ahead);
       wormRing.scale.setScalar(pulse);
       wormRing.rotation.y = now * 0.0006;
       ((wormRing.children[0] as THREE.Mesh).material as THREE.MeshBasicMaterial).color.set(motion.emerge.ok ? '#ffb02e' : '#ff2a1a');

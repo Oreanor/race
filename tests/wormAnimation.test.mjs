@@ -13,13 +13,13 @@ const distance = (a, b) => Math.hypot(a.e - b.e, a.n - b.n, a.u - b.u);
 
 // Allow the contraction wave and the shorter chords at bends. A stretched gap exposes
 // the joint ball, while a collapsed one puts two pieces of rigid armour inside each other.
-function checkLinks(rings) {
+function checkLinks(rings, closest = 0.8) {
   for (const [i, ring] of rings.entries()) {
     const { e, n, u } = ring.dir;
     assert.ok(Math.abs(Math.hypot(e, n, u) - 1) < 1e-6);
     if (!i) continue;
     const spacing = distance(ring, rings[i - 1]) / (WORM_STATIONS[i] - WORM_STATIONS[i - 1]);
-    assert.ok(spacing > 0.8 && spacing < 1.12, `ring ${i} at ${spacing.toFixed(2)} times its spacing`);
+    assert.ok(spacing > closest && spacing < 1.12, `ring ${i} at ${spacing.toFixed(2)} times its spacing`);
   }
 }
 
@@ -35,38 +35,89 @@ for (const hz of [30, 60, 120]) test(`worm links stay together through turns, ra
     }
   };
   run(3, 'KeyW', 'KeyD');
-  run(1, 'KeyS');
+  const stand = () => { drive.tap('KeyW', 0); drive.tap('KeyW', 100); };
+  stand();
+  run(1, 'KeyW');
   drive.slam = { p: 0, bearing: car.heading + 2 };
-  run(1, 'KeyS');
+  run(1, 'KeyW');
   run(1);
   // the C, standing still and crawling through a turn
   assert.ok(drive.bodySwipe());
   run(1);
   assert.ok(drive.bodySwipe());
   run(1, 'KeyW', 'KeyD');
-  assert.ok(drive.dive(car));
-  run(4, 'KeyA');
-  assert.ok(drive.surface(car));
-  run(5);
+  assert.ok(drive.dive());
+  run(4, 'KeyW', 'KeyA');
+  assert.ok(drive.surface());
+  run(5, 'KeyW');
   assert.deepEqual(body.holes.map(h => h.out), [false, true]);
-  assert.ok(drive.dive(car));
-  run(4);
-  dig = false;
-  run(0.35);
   dig = true;
+  run(4, 'KeyW');
+  stand();
+  run(0.35, 'KeyW');
   run(1 / hz);
   assert.ok(drive.arch);
   run(4);
   assert.equal(drive.archSeq, 1);
 });
 
-test('a short W press halfway through rising leads smoothly out of the shaft', () => {
+/** One key press after another, by chance, the same each run. */
+function chance(seed) {
+  return () => { seed = Math.imul(seed ^ seed >>> 15, 0x2c1b3c6d) + 0x9e3779b9 | 0; return (seed >>> 8) / 0x1000000; };
+}
+
+for (const seed of [1, 2, 3, 4, 5, 6]) test(`whatever is pressed, the worm turns about where it lies and nothing of it jumps (${seed})`, () => {
+  const car = new VehicleController(origin, 0), drive = new WormDrive(), body = new WormBody(), random = chance(seed * 7919);
+  let previous, turns = 0, halfIn = 0, dig = false, ms = 0;
+  const world = rings => { const o = eastNorth(origin, car.position); return rings.map(r => ({ ...r, e: r.e + o.east, n: r.n + o.north })); };
+  const settle = dt => {
+    body.follow(dt, car.position, car.heading, 0, drive.under, drive.seq, car.speed, drive.peek, drive.archSeq);
+    const rings = body.pose(car.position, 0, car.heading, drive.rear, drive.peek, drive);
+    // turning about on a slope and round a bend at once is as tight as it gets
+    checkLinks(rings, 0.74);
+    return world(rings);
+  };
+  previous = settle(0);
+  for (let press = 0; press < 90; press++) {
+    if (random() < 0.4) dig = !dig;
+    const keys = new Set([['KeyW'], ['KeyS'], ['KeyW', 'KeyA'], ['KeyS', 'KeyD'], []][Math.floor(random() * 5)]);
+    const key = keys.has('KeyW') ? 'KeyW' : 'KeyS';
+    if (keys.size) { drive.tap(key, ms); if (random() < 0.3) drive.tap(key, ms + 100); }
+    if (random() < 0.2) drive.bodySwipe();
+    for (let frame = Math.floor(10 + random() * 110); frame > 0; frame--) {
+      ms += 1000 / 60;
+      const partly = drive.passing;
+      if (drive.turnAbout(car, keys)) {
+        turns++;
+        if (partly) halfIn++;
+        body.flip({ position: car.position, altitude: 0, under: drive.under, seq: drive.seq });
+        const now = settle(0);
+        // every ring where the one at the same place along the body was, facing the other way
+        now.forEach((ring, i) => assert.ok(distance(ring, previous[6 - i]) < 1, `press ${press}: ring ${i} moved ${distance(ring, previous[6 - i])} m as it turned about`));
+        previous = now;
+      }
+      const arches = drive.archSeq;
+      drive.step(1 / 60, car, keys, () => true, dig);
+      const now = settle(1 / 60);
+      // (an arch done, it is laid out anew, all of it deep under)
+      if (drive.archSeq === arches) now.forEach((ring, i) => assert.ok(distance(ring, previous[i]) < 4.6, `press ${press}: ring ${i} jumped ${distance(ring, previous[i])} m`));
+      previous = now;
+    }
+  }
+  assert.ok(turns > 5 && halfIn > 0, `${turns} turns, ${halfIn} of them half in the ground`);
+});
+
+test('W held as RMB is let go on the way up leads smoothly out of the shaft', () => {
   const car = new VehicleController(origin, 0), drive = new WormDrive(), body = new WormBody();
   drive.under = true;
   body.reset(origin, 0, 0, true);
+  drive.step(0, car, new Set(), () => true, true);
+  drive.path.reset(origin, 0, 0, true);
+  drive.tap('KeyW', 0);
+  drive.tap('KeyW', 100);
   let head;
   for (let frame = 0; frame < 110; frame++) {
-    drive.step(1 / 60, car, new Set(frame === 16 ? ['KeyW'] : []), () => true, false);
+    drive.step(1 / 60, car, new Set(['KeyW']), () => true, frame < 16);
     body.follow(1 / 60, car.position, 0, 0, drive.under, drive.seq, car.speed, drive.peek);
     const rings = body.pose(car.position, 0, 0, 0, drive.peek);
     checkLinks(rings);

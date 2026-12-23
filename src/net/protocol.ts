@@ -58,7 +58,9 @@ export type WalkerPose = {
 };
 /** Its strikes: the jaws slammed down (which way) and the body snapping into a C (the count says to which side). Whoever draws it plays each through from its count. */
 export type WormPose = { under: boolean; seq: number; peek: number; peekSeq: number; archQ?: number;
-  slam?: WormSlam | null; slamSeq?: number; swipeSeq?: number };
+  slam?: WormSlam | null; slamSeq?: number; swipeSeq?: number;
+  /** counts the times its other end took the lead: `p` and `h` are of that end from then on */
+  flipSeq?: number };
 
 export function readWalkerPose(raw: unknown): WalkerPose | undefined {
   if (!raw || typeof raw !== 'object') return;
@@ -90,7 +92,8 @@ function readWormPose(raw: unknown): WormPose | undefined {
   const slam = w.slam && Number.isFinite(w.slam.p) && w.slam.p >= 0 && w.slam.p <= 1 && Number.isFinite(w.slam.bearing) ? { p: w.slam.p, bearing: w.slam.bearing } : undefined;
   return { under: w.under, seq: w.seq, peek: w.peek, peekSeq: w.peekSeq, ...(arch ? { archQ: w.archQ } : {}),
     ...(count(w.slamSeq) ? { slamSeq: w.slamSeq, ...(slam ? { slam } : {}) } : {}),
-    ...(count(w.swipeSeq) ? { swipeSeq: w.swipeSeq } : {}) };
+    ...(count(w.swipeSeq) ? { swipeSeq: w.swipeSeq } : {}),
+    ...(count(w.flipSeq) ? { flipSeq: w.flipSeq } : {}) };
 }
 
 /** One player as everybody sees them. Position is lng/lat, altitude in meters (as drawn). */

@@ -62,14 +62,15 @@ export const DROP_MS = 1300;
 
 /** `altitude` / `wall` from map.pickScreen — without them guns aim at the ground plane and hit façades low */
 /** The worm we ride, for its model: underground or not (and `seq`, a count of its dives and surfacings), up on its tail (0…1), its speed; `emerge`: under, whether it can come up where it is. */
-export type WormMotion = { under: boolean; seq: number; rear: number; speed: number;
+export type WormMotion = { under: boolean; seq: number; /** counts the times its other end took the lead */ flipSeq: number; rear: number; speed: number;
   /** half way up out of the ground (0…1), and a count of the times it came up so (a roar each) */
   peek: number; peekSeq: number;
   /** arching over from half way up into the ground ahead, and a count of those done; slamming a bite down from up on its tail, and a count of those */
   arch: WormArch | null; archSeq: number; slam: WormSlam | null; slamSeq: number;
   /** snapping round into a C flat on the ground, and a count of those */
   swipe: WormSwipe | null; swipeSeq: number;
-  emerge: { ok: boolean } | null };
+  /** whether it can crawl out here, and how far ahead of its head (m) */
+  emerge: { ok: boolean; ahead: number } | null };
 export type AimPoint = { ground: Position; screen: [number, number]; altitude?: number; wall?: boolean; air?: boolean; aircraftId?: string; coin?: { point: Position; altitude: number } };
 export type VehicleShotKind = 'gun' | 'cannon' | 'heavyCannon' | 'water' | 'rocket' | 'impact' | 'splash' | 'launch' | 'jetLaunch' | 'bolt' | 'laser' | 'tankLaser' | 'laserEyes' | 'roar' | 'dragonRoar' | 'dragonSpiralRoar' | 'dragonRearRoar' | 'dragonTailRoar' | 'fireballBlast' | 'dragonDeathBlast' | 'dragonRearVolley' | 'wormRoar' | 'fireball' | 'mine' | 'bite' | 'tail';
 

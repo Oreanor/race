@@ -79,14 +79,18 @@ import type { GameSave } from './save.ts';
 import type { EventOffer, EventResult, FuelHud, HudParticipant, MissionKind, PlayerCarry, Settings } from './offers.ts';
 import { DragonFlight, dragonLift } from './mech/DragonFlight.ts';
 import { HUNTER_ID, HUNTER_SPIN_UP_S, POLICE_COPTER_ID, POLICE_SWING_ANGLE, POLICE_SWING_REPEAT_DELAY, POLICE_SWING_SECONDS, isCopter, robotVoiceFor } from './mech/MechSpec.ts';
-import { WormDrive } from './mech/Worm.ts';
-import { DINO_CHASSIS, DINO_ID, DRAGON_ID, DRAGON_REAR_HOLD_MS, DRAGON_REAR_MS, DRAGON_REAR_ROAR_MS, DRAGON_SPECIALS, DRAGON_SPIRAL_LEAD_MS, DRAGON_SPIRAL_MS, type DragonSpecial, DRAGON_TAIL_MS, DRAGON_TOUCHDOWN_ECHO, DRAGON_TOUCHDOWN_ECHO_MS, DRAGON_TOUCHDOWN_KICK, DINO_SCALE, giantOf, MECH_ID, TANK_ID, trackCeiling, trackedOf, BATTLE_TANK_ID, nextMechArmMode, resolveLoadout, WORM_DIG_HOLD_MS, WORM_ID, WORM_SCALE, type MechLoadout, type MechSlot } from './mech/MechSpec.ts';
+import { WORM_EXIT_AHEAD, WormDrive } from './mech/Worm.ts';
+import { DINO_CHASSIS, DINO_ID, DRAGON_ID, DRAGON_REAR_HOLD_MS, DRAGON_REAR_MS, DRAGON_REAR_ROAR_MS, DRAGON_SPECIALS, DRAGON_SPIRAL_LEAD_MS, DRAGON_SPIRAL_MS, type DragonSpecial, DRAGON_TAIL_MS, DRAGON_TOUCHDOWN_ECHO, DRAGON_TOUCHDOWN_ECHO_MS, DRAGON_TOUCHDOWN_KICK, DINO_SCALE, giantOf, MECH_ID, TANK_ID, trackCeiling, trackedOf, BATTLE_TANK_ID, nextMechArmMode, resolveLoadout, WORM_DIG_HOLD_MS, WORM_ID, WORM_RAMP, WORM_SCALE, type MechLoadout, type MechSlot } from './mech/MechSpec.ts';
 import { DinoFootContacts } from './mech/DinoFootContacts.ts';
 import { loadMechLoadout, writeMechLoadout } from './save.ts';
 import { AMBULANCE_ID, ambulanceWreckId, isAmbulanceWreckId, isEmergencyResponse, BUS_ID, BATMOBILE_ID, FIRE_TRUCK_ID, TAXI_ID, carShootsGuns, HAULER_ID, BOUNTY_CAR_IDS, POLICE_IDS, TOW_CAR_ID } from './tuning.ts';
 
 /** Higher over the ground than this (m) we are on a roof or a bridge, not at a pump or a door. */
 const STREET_LEVEL = 4;
+/** how many times a car's its size against walls */
+const WORM_CONTACT = 3;
+/** the camera's way along the worm to its other end (ms) */
+const WORM_GLIDE_MS = 800;
 const crashCars = carsConfig.filter(car => isWheeledCar(car.id) && car.id !== HAULER_ID
   && car.id !== FIRE_TRUCK_ID && car.id !== BUS_ID && car.id !== AMBULANCE_ID && !POLICE_IDS.has(car.id));
 const APPROACH_RADIUS = 1400;
@@ -562,7 +566,7 @@ export class GameEngine {
         if (this.isDragon()) return this.dragonMotion();
         if (this.isWorm()) return { airborne: false, crouch: this.worm.rear,
           worm: { under: this.worm.under, seq: this.worm.seq, peek: this.worm.peek, peekSeq: this.worm.peekSeq,
-            archQ: this.worm.arch?.q, slam: this.worm.slam, slamSeq: this.worm.slamSeq, swipeSeq: this.worm.swipeSeq } };
+            flipSeq: this.worm.flipSeq, archQ: this.worm.arch?.q, slam: this.worm.slam, slamSeq: this.worm.slamSeq, swipeSeq: this.worm.swipeSeq } };
         if (this.isMech()) return { airborne: this.ground.airborne, crouch: 0, boost: this.vehicle.boost,
           jetUp: this.vehicle.jetUp, strafe: this.vehicle.strafe, shield: this.shieldOn || undefined };
         if (this.timeMachineFlight) return { airborne: true, crouch: 0, boost: this.timeMachineThrust() };
@@ -893,6 +897,8 @@ export class GameEngine {
             this.lastRocketClick = 0;
             this.combatLayer?.setHoldFire(true);
           }
+        } else if ((e.code === 'KeyW' || e.code === 'KeyS') && this.isWorm()) {
+          this.worm.tap(e.code, performance.now());
         } else if ((e.code === 'KeyA' || e.code === 'KeyD') && this.isCopter()) {
           this.tapCopter(e.code, performance.now());
         } else if ((e.code === 'KeyA' || e.code === 'KeyD') && isWheeledCar(this.car.id)
@@ -1045,10 +1051,10 @@ export class GameEngine {
         return;
       }
       if (this.isWorm()) {
-        // the worm: held, it digs in and crawls under the ground, let go it comes up (stepWorm);
-        // up on its tail a press slams its jaws down, flat on the ground a tap snaps it into a C
+        // the worm: held, it goes under the ground as it crawls, let go it comes out (stepWorm);
+        // standing on its end a press slams its jaws down, flat on the ground a tap snaps it into a C
         this.wormPressAt = performance.now();
-        this.wormTap = !this.worm.under && !this.keys.has('KeyS') && this.worm.rear < 0.9;
+        this.wormTap = !this.worm.under && !this.worm.standing && this.worm.rear < 0.9;
         if (!this.worm.under && !this.wormTap) this.worm.slamSoon(this.vehicle);
         this.aimHud(x, y, true, this.aimingFire);
         return;
@@ -1138,7 +1144,7 @@ export class GameEngine {
         this.wormPressAt = null;
         if (this.driving && this.isWorm()) {
           if (tap) this.worm.bodySwipe();
-          else if (this.worm.under && !this.wormCanSurface()) this.say(t('worm.blocked'));
+          else if (this.worm.under && !this.worm.exitOk) this.say(t('worm.blocked'));
         }
       }
       if (e.button === 2 && this.cloakPressAt != null) {
@@ -2893,36 +2899,67 @@ export class GameEngine {
     }
   }
 
+  /** the camera's way from one end of the worm to the other: from where, and since when */
+  private wormGlide: { from: Position; altitude: number; at: number } | null = null;
+  /** where the chase camera last looked from */
+  private chaseAt: { position: Position; altitude: number } | null = null;
+
+  /** S (or W) with the worm's other end leading: that end leads now, and we are there. */
+  private turnWorm(now: number) {
+    const end = this.worm.turnAbout(this.vehicle, this.keys, this.altitude);
+    if (!end) return;
+    this.altitude = end.u;
+    if (this.chaseAt) this.wormGlide = { from: this.chaseAt.position, altitude: this.chaseAt.altitude, at: now };
+  }
+
+  /** Where the camera follows: along the worm to its other end when that takes the lead, else right where we are. */
+  private glideToEnd(here: Position, drawAltitude: number, now: number) {
+    const glide = this.wormGlide;
+    if (glide) {
+      const t = (now - glide.at) / WORM_GLIDE_MS;
+      if (t >= 1 || t < 0 || !this.isWorm()) this.wormGlide = null;
+      else {
+        const k = t * t * (3 - 2 * t);
+        here = [glide.from[0] + (here[0] - glide.from[0]) * k, glide.from[1] + (here[1] - glide.from[1]) * k];
+        drawAltitude = glide.altitude + (drawAltitude - glide.altitude) * k;
+      }
+    }
+    this.chaseAt = { position: [here[0], here[1]], altitude: drawAltitude };
+    return { here, drawAltitude };
+  }
+
   /** What the worm's body is doing, for its model. */
   private wormMotion() {
-    return { under: this.worm.under, seq: this.worm.seq, rear: this.worm.rear, speed: this.vehicle.speed,
+    return { under: this.worm.under, seq: this.worm.seq, flipSeq: this.worm.flipSeq, rear: this.worm.rear, speed: this.vehicle.speed,
       peek: this.worm.peek, peekSeq: this.worm.peekSeq,
       arch: this.worm.arch, archSeq: this.worm.archSeq, slam: this.worm.slam, slamSeq: this.worm.slamSeq,
       swipe: this.worm.swipe, swipeSeq: this.worm.swipeSeq,
-      emerge: this.isWorm() && this.worm.under && !this.worm.peeking && this.worm.peek === 0 ? { ok: this.wormCanSurface() } : null };
+      emerge: this.isWorm() && this.worm.under && !this.worm.peeking && this.worm.peek === 0 ? { ok: this.worm.exitOk, ahead: WORM_EXIT_AHEAD } : null };
   }
 
   /**
-   * The worm's step: RMB held takes it under the ground, let go it comes up where there is room over
-   * its head, and it does not dig under water. `idle`: dying or on the grid, RMB does nothing.
+   * The worm's step: RMB held takes it under the ground as it crawls, let go it comes out where there is
+   * room over its head, and it does not dig under water. `idle`: dying or on the grid, RMB does nothing.
    */
   private stepWorm(keys: ReadonlySet<string>, idle: boolean) {
     this.worm.peekOk = !this.worm.under || this.wormCanSurface();
+    this.worm.exitOk = !this.worm.under || this.wormCanExit();
     const wet = this.worm.under && this.wormOverWater(this.vehicle.position);
     if (this.purgatory && !this.worm.peekOk && !wet && !this.worm.peek && !this.combat.dying) {
       this.map.world.destruction?.hit({ at: [...this.vehicle.position], altitude: this.altitude, radius: 1,
         power: 1, arrival: 0, direct: 'dig' });
     }
     const { under, peek } = this.worm;
+    // on an empty charge it can still crawl up out of the ground, no more
+    const pressed = this.wormPressAt != null;
+    if (this.fuel.empty && !idle && !pressed && (under || this.worm.passing)) keys = this.keys;
     // under the ground the button digs at once: there is no tap to tell it from
     let dig = this.wormPressAt != null && (under || performance.now() - this.wormPressAt >= WORM_DIG_HOLD_MS);
-    if (dig && !under && this.wormOverWater(this.vehicle.position)) {
+    if (dig && !under && keys.has(this.worm.lead) && this.wormOverWater(this.vehicle.position)) {
       dig = false;
       this.say(t('worm.nowater'));
     }
-    // out of charge it does not crawl on by itself (S holds it still under the ground)
-    const held = under && this.fuel.empty ? new Set([...keys, 'KeyS']) : keys;
-    this.worm.step(1 / 60, this.vehicle, held, p => !this.worm.under || wet || !this.wormOverWater(p), idle ? null : dig);
+    this.worm.step(1 / 60, this.vehicle, keys, p => !this.worm.under || wet || !this.wormOverWater(p), idle ? null : dig, this.altitude);
     // in or out, it roars as it bites through the ground (pulled out from half way up, it has roared already)
     if (this.worm.under !== under && peek === 0) this.combatLayer?.wormHole(!this.worm.under);
   }
@@ -2932,9 +2969,19 @@ export class GameEngine {
     return this.map.waterLevelAt(at) != null;
   }
 
+  /** Room for it to crawl out: from where its head breaks through to where it is all the way up. */
+  private wormCanExit() {
+    const { position, heading } = this.vehicle;
+    const walls = this.ground.wallClearance(WORM_CONTACT);
+    return [WORM_EXIT_AHEAD, (WORM_EXIT_AHEAD + WORM_RAMP) / 2, WORM_RAMP].every(ahead => {
+      const at = offsetPosition(position, Math.sin(heading) * ahead, Math.cos(heading) * ahead);
+      // not in a house, nor with its side against one: it would stick there with its tail in the hole
+      return this.wormCanSurface(at) && this.collisions.clearAt(at, heading, WORM_CONTACT, walls);
+    });
+  }
+
   /** Under, it can come up anywhere but in a house or a river. */
-  private wormCanSurface() {
-    const p = this.vehicle.position;
+  private wormCanSurface(p = this.vehicle.position) {
     return this.map.world.roofAt(p[0], p[1], this.map.exaggeration) == null && this.map.waterLevelAt(p) == null;
   }
 
@@ -3329,7 +3376,7 @@ export class GameEngine {
       : saucer ? !this.saucer.landed
       : this.isSpider() && this.spider.climbing;
     // (underground it stays on the land side of a river: it does not dig under the water)
-    if (flying || this.isWorm() && this.worm.under) return;
+    if (flying || this.isWorm() && this.worm.buried) return;
     const at = this.vehicle.position;
     const level = this.map.waterLevelAt(at);
     if (level == null || this.altitude > level + 0.7) return;
@@ -3463,6 +3510,8 @@ export class GameEngine {
       const simulationStart = this.map.perfMonitor ? performance.now() : 0;
       let botMs = 0;
       while (this.accumulator >= 1 / 60) {
+        // before anything looks at how far it has moved: it has not, its other end leads now
+        if (this.isWorm() && !this.ground.plunge && !this.hauler.onCable && !lifted && !stunned && !gridded && !this.combat.dying) this.turnWorm(now);
         this.renderVehicle.capture(this.vehicle);
         const previous: [number, number] = [...this.vehicle.position];
         const oldHeading = this.vehicle.heading;
@@ -3475,7 +3524,7 @@ export class GameEngine {
         const hover = this.isSaucer() || this.timeMachineFlight || dragonAir || this.isCopter();
         const worm = this.isWorm();
         const tank = trackedOf(this.car.id);
-        const contactScale = giant ? giant.scale : worm ? 3 : tank?.scale ?? 1;
+        const contactScale = giant ? giant.scale : worm ? WORM_CONTACT : tank?.scale ?? 1;
         this.tickShield(1 / 60);
         if (!stunned && !this.isFighter() && !this.isSpider() && !hover && !this.isTank() && !giant && !timeMachine && !worm) this.tickNitro(1 / 60);
         const held = hover || this.isSpider() || (!timeMachine && this.nitro.active) || !this.keys.has('Space')
@@ -3484,7 +3533,7 @@ export class GameEngine {
         const dragonDown = dragonAir && dragonLift(held) < 0;
         const blockSpace = giant && !dragonAir || this.fuel.empty && !dragonDown;
         const driveKeys = this.combat.dying ? new Set<string>() : this.fuel.empty || blockSpace && held.has('Space')
-          ? new Set([...held].filter(key => !(this.fuel.empty && key === 'KeyW') && !(blockSpace && key === 'Space')))
+          ? new Set([...held].filter(key => !(this.fuel.empty && (key === 'KeyW' || worm && key === 'KeyS')) && !(blockSpace && key === 'Space')))
           : held;
         if (this.ground.plunge || this.ground.airborne || this.hauler.onCable || hover || lifted || stunned || gridded || this.combat.dying) {
           this.sideRide.reset();
@@ -3591,7 +3640,7 @@ export class GameEngine {
         // At ~250 km/h the centre point tunnels past trunks / skips while airborne over bumps;
         // stretch nose→tail and keep testing while still near the ground.
         const intended: [number, number] = [...this.vehicle.position];
-        if (!this.isFighter() && !hover && !this.ground.plunge && !gridded && !this.hauler.onCable && Math.abs(this.vehicle.speed) > 1.5 && !(worm && this.worm.under)) {
+        if (!this.isFighter() && !hover && !this.ground.plunge && !gridded && !this.hauler.onCable && Math.abs(this.vehicle.speed) > 1.5 && !(worm && this.worm.buried)) {
           const ground = this.map.groundAt(intended, this.altitude) ?? this.altitude;
           const nearGround = !this.ground.airborne || this.altitude - ground < 3.5;
           if (nearGround) {
@@ -3624,7 +3673,7 @@ export class GameEngine {
         // normal bumper sweep would stop the dragon before that contact, even
         // on a bridge. Ground.plantWheels still resolves support under each foot.
         const checksStreetCollisions = !(this.purgatory && this.isDragon()) && !this.isFighter() && !this.isSpider() && !hover
-          && !this.ground.plunge && !this.hauler.onCable && !(worm && this.worm.under);
+          && !this.ground.plunge && !this.hauler.onCable && !(worm && this.worm.buried);
         if (this.wallHeld > 0) this.wallHeld--;
         if (checksStreetCollisions && this.ground.airborne) {
           this.ground.resolveAirborneWall(previous, contactScale);
@@ -3672,7 +3721,7 @@ export class GameEngine {
         this.botDriver.step(now, (bot) => gridded || this.combatLayer?.immobilized?.(bot.id, now) || this.emergency.isParked(bot.id) || bot.id === this.hauler.haul?.id
           || (bot.id === TOW_CAR_ID && this.jobs.impoundActive && this.hauler.haul?.id !== TOW_CAR_ID)
           || isAmbulanceWreckId(bot.id));
-        if (!this.isFighter() && !hover && !this.hauler.onCable && !(this.isWorm() && this.worm.under)) {
+        if (!this.isFighter() && !hover && !this.hauler.onCable && !(this.isWorm() && this.worm.buried)) {
           const struck = this.ground.trainStrike(this.vehicle, this.altitude, this.car);
           if (struck) this.combat.struckByTrain(struck, now);
         }
@@ -3698,7 +3747,7 @@ export class GameEngine {
         // These controllers resolve support on fixed ticks. A render-only frame
         // immediately after a swap must not cancel the chute before the first tick.
         if (giant || this.isSpider()) this.stepParachute(1 / 60);
-        const roadContact = !this.fighterAirborne() && (!this.isSpider() || !this.spider.climbing) && !hover && !(worm && this.worm.under);
+        const roadContact = !this.fighterAirborne() && (!this.isSpider() || !this.spider.climbing) && !hover && !(worm && this.worm.buried);
         this.combat.resolveVehicleContacts(now, roadContact);
         if (roadContact) {
           this.players.bump(now);
@@ -3794,8 +3843,7 @@ export class GameEngine {
       const targetBearing = this.chaseBearing(this.renderVehicle.heading, flying);
       const delta = wrapDegrees(targetBearing - this.bearing);
       this.bearing += delta * (1 - Math.exp(-dt * 5));
-      const here = this.renderVehicle.position;
-      const drawAltitude = this.ufoBeam.pilotAltitude ?? this.flightDrawAltitude ?? this.altitude;
+      const { here, drawAltitude } = this.glideToEnd(this.renderVehicle.position, this.ufoBeam.pilotAltitude ?? this.flightDrawAltitude ?? this.altitude, now);
       this.fighterSteadyView += (Number(flying && this.fighter.steadyCamera) - this.fighterSteadyView) * (1 - Math.exp(-dt * 9));
       this.combatLayer?.setHoldFire(this.combat.dying || this.isFighter() && this.fighter.turningOver);
       // sinking: the camera stays at the surface, the body goes down out of its sight

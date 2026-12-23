@@ -663,6 +663,7 @@ const jointFront = new THREE.Vector3();
  */
 export class WormRig {
   readonly body = new WormBody();
+  private flipSeq: number | undefined;
   private poses: WormRingPose[] = [];
   private jawOpen = 0;
   private time = 0;
@@ -690,7 +691,7 @@ export class WormRig {
    * `open` 0…1 how wide the jaws are wanted.
    */
   update(dt: number, position: Position, heading: number, altitude: number,
-    motion: { under?: boolean; seq?: number; speed?: number; rear?: number; peek?: number; open?: number; dead?: boolean; fall?: number; bearing?: number;
+    motion: { under?: boolean; seq?: number; flipSeq?: number; speed?: number; rear?: number; peek?: number; open?: number; dead?: boolean; fall?: number; bearing?: number;
       arch?: WormArch | null; archSeq?: number; slam?: WormSlam | null; swipe?: WormSwipe | null; struggle?: number;
       /** where the sight is, ENU from the head's spot: the front leans a little that way */
       aim?: { e: number; n: number; u: number } | null }) {
@@ -698,6 +699,11 @@ export class WormRig {
     this.origin = position;
     this.base = altitude;
     if (!motion.dead) {
+      // its other end leads now: the same body where it lay, the other way round
+      if (motion.flipSeq !== this.flipSeq) {
+        if (this.flipSeq != null && motion.flipSeq != null && this.body.ready) this.body.flip({ position, altitude, under: Boolean(motion.under), seq: motion.seq ?? 0 });
+        this.flipSeq = motion.flipSeq;
+      }
       this.body.follow(dt, position, heading, altitude, Boolean(motion.under), motion.seq ?? 0, motion.speed ?? 0, motion.peek ?? 0, motion.archSeq ?? 0);
       this.last.rear = motion.rear ?? 0;
       this.last.peek = motion.peek ?? 0;

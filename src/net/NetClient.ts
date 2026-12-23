@@ -134,8 +134,10 @@ class Playback {
       let a = list[0], b = list[list.length - 1];
       for (let i = 0; i + 1 < list.length; i++) if (list[i].at <= t && list[i + 1].at >= t) { a = list[i]; b = list[i + 1]; break; }
       // past the newest sample: hold it (a moment of lag must not fling the car on)
-      const k = b.at > a.at ? Math.max(0, Math.min(1, (t - a.at) / (b.at - a.at))) : 1;
+      let k = b.at > a.at ? Math.max(0, Math.min(1, (t - a.at) / (b.at - a.at))) : 1;
       const p = b.p, q = a.p;
+      // a worm's other end took the lead: it did not fly there, it is the one end or the other
+      if (q.walker?.worm?.flipSeq !== p.walker?.worm?.flipSeq) k = Math.round(k);
       const mix = (x: number | undefined, y: number | undefined) => (x ?? 0) + ((y ?? 0) - (x ?? 0)) * k;
       out.push({
         id: p.id, name: p.name, car: p.car,
