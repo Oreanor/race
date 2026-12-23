@@ -128,6 +128,8 @@ const SWIPE_LAG = 0.18;
 const SWIPE_HOP = 1.2 * WORM_SCALE;
 /** a C strike under way: how far through it (0…1), and to which side its ends go (1 right, -1 left) */
 export type WormSwipe = { p: number; side: number };
+/** Which way the strike of this count goes: this way and that by turns. */
+export const swipeSide = (seq: number) => seq % 2 ? 1 : -1;
 /** Drawn back a little the other way, whipped round, then eased home. */
 function swipeSwing(t: number) {
   if (t < 0.2) return -0.15 * smooth(t / 0.2);
@@ -209,7 +211,7 @@ export class WormDrive {
   /** Flat on the ground, all of it out: snap into a C, this way and that by turns. */
   bodySwipe() {
     if (this.under || this.passing || this.rear > 0 || this.swipe) return false;
-    this.swipe = { p: 0, side: this.swipeSeq++ % 2 ? -1 : 1 };
+    this.swipe = { p: 0, side: swipeSide(++this.swipeSeq) };
     return true;
   }
 

@@ -13,10 +13,10 @@ import { LIGHTNING_DAMAGE, SAUCER_ID } from '../src/game/Saucer.ts';
 import { MissionStore } from '../server/MissionStore.ts';
 import { HUNTER_ID, MECH_ID, WORM_ID } from '../src/game/mech/MechSpec.ts';
 import { WormHoles } from '../server/WormHoles.ts';
-import { archBiteAhead, WORM_ARCH_BITE } from '../src/game/mech/Worm.ts';
+import { archBiteAhead, swipeSide, WORM_ARCH_BITE, WormDrive } from '../src/game/mech/Worm.ts';
 import { offsetPosition } from '../src/game/VehicleController.ts';
 import type { CarPose, RailSegment } from '../src/game/Trains.ts';
-import { NET_PATH, NET_VERSION, type ClientMessage, type ServerMessage, type TrafficCar } from '../src/net/protocol.ts';
+import { NET_PATH, NET_VERSION, readWalkerPose, type ClientMessage, type ServerMessage, type TrafficCar } from '../src/net/protocol.ts';
 import type { WorldBlast, WorldDamage, WorldTrace } from '../src/net/worldDamage.ts';
 
 async function until<T>(read: () => T | undefined, label: string) {
@@ -208,6 +208,20 @@ test('a skipped arch frame opens the second shaft once at the jaw, not the drive
   assert.equal(pose(700,WORM_ARCH_BITE+7),false);
   assert.equal(shafts.holes.length,1);
   assert.ok(Math.abs(shafts.holes[0].position[1])<1e-8);
+});
+
+test('the strikes of a worm reach the others, and nothing else gets through with them', () => {
+  const read = (worm: object) => readWalkerPose({ airborne: false, crouch: 1, worm: { under: false, seq: 1, peek: 0, peekSeq: 0, ...worm } })?.worm;
+  const slam = { p: 0.4, bearing: -2.5 };
+  assert.deepEqual(read({ slam: { ...slam, extra: 1 }, slamSeq: 3, swipeSeq: 2 }), { under: false, seq: 1, peek: 0, peekSeq: 0, slamSeq: 3, slam, swipeSeq: 2 });
+  assert.deepEqual(read({ slam: null, slamSeq: 3, swipeSeq: 0 }), { under: false, seq: 1, peek: 0, peekSeq: 0, slamSeq: 3, swipeSeq: 0 });
+  assert.deepEqual(read({ slam: { p: '0.5', bearing: 0 }, slamSeq: 4, swipeSeq: -1 }), { under: false, seq: 1, peek: 0, peekSeq: 0, slamSeq: 4 });
+  // a page from before the strikes were sent
+  assert.deepEqual(read({}), { under: false, seq: 1, peek: 0, peekSeq: 0 });
+  // the side follows from the count, the same on every screen
+  const drive = new WormDrive(), sides: number[] = [];
+  for (let i = 0; i < 4; i++) { drive.bodySwipe(); assert.equal(drive.swipe!.side, swipeSide(drive.swipeSeq)); sides.push(drive.swipe!.side); drive.swipe = null; }
+  assert.deepEqual(sides, [1, -1, 1, -1]);
 });
 
 test('worm pose replay, teleport and joining underground cannot dig new shafts', () => {

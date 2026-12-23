@@ -49,7 +49,7 @@ import { biteAt, BITE_INSET } from './vehicleLayer/dragonBite.ts';
 import type { TrafficShot, WormPose } from '@/net/protocol';
 import type { WorldFire } from '@/net/worldDamage';
 import type { TrainAction } from '@/game/Trains';
-import { WORM_ARCH_BITE, WORM_ARCH_SPAN, WORM_SLAM_HIT, WORM_SWIPE_HIT } from '@/game/mech/Worm';
+import { WORM_ARCH_BITE, WORM_ARCH_SPAN, WORM_SLAM_HIT, WORM_SLAM_S, WORM_SWIPE_HIT, WORM_SWIPE_S, swipeSide, type WormSlam, type WormSwipe } from '@/game/mech/Worm';
 import { LizardShadow, prepareSilhouette, type ShadowReceiver } from './vehicleLayer/lizardShadow.ts';
 import { buildUfo, buildUfoShadow } from './mech/Ufo.ts';
 import { BATTLE_PAINT, factionPaint } from '@/game/events/Battle';
@@ -152,7 +152,8 @@ type HitRig = Pick<MechRig, 'hitRay' | 'hitDistance' | 'aimPoint'>;
 /** whichever rig a vehicle is drawn with (a mech or tank, a spider or beast, a worm), for its hit shape */
 const rigOf = (v: { rig?: MechRig; spiderRig?: SpiderRig; wormRig?: WormRig }): HitRig | undefined => v.rig ?? v.spiderRig ?? v.wormRig;
 /** a worm drawn live, ours to others or a boss: where it is, and what was last heard and seen of it */
-type LiveWorm = { position: Position; heading: number; altitude?: number | null; speed?: number; cityBreathUntil?: number; wormPeekSeq?: number; wormDustAt?: number; wormSlamP?: number; wormSlamSeq?: number };
+type LiveWorm = { position: Position; heading: number; altitude?: number | null; speed?: number; cityBreathUntil?: number; wormPeekSeq?: number; wormDustAt?: number;
+  wormSlam?: WormSlam | null; wormSlamSeq?: number; wormSwipe?: WormSwipe | null; wormSwipeSeq?: number };
 const hasRigHull = (id: string) => id === MECH_ID || id === DINO_ID || id === DRAGON_ID || id === WORM_ID || isWallWalker(id);
 
 function walkerShape(id: string, heading: number, pitch: number, rig?: HitRig, roll = 0): RocketWalker | undefined {
@@ -1270,12 +1271,34 @@ export function vehicleLayer(
   function liveWorm(target: LiveWorm, rig: WormRig, burrow: CityPose['worm'] | WormPose | undefined, rear: number, dt: number, now: number, here: Position, carAlt: number) {
     const base = target.altitude ?? carAlt;
     const peek = burrow?.peek ?? 0;
-    const slam = burrow && 'slam' in burrow ? burrow.slam : undefined;
-    const slamSeq = burrow && 'slamSeq' in burrow ? burrow.slamSeq : undefined;
-    rig.update(dt, target.position, target.heading, base, { under: burrow?.under, seq: burrow?.seq, speed: target.speed ?? 0, peek, rear: slam ? 1 : rear,
-      slam,
-      open: peek > 0.15 || rear > 0.3 || slam ? WORM_PALM : now < (target.cityBreathUntil ?? 0) ? 1 : rig.body.headDepth > 0.02 && rig.body.headDepth < 0.98 ? 0.9 : 0 });
     const near = metersBetween(here, target.position) < 900;
+    // Its strikes. Over the network a pose comes ten times a second, too seldom for either: each is
+    // started by its count and played through here, never behind the pose.
+    const sent = burrow?.slam;
+    const slamWas = target.wormSlam?.p ?? 0;
+    if (burrow?.slamSeq != null && burrow.slamSeq !== target.wormSlamSeq) {
+      if (target.wormSlamSeq != null && near) shotHandler('wormRoar', target.position);
+      target.wormSlamSeq = burrow.slamSeq;
+      target.wormSlam = sent ? { ...sent } : null;
+    } else if (target.wormSlam) {
+      const p = Math.max(target.wormSlam.p + dt / WORM_SLAM_S, sent?.p ?? 0);
+      target.wormSlam = p < 1 ? { p, bearing: target.wormSlam.bearing } : null;
+    }
+    const slam = target.wormSlam;
+    const swipeSeq = burrow && 'swipeSeq' in burrow ? burrow.swipeSeq : undefined;
+    if (swipeSeq != null && swipeSeq !== target.wormSwipeSeq) {
+      const fresh = target.wormSwipeSeq != null;
+      target.wormSwipeSeq = swipeSeq;
+      target.wormSwipe = fresh ? { p: 0, side: swipeSide(swipeSeq) } : null;
+      if (fresh && metersBetween(here, target.position) < 250) shotHandler('tail', target.position);
+    } else if (target.wormSwipe) {
+      const p = target.wormSwipe.p + dt / WORM_SWIPE_S;
+      target.wormSwipe = p < 1 && !burrow?.under ? { p, side: target.wormSwipe.side } : null;
+    }
+    const swipe = target.wormSwipe;
+    rig.update(dt, target.position, target.heading, base, { under: burrow?.under, seq: burrow?.seq, speed: target.speed ?? 0, peek, rear: slam ? 1 : rear,
+      slam, swipe,
+      open: peek > 0.15 || rear > 0.3 || slam ? WORM_PALM : now < (target.cityBreathUntil ?? 0) ? 1 : rig.body.headDepth > 0.02 && rig.body.headDepth < 0.98 ? 0.9 : 0 });
     for (const hole of rig.body.holes.splice(0)) {
       if (!near) continue;
       const o = eastNorth(here, hole.position);
@@ -1293,13 +1316,7 @@ export function vehicleLayer(
         shotHandler('wormRoar', target.position);
       }
     }
-    if (slamSeq != null && slamSeq !== target.wormSlamSeq) {
-      if (target.wormSlamSeq != null && near) shotHandler('wormRoar', target.position);
-      target.wormSlamSeq = slamSeq;
-      target.wormSlamP = 0;
-    }
-    const slamP = slam?.p ?? 1;
-    if (slam && (target.wormSlamP ?? 1) < WORM_SLAM_HIT && slamP >= WORM_SLAM_HIT && near) {
+    if (slam && slamWas < WORM_SLAM_HIT && slam.p >= WORM_SLAM_HIT && near) {
       const jaws = rig.rings[0];
       if (jaws) {
         const o = eastNorth(here, target.position);
@@ -1307,12 +1324,24 @@ export function vehicleLayer(
         stompHandler(1);
       }
     }
-    target.wormSlamP = slamP;
+    if (swipe && near && swipe.p >= WORM_SWIPE_HIT[0] && swipe.p <= WORM_SWIPE_HIT[1] && now - (target.wormDustAt ?? 0) > 90) {
+      target.wormDustAt = now;
+      swipeDust(rig, target.position, base, now, here, carAlt);
+    }
     // hunting under the ground: the earth heaves over its head as it comes
     if (burrow?.under && peek === 0 && near && now - (target.wormDustAt ?? 0) > 140 && Math.abs(target.speed ?? 0) > 1) {
       target.wormDustAt = now;
       const o = eastNorth(here, target.position);
       fx.stomp(here, { e: o.east, n: o.north, u: base - carAlt }, 2.6 * WORM_SCALE, now, map.surfaceAt(target.position));
+    }
+  }
+  /** The dirt both ends of a worm throw up, snapping round into a C. */
+  function swipeDust(rig: WormRig, position: Position, base: number, now: number, here: Position, carAlt: number) {
+    for (const end of [rig.rings[0], rig.rings[rig.rings.length - 1]]) {
+      const point = offsetPosition(position, end.e, end.n);
+      const ground = map.groundAt(point, base);
+      const o = eastNorth(here, point);
+      if (ground != null) fx.stomp(here, { e: o.east, n: o.north, u: ground - carAlt }, 4 * WORM_SCALE, now, map.surfaceAt(point));
     }
   }
   /** A crater where a worm went in or came out (none in water), laid on the slope of the ground there. */
@@ -5974,11 +6003,7 @@ export function vehicleLayer(
       if (sweepHits([...rig.rings], WORM_SWIPE_RADIUS, WORM_SWIPE_DAMAGE, push, now, here, heading, carAlt)) stompHandler(1);
       if (now - dragonTailDustAt > 90) {
         dragonTailDustAt = now;
-        for (const end of [rig.rings[0], rig.rings[rig.rings.length - 1]]) {
-          const point = offsetPosition(here, end.e, end.n);
-          const ground = map.groundAt(point, carAlt);
-          if (ground != null) fx.stomp(here, { e: end.e, n: end.n, u: ground - carAlt }, 4 * WORM_SCALE, now, map.surfaceAt(point));
-        }
+        swipeDust(rig, here, carAlt, now, here, carAlt);
       }
     }
     // the rings going down into the hole or coming up out of it throw the dirt about

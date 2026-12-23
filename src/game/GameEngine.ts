@@ -562,7 +562,7 @@ export class GameEngine {
         if (this.isDragon()) return this.dragonMotion();
         if (this.isWorm()) return { airborne: false, crouch: this.worm.rear,
           worm: { under: this.worm.under, seq: this.worm.seq, peek: this.worm.peek, peekSeq: this.worm.peekSeq,
-            archQ: this.worm.arch?.q } };
+            archQ: this.worm.arch?.q, slam: this.worm.slam, slamSeq: this.worm.slamSeq, swipeSeq: this.worm.swipeSeq } };
         if (this.isMech()) return { airborne: this.ground.airborne, crouch: 0, boost: this.vehicle.boost,
           jetUp: this.vehicle.jetUp, strafe: this.vehicle.strafe, shield: this.shieldOn || undefined };
         if (this.timeMachineFlight) return { airborne: true, crouch: 0, boost: this.timeMachineThrust() };

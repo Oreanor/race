@@ -4,6 +4,7 @@ import type { CityPose } from '../game/traffic/CityPatrol.ts';
 import type { HornCall } from '../audio/trafficHorn.ts';
 import type { BattleTeam, BattleWeapon } from '../game/events/Battle.ts';
 import type { UfoPose } from '../game/events/Invasion.ts';
+import type { WormSlam } from '../game/mech/Worm.ts';
 import type { FighterPose } from '../rendering/vehicleLayer/types.ts';
 import type { WorldChange } from './worldDamage.ts';
 import type { CarPose, RailSegment, SharedHole, TrainAction } from '../game/Trains.ts';
@@ -55,7 +56,9 @@ export type WalkerPose = {
   /** the worm: under the ground (and a count of its dives and surfacings), half way up out of it (and a count of those, a roar each) */
   worm?: WormPose;
 };
-export type WormPose = { under: boolean; seq: number; peek: number; peekSeq: number; archQ?: number };
+/** Its strikes: the jaws slammed down (which way) and the body snapping into a C (the count says to which side). Whoever draws it plays each through from its count. */
+export type WormPose = { under: boolean; seq: number; peek: number; peekSeq: number; archQ?: number;
+  slam?: WormSlam | null; slamSeq?: number; swipeSeq?: number };
 
 export function readWalkerPose(raw: unknown): WalkerPose | undefined {
   if (!raw || typeof raw !== 'object') return;
@@ -84,7 +87,10 @@ function readWormPose(raw: unknown): WormPose | undefined {
   const count = (x: unknown): x is number => Number.isInteger(x) && (x as number) >= 0 && (x as number) < 1e9;
   if (typeof w.under !== 'boolean' || !count(w.seq) || !count(w.peekSeq) || typeof w.peek !== 'number' || !(w.peek >= 0 && w.peek <= 1)) return;
   const arch = w.under && w.peek >= 0.5 && typeof w.archQ === 'number' && w.archQ >= 0 && w.archQ < 250;
-  return { under: w.under, seq: w.seq, peek: w.peek, peekSeq: w.peekSeq, ...(arch ? { archQ: w.archQ } : {}) };
+  const slam = w.slam && Number.isFinite(w.slam.p) && w.slam.p >= 0 && w.slam.p <= 1 && Number.isFinite(w.slam.bearing) ? { p: w.slam.p, bearing: w.slam.bearing } : undefined;
+  return { under: w.under, seq: w.seq, peek: w.peek, peekSeq: w.peekSeq, ...(arch ? { archQ: w.archQ } : {}),
+    ...(count(w.slamSeq) ? { slamSeq: w.slamSeq, ...(slam ? { slam } : {}) } : {}),
+    ...(count(w.swipeSeq) ? { swipeSeq: w.swipeSeq } : {}) };
 }
 
 /** One player as everybody sees them. Position is lng/lat, altitude in meters (as drawn). */
