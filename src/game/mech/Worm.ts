@@ -39,7 +39,7 @@ export const WORM_PEEK_S = 0.55;
 /** stood up half way, the rings close up on one another (no gaps between them): of their spacing */
 const PEEK_PRESS = 0.92;
 /**
- * LMB half way up: it arches forward over the top and bites back into the ground ahead, the whole of
+ * RMB half way up: it arches forward over the top and bites back into the ground ahead, the whole of
  * it pouring through the arch into the new hole. How far it rises out of the old hole before the
  * arch, and the arch's radius (m).
  */
@@ -87,7 +87,7 @@ function archPoint(a: number, bow: number) {
 /** an arch dive under way: how far the column has bowed over (0…1), how much has poured through (m), from where and which way */
 export type WormArch = { bend: number; q: number; at: Position; heading: number };
 /**
- * LMB up on its tail: a bite slammed down onto the ground like the crack of a whip, somewhere across
+ * RMB up on its tail: a bite slammed down onto the ground like the crack of a whip, somewhere across
  * the fan ahead (rad wide): the column unrolls onto the ground from its foot up, each segment
  * coming down in turn along a curve, the jaws last and hardest; then it rolls back up. How long all
  * of it takes (s), and the share of that when the jaws hit the ground.
@@ -115,46 +115,69 @@ function peekStrike(a: number, laid: number) {
   return { x: radius * (1 - Math.cos(angle)) + rest * Math.sin(angle),
     y: start + radius * Math.sin(angle) + rest * Math.cos(angle) };
 }
-/** What the body is doing beyond crawling, rearing and standing up half way: arching into the ground, slamming it. */
-export type WormMoves = { arch?: WormArch | null; slam?: WormSlam | null };
+/**
+ * RMB tapped flat on the ground: the whole of it snaps round into a letter C, both ends to one side
+ * and the middle bulging to the other, then squirms back into line; the next tap bends it the other
+ * way. How long it takes (s), the share of that when it hits, and how far each end turns (rad).
+ */
+export const WORM_SWIPE_S = 0.75;
+export const WORM_SWIPE_HIT = [0.2, 0.72] as const;
+const SWIPE_ARC = (105 * Math.PI) / 180;
+const SWIPE_MIDDLE = (WORM_RINGS.length - 1) / 2;
+const SWIPE_LAG = 0.18;
+const SWIPE_HOP = 1.2 * WORM_SCALE;
+/** a C strike under way: how far through it (0…1), and to which side its ends go (1 right, -1 left) */
+export type WormSwipe = { p: number; side: number };
+/** Drawn back a little the other way, whipped round, then eased home. */
+function swipeSwing(t: number) {
+  if (t < 0.2) return -0.15 * smooth(t / 0.2);
+  if (t < 0.55) return mix(-0.15, 1, smooth((t - 0.2) / 0.35));
+  return 1 - smooth((t - 0.55) / 0.45);
+}
+/** What the body is doing beyond crawling, rearing and standing up half way: arching into the ground, slamming it, snapping into a C. */
+export type WormMoves = { arch?: WormArch | null; slam?: WormSlam | null; swipe?: WormSwipe | null };
 
 export type WormKeys = ReadonlySet<string>;
 
 /**
  * Driving it: W crawls at one pace, A/D turn it (alone, it creeps on as it turns), S holds it up on
  * its tail. Going into the ground or coming out, it keeps crawling until the whole of it is through.
+ * RMB held digs: down it goes and crawls on under the ground by itself (S holds it still there).
+ * Let go, it comes up: half way, or with W held right out. Under a house it crawls on until it can.
  */
 export class WormDrive {
   /** underground (it went in and has not come up yet) */
   under = false;
   /** 0 flat … 1 up on its tail */
   rear = 0;
-  /** under the ground, S: up out of it half way, jaws wide, roaring (0 under … 1 up) */
+  /** RMB let go under the ground: up out of it half way, jaws wide, roaring (0 under … 1 up) */
   peek = 0;
-  /** it is coming up half way, or standing there (until W takes it back under) */
+  /** it is coming up half way, or standing there (until W pulls it out or RMB takes it back under) */
   peeking = false;
   /** counts each time it comes up half way, so what draws it roars once */
   peekSeq = 0;
   /** there is room over its head to come up (no house, no water): set each step by what drives it */
   peekOk = true;
-  /** S was down last step (under the ground each press of it brings it up half way, or takes it back down) */
-  private sHeld = false;
-  /** W was down last step: half way up only a fresh press of W pulls it out, so W still held from crawling does not */
-  private wHeld = false;
-  /** A fresh W during the rise carries it straight through the top of the shaft. */
+  /** W during the rise carries it straight through the top of the shaft. */
   private pullingOut = false;
   /** it crawls on its own until it has gone this far (the car's distance): all of it through the hole */
   private forceUntil = -Infinity;
   /** the count of dives and surfacings, so the body that draws it sees each one once */
   seq = 0;
-  /** LMB half way up: arching over into the ground ahead */
+  /** RMB half way up: arching over into the ground ahead */
   arch: WormArch | null = null;
   /** counts the arch dives done, so the body lays itself out under the ground ahead once each */
   archSeq = 0;
-  /** LMB up on its tail: a bite slammed down onto the ground */
+  /** RMB up on its tail: a bite slammed down onto the ground */
   slam: WormSlam | null = null;
   /** counts the slams, so what draws it roars once each */
   slamSeq = 0;
+  /** RMB pressed while it was still rising (or slamming): the next slam comes as soon as it can */
+  private slamWanted = false;
+  /** RMB tapped flat on the ground: the body snapping into a C */
+  swipe: WormSwipe | null = null;
+  /** counts those strikes, so what draws them sounds each once; each goes the other way from the last */
+  swipeSeq = 0;
 
   reset() {
     this.under = false;
@@ -164,6 +187,8 @@ export class WormDrive {
     this.pullingOut = false;
     this.arch = null;
     this.slam = null;
+    this.slamWanted = false;
+    this.swipe = null;
     this.forceUntil = -Infinity;
     this.seq++;
   }
@@ -173,6 +198,18 @@ export class WormDrive {
     if (this.under || this.rear < 0.9 || this.slam) return false;
     this.slam = { p: 0, bearing: body.heading + (Math.random() - 0.5) * SLAM_FAN };
     this.slamSeq++;
+    return true;
+  }
+
+  /** RMB pressed with S held: slam now, or once it is up and the last slam is over. */
+  slamSoon(body: VehicleController) {
+    this.slamWanted = !this.slamDown(body);
+  }
+
+  /** Flat on the ground, all of it out: snap into a C, this way and that by turns. */
+  bodySwipe() {
+    if (this.under || this.passing || this.rear > 0 || this.swipe) return false;
+    this.swipe = { p: 0, side: this.swipeSeq++ % 2 ? -1 : 1 };
     return true;
   }
 
@@ -227,9 +264,9 @@ export class WormDrive {
 
   get passing() { return this.forceUntil > -Infinity; }
 
-  /** Into the ground where the head is; false while reared or already under. */
+  /** Into the ground where the head is; false while reared, snapping round or already under. */
   dive(body: VehicleController) {
-    if (this.under || this.rear > 0.05) return false;
+    if (this.under || this.rear > 0.05 || this.swipe) return false;
     this.under = true;
     this.seq++;
     this.forceUntil = body.distance + WORM_LENGTH + WORM_RAMP;
@@ -249,33 +286,48 @@ export class WormDrive {
     return true;
   }
 
-  /** `open`: where the head may go while it is under the ground (false over water: it does not dig there). */
-  step(dt: number, body: VehicleController, keys: WormKeys, open: (p: Position) => boolean = () => true) {
+  /** RMB held (`dig`): down, and from half way up over into the ground ahead. Let go: up again where there is room. */
+  private burrow(body: VehicleController, dig: boolean, keys: WormKeys, open: (p: Position) => boolean) {
+    if (dig) {
+      if (!this.under) { if (!keys.has('KeyS')) this.dive(body); }
+      // no room to arch over (water ahead): straight back down the hole
+      else if (this.peeking && this.peek >= 0.5 && !this.archDive(body, open)) this.peeking = false;
+      return;
+    }
+    if (!this.under || this.peeking || !this.peekOk) return;
+    if (!keys.has('KeyW')) this.peekUp();
+    // the head has to be all the way down first, or the hole in and the hole out run together
+    else if (this.forceUntil - body.distance <= WORM_LENGTH) this.surface(body);
+  }
+
+  /**
+   * `open`: where the head may go while it is under the ground (false over water: it does not dig there).
+   * `dig`: RMB held or not; null leaves it above or under the ground as it is.
+   */
+  step(dt: number, body: VehicleController, keys: WormKeys, open: (p: Position) => boolean = () => true, dig: boolean | null = null) {
     if (this.arch) { this.stepArch(dt, body, this.arch, open); return; }
     // a slam under way keeps it up on its tail till it is done
     if (this.slam && (this.slam.p += dt / WORM_SLAM_S) >= 1) this.slam = null;
-    const rearing = (keys.has('KeyS') || this.slam != null) && !this.under && !this.passing;
+    if (this.swipe && (this.swipe.p += dt / WORM_SWIPE_S) >= 1) this.swipe = null;
+    const rearing = (keys.has('KeyS') || this.slam != null) && !this.under && !this.passing && !this.swipe;
     this.rear = Math.max(0, Math.min(1, this.rear + (rearing ? 1 : -1) * dt / WORM_REAR_S));
     if (body.distance >= this.forceUntil) this.forceUntil = -Infinity;
-    // under the ground: S brings it up half way, S again takes it back down; half way up, W pulls it right out
-    const press = keys.has('KeyS') && !this.sHeld;
-    this.sHeld = keys.has('KeyS');
-    if (this.under && press) {
-      if (this.peeking) this.peeking = false;
-      else this.peekUp();
-    }
-    const pull = keys.has('KeyW') && !this.wHeld;
-    this.wHeld = keys.has('KeyW');
+    if (this.slamWanted && (!keys.has('KeyS') || this.slamDown(body))) this.slamWanted = false;
+    if (dig != null) this.burrow(body, dig, keys, open);
+    if (this.arch) return;
     // Both the tunnel and its exit ramp meet the vertical pose. Switching paths before it
     // gets there would move the partly raised head by the full depth of the tunnel in one frame.
     if (!this.peeking) this.pullingOut = false;
-    else if (pull) this.pullingOut = true;
+    else if (keys.has('KeyW') && !dig) this.pullingOut = true;
     if (this.pullingOut && this.peek === 1) this.surface(body);
     if (!this.under) this.peeking = false;
     this.peek = Math.max(0, Math.min(1, this.peek + (this.peeking ? 1 : -1) * dt / WORM_PEEK_S));
     const steer = Number(keys.has('KeyD')) - Number(keys.has('KeyA'));
     const held = this.rear > 0 || this.peeking;
-    const crawl = held ? 0 : keys.has('KeyW') || this.passing ? 1 : steer !== 0 ? WORM_CREEP : 0;
+    // under the ground it crawls by itself while RMB is held, or while it looks for room to come up
+    const digging = this.under && dig != null && (dig || !this.peekOk);
+    const still = held || this.under && keys.has('KeyS') && !this.passing;
+    const crawl = still ? 0 : keys.has('KeyW') || this.passing || digging ? 1 : steer !== 0 ? WORM_CREEP : 0;
     // one pace, reached quickly; rearing, it pulls up short; let go of W, it slides to a stop
     const goal = WORM_SPEED * crawl;
     body.speed = goal + (body.speed - goal) * Math.exp(-dt * (this.rear > 0 || rearing || this.peeking ? 14 : 3));
@@ -528,6 +580,35 @@ export class WormBody {
     }
   }
 
+  /** Bend the links into a C from the middle one out, the ends last and furthest, resting on the ground they sweep over. */
+  private swipeSpine(points: SpinePoint[], origin: Position, base: number, { p, side }: WormSwipe) {
+    const flat = points.map(point => ({ ...point }));
+    const swingOf = (link: number) => {
+      const k = Math.abs(link - SWIPE_MIDDLE) / SWIPE_MIDDLE;
+      return swipeSwing(Math.max(0, Math.min(1, (p - SWIPE_LAG * k) / (1 - SWIPE_LAG)))) * k;
+    };
+    // out along the body from the middle link: `near` is the joint already placed
+    const bend = (link: number, near: number, far: number, way: number) => {
+      const turn = way * side * SWIPE_ARC * swingOf(link);
+      const de = flat[far].e - flat[near].e, dn = flat[far].n - flat[near].n;
+      points[far].e = points[near].e + de * Math.cos(turn) + dn * Math.sin(turn);
+      points[far].n = points[near].n + dn * Math.cos(turn) - de * Math.sin(turn);
+    };
+    for (let i = SWIPE_MIDDLE - 1; i >= 0; i--) bend(i, i + 1, i, 1);
+    for (let i = SWIPE_MIDDLE + 1; i < WORM_RINGS.length; i++) bend(i, i, i + 1, -1);
+    // nothing holds it: as its ends go one way its middle goes the other
+    const drift = (axis: 'e' | 'n') => points.reduce((sum, point, i) => sum + point[axis] - flat[i][axis], 0) / points.length;
+    const east = drift('e'), north = drift('n');
+    const swung = Math.min(1, Math.abs(swingOf(0)) * 5);
+    points.forEach((point, i) => {
+      point.e -= east;
+      point.n -= north;
+      const ground = this.ground?.(offsetPosition(origin, point.e, point.n));
+      if (ground != null) point.u = mix(point.u, ground - base + BELLY, swung);
+      point.u += SWIPE_HOP * Math.abs(swingOf(Math.min(i, WORM_RINGS.length - 1)));
+    });
+  }
+
   /** The peek, the boss's bite and the arch all start from the same vertical shaft. */
   private peekPath(origin: Position, base: number, heading: number, arch: WormArch | null, slam: WormSlam | null, laid: number) {
     const from = arch ? eastNorth(origin, arch.at) : { east: 0, north: 0 };
@@ -569,7 +650,7 @@ export class WormBody {
 
   /** Each shell runs from one shared joint to the next. The same pose drives rendering,
    * firing and collision tests, including during transitions. */
-  pose(origin: Position, base: number, heading: number, rear: number, peek = 0, { arch = null, slam = null }: WormMoves = {}): WormRingPose[] {
+  pose(origin: Position, base: number, heading: number, rear: number, peek = 0, { arch = null, slam = null, swipe = null }: WormMoves = {}): WormRingPose[] {
     if (!this.trail.length) return [];
     const lift = smooth(peek), rise = lift > 0 ? 0 : smooth(rear);
     const laid = slam ? slamLaid(slam.p) : 0;
@@ -582,6 +663,7 @@ export class WormBody {
       points = this.crawlSpine(origin, base, strength);
       if (raised) points = this.liftSpine(points, raised, lift);
       else if (rise > 0) this.rearSpine(points, rise, slam, laid);
+      else if (swipe) this.swipeSpine(points, origin, base, swipe);
     }
     return WORM_RINGS.map(({ radius }, i) => {
       const front = points[i], back = points[i + 1];

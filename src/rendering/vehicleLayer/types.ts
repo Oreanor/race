@@ -4,7 +4,7 @@ import type { MapLayer } from '@/world3d/map/ThreeMap';
 import type { Car } from '@/config/vehicle.config';
 import type { Position } from '@/game/VehicleController';
 import type { WallHit } from '@/game/Spider';
-import type { WormArch, WormSlam } from '@/game/mech/Worm';
+import type { WormArch, WormSlam, WormSwipe } from '@/game/mech/Worm';
 import type { GroundBox } from '@/game/vehicleContact';
 import type { CarAxles } from '@/game/groundSupport';
 import type { MechLoadout, RobotVoice } from '@/game/mech/MechSpec';
@@ -67,6 +67,8 @@ export type WormMotion = { under: boolean; seq: number; rear: number; speed: num
   peek: number; peekSeq: number;
   /** arching over from half way up into the ground ahead, and a count of those done; slamming a bite down from up on its tail, and a count of those */
   arch: WormArch | null; archSeq: number; slam: WormSlam | null; slamSeq: number;
+  /** snapping round into a C flat on the ground, and a count of those */
+  swipe: WormSwipe | null; swipeSeq: number;
   emerge: { ok: boolean } | null };
 export type AimPoint = { ground: Position; screen: [number, number]; altitude?: number; wall?: boolean; air?: boolean; aircraftId?: string; coin?: { point: Position; altitude: number } };
 export type VehicleShotKind = 'gun' | 'cannon' | 'heavyCannon' | 'water' | 'rocket' | 'impact' | 'splash' | 'launch' | 'jetLaunch' | 'bolt' | 'laser' | 'tankLaser' | 'laserEyes' | 'roar' | 'dragonRoar' | 'dragonSpiralRoar' | 'dragonRearRoar' | 'dragonTailRoar' | 'fireballBlast' | 'dragonDeathBlast' | 'dragonRearVolley' | 'wormRoar' | 'fireball' | 'mine' | 'bite' | 'tail';
@@ -137,8 +139,6 @@ export type VehicleSceneLayer = MapLayer & {
   /** The dragon whips its tail to `side` (1 right, -1 left); false while a strike is still going. */
   /** RMB: a tail strike to `side` (on the ground) or down under it (`under`, in the air) */
   dragonTail: (side: number, under?: boolean) => boolean;
-  /** the worm: RMB held spits fireballs at the sight */
-  setWormSpit: (on: boolean) => void;
   /** the worm went into the ground (false) or came up out of it (true) */
   wormHole: (out: boolean) => void;
   /** double RMB: up on the hind legs, roaring and burning */

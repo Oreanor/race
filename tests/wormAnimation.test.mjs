@@ -26,9 +26,10 @@ function checkLinks(rings) {
 for (const hz of [30, 60, 120]) test(`worm links stay together through turns, ramps and the arch at ${hz} Hz`, () => {
   const car = new VehicleController(origin, 0), drive = new WormDrive(), body = new WormBody();
   const dt = 1 / hz;
+  let dig = null;
   const run = (seconds, ...keys) => {
     for (let frame = 0; frame < seconds * hz; frame++) {
-      drive.step(dt, car, new Set(keys));
+      drive.step(dt, car, new Set(keys), () => true, dig);
       body.follow(dt, car.position, car.heading, 0, drive.under, drive.seq, car.speed, drive.peek, drive.archSeq);
       checkLinks(body.pose(car.position, 0, car.heading, drive.rear, drive.peek, drive));
     }
@@ -38,6 +39,11 @@ for (const hz of [30, 60, 120]) test(`worm links stay together through turns, ra
   drive.slam = { p: 0, bearing: car.heading + 2 };
   run(1, 'KeyS');
   run(1);
+  // the C, standing still and crawling through a turn
+  assert.ok(drive.bodySwipe());
+  run(1);
+  assert.ok(drive.bodySwipe());
+  run(1, 'KeyW', 'KeyD');
   assert.ok(drive.dive(car));
   run(4, 'KeyA');
   assert.ok(drive.surface(car));
@@ -45,8 +51,11 @@ for (const hz of [30, 60, 120]) test(`worm links stay together through turns, ra
   assert.deepEqual(body.holes.map(h => h.out), [false, true]);
   assert.ok(drive.dive(car));
   run(4);
-  run(0.35, 'KeyS');
-  assert.ok(drive.archDive(car));
+  dig = false;
+  run(0.35);
+  dig = true;
+  run(1 / hz);
+  assert.ok(drive.arch);
   run(4);
   assert.equal(drive.archSeq, 1);
 });
@@ -57,7 +66,7 @@ test('a short W press halfway through rising leads smoothly out of the shaft', (
   body.reset(origin, 0, 0, true);
   let head;
   for (let frame = 0; frame < 110; frame++) {
-    drive.step(1 / 60, car, new Set(frame === 0 ? ['KeyS'] : frame === 16 ? ['KeyW'] : []));
+    drive.step(1 / 60, car, new Set(frame === 16 ? ['KeyW'] : []), () => true, false);
     body.follow(1 / 60, car.position, 0, 0, drive.under, drive.seq, car.speed, drive.peek);
     const rings = body.pose(car.position, 0, 0, 0, drive.peek);
     checkLinks(rings);

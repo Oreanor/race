@@ -3,7 +3,7 @@ import { registerBeastPaint } from './garagePaint.ts';
 import { mergeVertices, toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { clipCraterSpoke } from '../../game/mech/craterRim.ts';
 import { WORM_CRATER_RADIUS, WORM_CRATER_SIDES, WORM_RADIUS, WORM_SCALE } from '../../game/mech/MechSpec.ts';
-import { WORM_RINGS, WORM_STATIONS, WORM_SLAM_HIT, WormBody, type WormArch, type WormRingPose, type WormSlam } from '../../game/mech/Worm.ts';
+import { WORM_RINGS, WORM_STATIONS, WORM_SLAM_HIT, WormBody, type WormArch, type WormRingPose, type WormSlam, type WormSwipe } from '../../game/mech/Worm.ts';
 import { offsetPosition, type Position } from '../../game/VehicleController.ts';
 import { cityHaze } from '../cityHaze.ts';
 import { dinoMaterials } from '../mech/mechModel.ts';
@@ -674,7 +674,7 @@ export class WormRig {
   /** underground, the outline shows for the player's worm only */
   ghost = true;
 
-  private last = { rear: 0, peek: 0, arch: null as WormArch | null, slam: null as WormSlam | null };
+  private last = { rear: 0, peek: 0, arch: null as WormArch | null, slam: null as WormSlam | null, swipe: null as WormSwipe | null };
 
   constructor(readonly model: WormModel) {}
 
@@ -691,7 +691,7 @@ export class WormRig {
    */
   update(dt: number, position: Position, heading: number, altitude: number,
     motion: { under?: boolean; seq?: number; speed?: number; rear?: number; peek?: number; open?: number; dead?: boolean; fall?: number; bearing?: number;
-      arch?: WormArch | null; archSeq?: number; slam?: WormSlam | null; struggle?: number;
+      arch?: WormArch | null; archSeq?: number; slam?: WormSlam | null; swipe?: WormSwipe | null; struggle?: number;
       /** where the sight is, ENU from the head's spot: the front leans a little that way */
       aim?: { e: number; n: number; u: number } | null }) {
     this.time += dt;
@@ -703,8 +703,9 @@ export class WormRig {
       this.last.peek = motion.peek ?? 0;
       this.last.arch = motion.arch ?? null;
       this.last.slam = motion.slam ?? null;
+      this.last.swipe = motion.swipe ?? null;
     } else if (!this.body.ready) this.body.reset(position, heading, altitude);
-    const { rear, peek, arch, slam } = this.last;
+    const { rear, peek, arch, slam, swipe } = this.last;
     let strike = slam;
     if (motion.dead && !arch && (rear || peek)) {
       // Unroll from the planted end. If it was recoiling, run that same arc back to contact.
@@ -712,7 +713,7 @@ export class WormRig {
       strike = { bearing: slam?.bearing ?? motion.bearing ?? heading,
         p: THREE.MathUtils.lerp(p, WORM_SLAM_HIT, motion.fall ?? 0) };
     }
-    this.poses = this.body.pose(position, altitude, heading, rear, peek, { arch, slam: strike });
+    this.poses = this.body.pose(position, altitude, heading, rear, peek, { arch, slam: strike, swipe });
     if (motion.dead && arch) {
       const drop = THREE.MathUtils.smoothstep(motion.fall ?? 0, 0, 1) * WORM_RADIUS * 10;
       for (const pose of this.poses) {
@@ -781,8 +782,8 @@ export class WormRig {
 
   /** Ease the neck towards the sight and back when the sight goes away or a strike takes over.
    * Each link rotates about its rear joint and carries the links ahead of it. */
-  private leanAtAim(dt: number, motion: { dead?: boolean; arch?: WormArch | null; slam?: WormSlam | null; aim?: Enu | null }) {
-    const aim = !motion.dead && !motion.arch && !motion.slam ? motion.aim : null;
+  private leanAtAim(dt: number, motion: { dead?: boolean; arch?: WormArch | null; slam?: WormSlam | null; swipe?: WormSwipe | null; aim?: Enu | null }) {
+    const aim = !motion.dead && !motion.arch && !motion.slam && !motion.swipe ? motion.aim : null;
     const head = this.poses[0];
     direction.set(0, 0, 0);
     if (aim) direction.set(aim.e - head.e, aim.n - head.n, aim.u - head.u);

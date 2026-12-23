@@ -361,14 +361,14 @@ test('the worm lies flat along its path, follows the head round a turn, and goes
   const { WormBody, WormDrive, WORM_RINGS, WORM_ARCH_BITE, WORM_ARCH_SPAN, WORM_SLAM_HIT } = await import('../src/game/mech/Worm.ts');
   const { VehicleController, offsetPosition } = await import('../src/game/VehicleController.ts');
   const { eastNorth } = await import('../src/game/meters.ts');
-  const { WORM_LENGTH, WORM_SCALE, WORM_SPEED } = await import('../src/game/mech/MechSpec.ts');
+  const { WORM_LENGTH, WORM_SCALE, WORM_SPEED, WORM_SWIPE_RADIUS } = await import('../src/game/mech/MechSpec.ts');
   const origin: [number, number] = [-8.4, 40.2];
   const car = new VehicleController(origin, 0);
   const drive = new WormDrive();
   const body = new WormBody();
-  const crawl = (seconds: number, keys: string[]) => {
+  const crawl = (seconds: number, keys: string[], dig: boolean | null = null) => {
     for (let i = 0; i < seconds * 60; i++) {
-      drive.step(1 / 60, car, new Set(keys));
+      drive.step(1 / 60, car, new Set(keys), () => true, dig);
       body.follow(1 / 60, car.position, car.heading, 0, drive.under, drive.seq, car.speed, drive.peek, drive.archSeq);
     }
   };
@@ -386,7 +386,7 @@ test('the worm lies flat along its path, follows the head round a turn, and goes
   rings = body.pose(car.position, 0, car.heading, 0);
   const tailDir = Math.atan2(rings[rings.length - 1].dir.e, rings[rings.length - 1].dir.n);
   assert.ok(Math.abs(Math.atan2(Math.sin(car.heading - tailDir), Math.cos(car.heading - tailDir))) > 0.3, 'the body bends round the turn');
-  // LMB: in it goes, and it keeps crawling until all of it is under
+  // in it goes, and it keeps crawling until all of it is under
   assert.ok(drive.dive(car));
   crawl(0.2, []);
   assert.ok(drive.passing);
@@ -401,7 +401,7 @@ test('the worm lies flat along its path, follows the head round a turn, and goes
   crawl(5, []);
   rings = body.pose(car.position, 0, car.heading, 0);
   assert.ok(rings.every(ring => ring.depth < 0.01), 'all of it out');
-  // up on its tail, LMB: the column topples over and its jaws slam the ground, somewhere across the fan ahead, then back up
+  // up on its tail, RMB: the column topples over and its jaws slam the ground, somewhere across the fan ahead, then back up
   {
     crawl(1, ['KeyS']);
     assert.ok(drive.slamDown(car));
@@ -431,43 +431,82 @@ test('the worm lies flat along its path, follows the head round a turn, and goes
   rings = body.pose(car.position, 0, car.heading, 1);
   assert.ok(rings[0].u > 20, `head held high: ${rings[0].u}`);
   assert.ok(Math.abs(rings[rings.length - 1].u - rings[rings.length - 1].radius * 0.9) < 0.05, 'tail on the ground');
-  // under the ground, S: up half way out of the hole and still; S again: back down; S, then W: right out
+  // RMB held: down it goes and crawls on by itself; let go: up half way out of the hole, and still
   crawl(1.5, []);
-  assert.ok(drive.dive(car));
-  crawl(4, []);
-  crawl(0.1, ['KeyS']);
-  crawl(1, []);
+  crawl(4, [], true);
+  assert.ok(drive.under && !drive.passing && Math.abs(car.speed - WORM_SPEED) < 0.5, `crawls under by itself: ${car.speed}`);
+  crawl(1.5, ['KeyS'], true);
+  assert.ok(drive.under && car.speed < 1, 'S holds it still under the ground');
+  crawl(1, [], false);
   assert.equal(drive.peek, 1);
   assert.equal(car.speed, 0);
   rings = body.pose(car.position, 0, car.heading, 0, drive.peek);
   assert.ok(rings[0].u > 12 && rings[0].depth < 0.05, `the front stands up out of the hole: ${rings[0].u}`);
   assert.ok(rings[rings.length - 1].depth > 0.9, 'the tail stays under');
-  crawl(0.1, ['KeyS']);
-  crawl(1, []);
-  assert.ok(drive.under && drive.peek < 0.01, 'S again: back down under');
-  // crawling on under with W held, S still stops it half way: only a fresh W takes it out
-  crawl(1, ['KeyW']);
-  crawl(1, ['KeyW', 'KeyS']);
-  assert.ok(drive.under && drive.peek === 1, 'W held from crawling does not pull it out');
-  crawl(0.1, []);
-  crawl(0.1, ['KeyS']);
-  crawl(1, []);
-  assert.ok(drive.under && drive.peek < 0.01, 'and S takes it down again');
-  crawl(0.1, ['KeyS']);
-  crawl(1, []);
-  crawl(0.1, ['KeyW']);
+  crawl(0.1, ['KeyW'], false);
   assert.ok(!drive.under, 'W pulls it out');
-  crawl(4, []);
+  crawl(4, [], false);
   rings = body.pose(car.position, 0, car.heading, 0, drive.peek);
   assert.ok(rings.every(ring => ring.depth < 0.01), 'all of it out of the hole');
-  // half way up, LMB: over in an arch into the ground ahead, all of it through, then under the ground on from there
+  // let go with W held: right out, never standing half way
+  crawl(4, ['KeyW'], true);
+  const peeks = drive.peekSeq;
+  crawl(5, ['KeyW'], false);
+  assert.ok(!drive.under && drive.peekSeq === peeks, 'W held: all of it out at once');
+  // let go under a house: it crawls on until there is room over it
+  crawl(4, [], true);
+  drive.peekOk = false;
+  crawl(1, [], false);
+  assert.ok(drive.under && drive.peek < 0.01 && car.speed > WORM_SPEED * 0.9, 'looks for room by itself');
+  drive.peekOk = true;
+  crawl(1, [], false);
+  assert.equal(drive.peek, 1);
+  crawl(5, ['KeyW'], false);
+  crawl(2, [], false);
+  // RMB tapped flat on the ground: the body snaps into a C, the other way each time, no link stretched, and back in line
+  {
+    const side = () => {
+      const pose = body.pose(car.position, 0, car.heading, 0, 0, { swipe: drive.swipe });
+      for (let i = 1; i < pose.length; i++) {
+        const gap = Math.hypot(pose[i].e - pose[i - 1].e, pose[i].n - pose[i - 1].n);
+        assert.ok(gap < (WORM_RINGS[i].length + WORM_RINGS[i - 1].length) / 2 + 1.5, `links ${i - 1} and ${i} are ${gap} m apart`);
+      }
+      assert.ok(pose.every(ring => ring.u < 12 && ring.u > ring.radius * 0.8), 'it stays on the ground');
+      const across = (i: number) => pose[i].e * Math.cos(car.heading) - pose[i].n * Math.sin(car.heading);
+      const head = across(0) - across(3), tail = across(6) - across(3);
+      assert.equal(Math.sign(head), Math.sign(tail), 'both ends to one side');
+      assert.ok(Math.min(Math.abs(head), Math.abs(tail)) > 20, `a deep C: ${head}, ${tail}`);
+      // a car on the road right beside the body is within the strike's reach
+      for (const ring of pose) assert.ok(Math.hypot(ring.radius + 1, ring.u - 1) < WORM_SWIPE_RADIUS + 2, 'reaches a car at its side');
+      return Math.sign(head);
+    };
+    assert.ok(drive.bodySwipe());
+    assert.equal(drive.dive(car), false);
+    crawl(0.45, [], false);
+    const first = side();
+    crawl(1, [], false);
+    assert.equal(drive.swipe, null);
+    assert.ok(drive.bodySwipe());
+    crawl(0.45, [], false);
+    assert.equal(side(), -first, 'the next one goes the other way');
+    crawl(1, [], false);
+    crawl(0.1, ['KeyS'], false);
+    assert.equal(drive.bodySwipe(), false, 'not while it rises on its tail');
+    // RMB pressed on the way up: it slams once it is up
+    drive.slamSoon(car);
+    assert.equal(drive.slam, null);
+    crawl(0.8, ['KeyS'], false);
+    assert.ok(drive.slam, 'the slam waits for it to rise');
+    crawl(2, [], false);
+  }
+  // half way up, RMB held: over in an arch into the ground ahead, all of it through, then under the ground on from there
   crawl(1, []);
   assert.ok(drive.dive(car));
   crawl(4, []);
-  crawl(0.1, ['KeyS']);
-  crawl(1, []);
+  crawl(1, [], false);
   const hole = [...car.position] as [number, number];
-  assert.ok(drive.archDive(car));
+  crawl(1 / 60, [], true);
+  assert.ok(drive.arch);
   let overArch = false;
   for (let i = 0; i < 600 && drive.arch; i++) {
     crawl(1 / 60, []);
@@ -494,8 +533,8 @@ test('under the ground the worm stops at water, and will not bite down into it',
   const drive = new WormDrive();
   const wet = (p: [number, number]) => eastNorth(origin, p).north > 30;
   const open = (p: [number, number]) => !wet(p);
-  const crawl = (seconds: number, keys: string[]) => {
-    for (let i = 0; i < seconds * 60; i++) drive.step(1 / 60, car, new Set(keys), p => open(p as [number, number]));
+  const crawl = (seconds: number, keys: string[], dig: boolean | null = null) => {
+    for (let i = 0; i < seconds * 60; i++) drive.step(1 / 60, car, new Set(keys), p => open(p as [number, number]), dig);
   };
   assert.ok(drive.dive(car));
   crawl(4, []);
@@ -513,11 +552,12 @@ test('under the ground the worm stops at water, and will not bite down into it',
   assert.ok(!drive.passing && eastNorth(origin, car.position as [number, number]).north <= 30.5);
   face(0);
   drive.peekOk = true;
-  crawl(0.1, ['KeyS']);
-  crawl(1, []);
+  crawl(1, [], false);
   assert.equal(drive.peek, 1);
   assert.equal(drive.archDive(car, p => open(p as [number, number])), false);
   assert.equal(drive.arch, null);
+  crawl(1, [], true);
+  assert.ok(drive.under && drive.peek < 0.01 && !drive.arch, 'RMB there: straight back down the hole');
 });
 
 test('planes and tanks are not sold; a fighter bought before that stays in the garage', async () => {

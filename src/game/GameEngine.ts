@@ -80,7 +80,7 @@ import type { EventOffer, EventResult, FuelHud, HudParticipant, MissionKind, Pla
 import { DragonFlight, dragonLift } from './mech/DragonFlight.ts';
 import { HUNTER_ID, HUNTER_SPIN_UP_S, POLICE_COPTER_ID, POLICE_SWING_ANGLE, POLICE_SWING_REPEAT_DELAY, POLICE_SWING_SECONDS, isCopter, robotVoiceFor } from './mech/MechSpec.ts';
 import { WormDrive } from './mech/Worm.ts';
-import { DINO_CHASSIS, DINO_ID, DRAGON_ID, DRAGON_REAR_HOLD_MS, DRAGON_REAR_MS, DRAGON_REAR_ROAR_MS, DRAGON_SPECIALS, DRAGON_SPIRAL_LEAD_MS, DRAGON_SPIRAL_MS, type DragonSpecial, DRAGON_TAIL_MS, DRAGON_TOUCHDOWN_ECHO, DRAGON_TOUCHDOWN_ECHO_MS, DRAGON_TOUCHDOWN_KICK, DINO_SCALE, giantOf, MECH_ID, TANK_ID, trackCeiling, trackedOf, BATTLE_TANK_ID, nextMechArmMode, resolveLoadout, WORM_ID, WORM_SCALE, type MechLoadout, type MechSlot } from './mech/MechSpec.ts';
+import { DINO_CHASSIS, DINO_ID, DRAGON_ID, DRAGON_REAR_HOLD_MS, DRAGON_REAR_MS, DRAGON_REAR_ROAR_MS, DRAGON_SPECIALS, DRAGON_SPIRAL_LEAD_MS, DRAGON_SPIRAL_MS, type DragonSpecial, DRAGON_TAIL_MS, DRAGON_TOUCHDOWN_ECHO, DRAGON_TOUCHDOWN_ECHO_MS, DRAGON_TOUCHDOWN_KICK, DINO_SCALE, giantOf, MECH_ID, TANK_ID, trackCeiling, trackedOf, BATTLE_TANK_ID, nextMechArmMode, resolveLoadout, WORM_DIG_HOLD_MS, WORM_ID, WORM_SCALE, type MechLoadout, type MechSlot } from './mech/MechSpec.ts';
 import { DinoFootContacts } from './mech/DinoFootContacts.ts';
 import { loadMechLoadout, writeMechLoadout } from './save.ts';
 import { AMBULANCE_ID, ambulanceWreckId, isAmbulanceWreckId, isEmergencyResponse, BUS_ID, BATMOBILE_ID, FIRE_TRUCK_ID, TAXI_ID, carShootsGuns, HAULER_ID, BOUNTY_CAR_IDS, POLICE_IDS, TOW_CAR_ID } from './tuning.ts';
@@ -948,6 +948,7 @@ export class GameEngine {
       this.combatLayer?.setFiring(false);
       this.combatLayer?.dinoSecondaryUp(true);
       this.shieldPressAt = null;
+      this.wormPressAt = null;
       this.stopRoofBurst();
       this.combatLayer?.setAim(null);
       this.aimHud(0, 0, false, false);
@@ -1021,8 +1022,11 @@ export class GameEngine {
         return;
       }
       if (this.isWorm()) {
-        // the worm: RMB held spits fireballs at the sight
-        this.combatLayer?.setWormSpit(true);
+        // the worm: held, it digs in and crawls under the ground, let go it comes up (stepWorm);
+        // up on its tail a press slams its jaws down, flat on the ground a tap snaps it into a C
+        this.wormPressAt = performance.now();
+        this.wormTap = !this.worm.under && !this.keys.has('KeyS') && this.worm.rear < 0.9;
+        if (!this.worm.under && !this.wormTap) this.worm.slamSoon(this.vehicle);
         this.aimHud(x, y, true, this.aimingFire);
         return;
       }
@@ -1106,7 +1110,14 @@ export class GameEngine {
         this.shieldPressAt = null;
         if (!this.shieldRaisedThisPress && this.driving && this.hasShield()) this.shieldTap();
       }
-      if (e.button === 2) this.combatLayer?.setWormSpit(false);
+      if (e.button === 2 && this.wormPressAt != null) {
+        const tap = this.wormTap && performance.now() - this.wormPressAt < WORM_DIG_HOLD_MS;
+        this.wormPressAt = null;
+        if (this.driving && this.isWorm()) {
+          if (tap) this.worm.bodySwipe();
+          else if (this.worm.under && !this.wormCanSurface()) this.say(t('worm.blocked'));
+        }
+      }
       if (e.button === 2 && this.pendingTail != null) {
         // the dragon's RMB let go before it reared: a tail strike, the tail sweeping the sight's side
         // as the body swings the other way about (one at a time: a strike under way ignores the click)
@@ -1169,20 +1180,6 @@ export class GameEngine {
       const bounds = el.getBoundingClientRect();
       const x = e.clientX - bounds.left;
       const y = e.clientY - bounds.top;
-      if (this.isWorm()) {
-        // the worm: LMB bites into the ground and goes under; under, it comes up where the ring is;
-        // up half way out of the ground, it arches over into the ground ahead; up on its tail, it
-        // slams a bite down onto the ground
-        if (this.paused || this.mapInspecting()) return;
-        if (this.worm.rear > 0.9) { this.worm.slamDown(this.vehicle); return; }
-        if (this.worm.under && (this.worm.peeking || this.worm.peek > 0)) {
-          const dug = this.worm.archDive(this.vehicle, p => !this.wormOverWater(p));
-          if (!dug && this.worm.peek >= 0.5 && !this.worm.arch) this.say(t('worm.nowater'));
-          return;
-        }
-        this.wormBurrow();
-        return;
-      }
       this.lookPointer = e.pointerId;
       // a mouse keeps firing wherever it moves (the wheel button looks around);
       // a finger that slides turns to looking around instead
@@ -1419,6 +1416,7 @@ export class GameEngine {
     }
     if (changed && (this.isWorm(prev) || this.isWorm(car.id))) {
       this.worm.reset();
+      this.wormPressAt = null;
       this.vehicle.speed = 0;
     }
     if (changed && (giantOf(prev) || giantOf(car.id))) {
@@ -1475,6 +1473,9 @@ export class GameEngine {
   private dragonFlight = new DragonFlight();
   /** the worm: crawling, rearing, going under and coming up */
   private worm = new WormDrive();
+  /** when RMB went down in the worm (null: up), and whether letting it go soon is a tap */
+  private wormPressAt: number | null = null;
+  private wormTap = false;
   private dragonTurn = 0;
   private pendingTail: number | null = null;
   private dragonRearUntil = 0;
@@ -2553,6 +2554,7 @@ export class GameEngine {
     this.dragging = false;
     this.mouseSkyEdge = 0;
     this.aimingFire = false;
+    this.wormPressAt = null;
     this.combatLayer?.setFiring(false);
     this.combatLayer?.dinoSecondaryUp(true);
     this.aimHud(0, 0, false, false);
@@ -2642,6 +2644,7 @@ export class GameEngine {
       this.combatLayer?.setFiring(false);
       this.combatLayer?.dinoSecondaryUp(true);
       this.shieldPressAt = null;
+      this.wormPressAt = null;
       this.stopRoofBurst();
       this.combatLayer?.setAim(null);
       this.aimHud(0, 0, false, false);
@@ -2862,18 +2865,33 @@ export class GameEngine {
     return { under: this.worm.under, seq: this.worm.seq, rear: this.worm.rear, speed: this.vehicle.speed,
       peek: this.worm.peek, peekSeq: this.worm.peekSeq,
       arch: this.worm.arch, archSeq: this.worm.archSeq, slam: this.worm.slam, slamSeq: this.worm.slamSeq,
+      swipe: this.worm.swipe, swipeSeq: this.worm.swipeSeq,
       emerge: this.isWorm() && this.worm.under && !this.worm.peeking && this.worm.peek === 0 ? { ok: this.wormCanSurface() } : null };
   }
 
-  /** The worm's step: under the ground, it comes up half way only where there is room over its head, and it does not dig on under water. */
-  private stepWorm(keys: ReadonlySet<string>) {
+  /**
+   * The worm's step: RMB held takes it under the ground, let go it comes up where there is room over
+   * its head, and it does not dig under water. `idle`: dying or on the grid, RMB does nothing.
+   */
+  private stepWorm(keys: ReadonlySet<string>, idle: boolean) {
     this.worm.peekOk = !this.worm.under || this.wormCanSurface();
     const wet = this.worm.under && this.wormOverWater(this.vehicle.position);
     if (this.purgatory && !this.worm.peekOk && !wet && !this.worm.peek && !this.combat.dying) {
       this.map.world.destruction?.hit({ at: [...this.vehicle.position], altitude: this.altitude, radius: 1,
         power: 1, arrival: 0, direct: 'dig' });
     }
-    this.worm.step(1 / 60, this.vehicle, keys, p => !this.worm.under || wet || !this.wormOverWater(p));
+    const { under, peek } = this.worm;
+    // under the ground the button digs at once: there is no tap to tell it from
+    let dig = this.wormPressAt != null && (under || performance.now() - this.wormPressAt >= WORM_DIG_HOLD_MS);
+    if (dig && !under && this.wormOverWater(this.vehicle.position)) {
+      dig = false;
+      this.say(t('worm.nowater'));
+    }
+    // out of charge it does not crawl on by itself (S holds it still under the ground)
+    const held = under && this.fuel.empty ? new Set([...keys, 'KeyS']) : keys;
+    this.worm.step(1 / 60, this.vehicle, held, p => !this.worm.under || wet || !this.wormOverWater(p), idle ? null : dig);
+    // in or out, it roars as it bites through the ground (pulled out from half way up, it has roared already)
+    if (this.worm.under !== under && peek === 0) this.combatLayer?.wormHole(!this.worm.under);
   }
 
   /** A river, a lake or the sea under this spot (a bridge deck still counts: the water is below it). */
@@ -2885,18 +2903,6 @@ export class GameEngine {
   private wormCanSurface() {
     const p = this.vehicle.position;
     return this.map.world.roofAt(p[0], p[1], this.map.exaggeration) == null && this.map.waterLevelAt(p) == null;
-  }
-
-  /** LMB in the worm: down into the ground, or (under) up out of it where it is. */
-  private wormBurrow() {
-    if (this.paused || this.mapInspecting()) return;
-    if (!this.worm.under) {
-      if (this.wormOverWater(this.vehicle.position)) { this.say(t('worm.nowater')); return; }
-      if (this.worm.dive(this.vehicle)) this.combatLayer?.wormHole(false);
-      return;
-    }
-    if (!this.wormCanSurface()) { this.say(t('worm.blocked')); return; }
-    if (this.worm.surface(this.vehicle)) this.combatLayer?.wormHole(true);
   }
 
   private resetDragon() {
@@ -3464,7 +3470,7 @@ export class GameEngine {
         } else if (this.hauler.onCable) this.vehicle.idleOnCable(1 / 60);
         else if (this.isFighter()) this.stepFighter(1 / 60, driveKeys, now < this.webbedUntil);
         else if (this.isTank()) this.vehicle.driveTracks(1 / 60, driveKeys, this.car.maxSpeed, this.car.acceleration);
-        else if (this.isWorm()) this.stepWorm(gridded ? new Set<string>() : driveKeys);
+        else if (this.isWorm()) this.stepWorm(gridded ? new Set<string>() : driveKeys, gridded || this.combat.dying);
         else if (hover) {
           if (gridded) this.saucerPreviousAltitude = this.altitude;
           else if (dragonAir) this.stepDragonFlight(1 / 60, driveKeys);

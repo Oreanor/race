@@ -49,7 +49,7 @@ import { biteAt, BITE_INSET } from './vehicleLayer/dragonBite.ts';
 import type { TrafficShot, WormPose } from '@/net/protocol';
 import type { WorldFire } from '@/net/worldDamage';
 import type { TrainAction } from '@/game/Trains';
-import { WORM_ARCH_BITE, WORM_ARCH_SPAN, WORM_SLAM_HIT } from '@/game/mech/Worm';
+import { WORM_ARCH_BITE, WORM_ARCH_SPAN, WORM_SLAM_HIT, WORM_SWIPE_HIT } from '@/game/mech/Worm';
 import { LizardShadow, prepareSilhouette, type ShadowReceiver } from './vehicleLayer/lizardShadow.ts';
 import { buildUfo, buildUfoShadow } from './mech/Ufo.ts';
 import { BATTLE_PAINT, factionPaint } from '@/game/events/Battle';
@@ -115,7 +115,7 @@ import { BATTLE_TANK_ID, BATTLE_TANK_MG_DAMAGE, BATTLE_TANK_MG_MS, DINO_FLAME_PO
 import { DRAGON_BITE_DAMAGE, DRAGON_BITE_RADIUS, DRAGON_CHARGE_BLAST, DRAGON_CHARGE_DAMAGE, DRAGON_CHARGE_MS, DRAGON_CHARGE_RANGE, DRAGON_CHARGE_SIZE, DRAGON_CHARGE_SPEED, DRAGON_PILLAR_RISE_MS, DRAGON_PILLAR_STAND,
   DRAGON_PILLAR_DAMAGE, DRAGON_PILLAR_FROM, DRAGON_PILLAR_HEIGHT, DRAGON_PILLAR_MS, DRAGON_PILLAR_TICK_MS, DRAGON_PILLAR_WIDTH, dragonBreathGlance, DRAGON_FIREBALL_MS, DRAGON_FIREBALL_RANGE, DRAGON_FIREBALL_SCALE, DRAGON_FIREBALL_SPEED,
   DRAGON_ARRIVAL_MS, DRAGON_REAR_MS, DRAGON_REAR_ROAR_MS, DRAGON_REAR_TOUCHDOWN_HEIGHT, DRAGON_REAR_VOLLEY_MS, DRAGON_SPIRAL_DAMAGE, DRAGON_SPIRAL_DIP, DRAGON_SPIRAL_LEAD_MS, DRAGON_SPIRAL_MS, DRAGON_SPIRAL_SPLAY, DRAGON_SPIRAL_RANGE, DRAGON_SPIRAL_SCALE, DRAGON_SPIRAL_SPEED, DRAGON_SPIRAL_TICK_MS, DRAGON_FIREBALL_SPREAD, DRAGON_FLAME_RANGE, DRAGON_ID, DRAGON_SCALE, DRAGON_STEP_HEIGHT, DRAGON_TAIL_DAMAGE, DRAGON_TOUCHDOWN_ECHO, DRAGON_TOUCHDOWN_ECHO_MS, DRAGON_TOUCHDOWN_KICK,
-  WORM_BURST_DAMAGE, WORM_BURST_RADIUS, WORM_FIREBALL_MS, WORM_FIREBALL_RANGE, WORM_FIREBALL_SCALE, WORM_FIREBALL_SPEED, WORM_ID, WORM_RADIUS, WORM_SCALE, WORM_SLAM_DAMAGE, WORM_SLAM_RADIUS } from '@/game/mech/MechSpec';
+  WORM_BURST_DAMAGE, WORM_BURST_RADIUS, WORM_FIREBALL_MS, WORM_FIREBALL_RANGE, WORM_FIREBALL_SCALE, WORM_FIREBALL_SPEED, WORM_ID, WORM_RADIUS, WORM_SCALE, WORM_SLAM_DAMAGE, WORM_SLAM_RADIUS, WORM_SWIPE_DAMAGE, WORM_SWIPE_RADIUS } from '@/game/mech/MechSpec';
 import { cityDamage, DRAGON_VOLLEY_RANGE, type CityPose, type CityShot, type WebSource } from '@/game/traffic/CityPatrol';
 import { DINO_PRONE_PITCH, MechRig } from './mech/MechRig.ts';
 import { groundBoxes, isLorry, standsOnFeet, within, type GroundBox } from '@/game/vehicleContact';
@@ -530,7 +530,7 @@ export function vehicleLayer(
   spiderMotion: () => SpiderMotion = () => ({ crouch: 0, airborne: false }),
   dinoMotion: () => { crouch: number; airborne: boolean; canAttack?: boolean } = () => ({ crouch: 0, airborne: false }),
   timeMachineThrust: () => number = () => 0,
-  wormMotion: () => WormMotion = () => ({ under: false, seq: 0, rear: 0, speed: 0, peek: 0, peekSeq: 0, arch: null, archSeq: 0, slam: null, slamSeq: 0, emerge: null }),
+  wormMotion: () => WormMotion = () => ({ under: false, seq: 0, rear: 0, speed: 0, peek: 0, peekSeq: 0, arch: null, archSeq: 0, slam: null, slamSeq: 0, swipe: null, swipeSeq: 0, emerge: null }),
   carAirRoll: () => number = () => 0,
   parachuteSize: () => number = () => 0,
   /** the bed of a river or a lake under a foot (null: no water there) */
@@ -1172,7 +1172,7 @@ export function vehicleLayer(
   let lizard: ReturnType<typeof buildLizard> | null = null;
   /** the dragon we ride (its rig is `spider`) */
   let dragon: DragonModel | null = null;
-  /** the worm we ride: its rings, its fireballs (RMB held), the ring on the ground where it would come up */
+  /** the worm we ride: its rings, its fireballs (LMB held), the ring on the ground where it would come up */
   let worm: WormRig | null = null;
   let wormSpit = false;
   let wormSpitAt = -Infinity;
@@ -1222,6 +1222,7 @@ export function vehicleLayer(
   let wormArchQ = -1;
   let wormSlamSeq = -1;
   let wormSlamP = 1;
+  let wormSwipeSeq = -1;
   /** stood up out of a hole or on its tail, its jaws splay right open like a palm's crown */
   const WORM_PALM = 1.9;
   /** A worm not ours (a boss, another player's): its body along its path, into the ground and out, up half way roaring, the dirt and the craters. */
@@ -3767,6 +3768,39 @@ export function vehicleLayer(
     return struck;
   }
 
+  /** Parts of a sweeping body (the dragon's tail, the worm snapping round): each thing they pass is hit once a strike. */
+  function sweepHits(points: Enu[], reach: number, damage: number, push: (target: TargetState) => { e: number; n: number },
+    now: number, here: Position, heading: number, carAlt: number) {
+    let struck = false;
+    let previous: Position | undefined;
+    for (const [index, point] of points.entries()) {
+      const at = offsetPosition(here, point.e, point.n);
+      const altitude = carAlt + point.u;
+      if (map.world.destruction) {
+        // Sample the arc swept between frames, including a fast airborne strike.
+        const last = tailContacts[index];
+        const distance = last ? Math.hypot(metersBetween(last.position, at), altitude - last.altitude) : 0;
+        if (!last || distance >= reach * 0.45) {
+          const steps = Math.max(1, Math.min(8, Math.ceil(distance / reach)));
+          for (let i = 1; i <= steps; i++) {
+            const t = i / steps;
+            const p: Position = i === steps ? at : [last.position[0] * (1 - t) + at[0] * t, last.position[1] * (1 - t) + at[1] * t];
+            const h = i === steps ? altitude : last.altitude * (1 - t) + altitude * t;
+            map.world.destruction.hit({ at: p, altitude: h, radius: reach, power: 1.4, arrival: now,
+              contact: { kind: 'tail', bottom: h - reach, top: h + reach } });
+          }
+          tailContacts[index] = { position: at, altitude };
+        }
+      }
+      struck = dragonStrike(point, reach, damage, now, here, heading, { skip: dragonTailStruck, push }) || struck;
+      struck = trainImpactHandler(at, altitude, reach, 'push') || struck;
+      map.blastFences?.(at, altitude, reach);
+      if (previous) map.knockDown(previous, at, altitude, reach, 40);
+      previous = at;
+    }
+    return struck;
+  }
+
   function dragonBite(heading: number) {
     if (!dragon || !spider || dragon.biteState()) return;
     if (aim && map) {
@@ -4163,7 +4197,6 @@ export function vehicleLayer(
       const points = model.tail.filter((_, i) => i >= 2).map(segment => rig.partEnu(segment, heading, -(segment.userData.tailReach as number) * 0.5));
       const tip = rig.partEnu(last, heading, -(last.userData.tailReach as number) - 2.4);
       points.push(tip);
-      let struck = false;
       // what it hits goes flying: out from the dragon, and swept on the way the tail swings (under it, ahead)
       const sweep = tail.under ? { e: Math.sin(heading), n: Math.cos(heading) }
         : { e: Math.cos(heading) * tail.side, n: -Math.sin(heading) * tail.side };
@@ -4175,32 +4208,7 @@ export function vehicleLayer(
         return { e: e / both, n: n / both };
       };
       const reach = (tail.under ? 3 : 1.7) * DRAGON_SCALE;
-      let previous: Position | undefined;
-      for (const [index, point] of points.entries()) {
-        const at = offsetPosition(here, point.e, point.n);
-        const altitude = carAlt + point.u;
-        if (map.world.destruction) {
-          // Sample the arc swept between frames, including a fast airborne strike.
-          const last = tailContacts[index];
-          const distance = last ? Math.hypot(metersBetween(last.position, at), altitude - last.altitude) : 0;
-          if (!last || distance >= reach * 0.45) {
-            const steps = Math.max(1, Math.min(8, Math.ceil(distance / reach)));
-            for (let i = 1; i <= steps; i++) {
-              const t = i / steps;
-              const p: Position = i === steps ? at : [last.position[0] * (1 - t) + at[0] * t, last.position[1] * (1 - t) + at[1] * t];
-              const h = i === steps ? altitude : last.altitude * (1 - t) + altitude * t;
-              map.world.destruction.hit({ at: p, altitude: h, radius: reach, power: 1.4, arrival: now,
-                contact: { kind: 'tail', bottom: h - reach, top: h + reach } });
-            }
-            tailContacts[index] = { position: at, altitude };
-          }
-        }
-        struck = dragonStrike(point, reach, DRAGON_TAIL_DAMAGE, now, here, heading, { skip: dragonTailStruck, push }) || struck;
-        struck = trainImpactHandler(at, altitude, reach, 'push') || struck;
-        map.blastFences?.(at, altitude, reach);
-        if (previous) map.knockDown(previous, at, altitude, reach, 40);
-        previous = at;
-      }
+      const struck = sweepHits(points, reach, DRAGON_TAIL_DAMAGE, push, now, here, heading, carAlt);
       const tipAt: ShotPoint = { position: offsetPosition(here, tip.e, tip.n), altitude: carAlt + tip.u };
       if (dragonTailTip) {
         // through walls and over the street furniture it sweeps
@@ -5813,7 +5821,7 @@ export function vehicleLayer(
     const sight = aim ? { position: aim.ground, altitude: aim.altitude ?? map.groundAt(aim.ground) ?? carAlt } : null;
     const sightEnu = sight ? eastNorth(here, sight.position) : null;
     rig.update(dt, here, heading, carAlt, { under: motion.under, seq: motion.seq, speed: motion.speed, rear: motion.rear, peek: motion.peek,
-      arch: motion.arch, archSeq: motion.archSeq, slam: motion.slam,
+      arch: motion.arch, archSeq: motion.archSeq, slam: motion.slam, swipe: motion.swipe,
       aim: sight && sightEnu ? { e: sightEnu.east, n: sightEnu.north, u: sight.altitude - carAlt } : null,
       open: motion.peek > 0.15 || motion.rear > 0.3 ? WORM_PALM : wormSpit && !motion.under ? 1 : going > 0.02 && going < 0.98 ? 0.9 : 0 });
     if (!wormRing.parent) scene.add(wormRing);
@@ -5829,7 +5837,7 @@ export function vehicleLayer(
       stompHandler(hole.out ? 1 : 0.75);
       if (hole.out) dragonStrike({ e: at.e, n: at.n, u: at.u + 2 * WORM_SCALE }, WORM_BURST_RADIUS, WORM_BURST_DAMAGE, now, here, heading);
     }
-    // S under the ground: up out of it half way, with a roar, the earth thrown up round it
+    // RMB let go under the ground: up out of it half way, with a roar, the earth thrown up round it
     if (motion.peekSeq !== wormPeekSeq) {
       const fresh = wormPeekSeq >= 0;
       wormPeekSeq = motion.peekSeq;
@@ -5857,7 +5865,7 @@ export function vehicleLayer(
       shotHandler('wormRoar');
     }
     wormArchQ = archQ;
-    // up on its tail, LMB: a roar, the column comes crashing down and its jaws slam the ground
+    // up on its tail, RMB: a roar, the column comes crashing down and its jaws slam the ground
     if (motion.slamSeq !== wormSlamSeq) {
       if (wormSlamSeq >= 0) shotHandler('wormRoar');
       wormSlamSeq = motion.slamSeq;
@@ -5877,6 +5885,30 @@ export function vehicleLayer(
       }
     }
     wormSlamP = motion.slam?.p ?? 1;
+    // flat on the ground, RMB tapped: it snaps into a C, and whatever its body sweeps over goes flying
+    if (motion.swipeSeq !== wormSwipeSeq) {
+      if (wormSwipeSeq >= 0) shotHandler('tail');
+      wormSwipeSeq = motion.swipeSeq;
+      dragonTailStruck.clear();
+      tailContacts.length = 0;
+    }
+    if (motion.swipe && motion.swipe.p >= WORM_SWIPE_HIT[0] && motion.swipe.p <= WORM_SWIPE_HIT[1]) {
+      const middle = rig.rings[(rig.rings.length - 1) / 2];
+      const push = (target: TargetState) => {
+        const d = eastNorth(here, target.position);
+        const e = d.east - middle.e, n = d.north - middle.n, length = Math.hypot(e, n) || 1;
+        return { e: e / length, n: n / length };
+      };
+      if (sweepHits([...rig.rings], WORM_SWIPE_RADIUS, WORM_SWIPE_DAMAGE, push, now, here, heading, carAlt)) stompHandler(1);
+      if (now - dragonTailDustAt > 90) {
+        dragonTailDustAt = now;
+        for (const end of [rig.rings[0], rig.rings[rig.rings.length - 1]]) {
+          const point = offsetPosition(here, end.e, end.n);
+          const ground = map.groundAt(point, carAlt);
+          if (ground != null) fx.stomp(here, { e: end.e, n: end.n, u: ground - carAlt }, 4 * WORM_SCALE, now, map.surfaceAt(point));
+        }
+      }
+    }
     // the rings going down into the hole or coming up out of it throw the dirt about
     if (now - wormDustAt > 110) {
       wormDustAt = now;
@@ -5901,7 +5933,7 @@ export function vehicleLayer(
       wormRing.rotation.y = now * 0.0006;
       ((wormRing.children[0] as THREE.Mesh).material as THREE.MeshBasicMaterial).color.set(motion.emerge.ok ? '#ffb02e' : '#ff2a1a');
     }
-    // RMB held (or LMB, up half way out of the ground): fireballs out of its jaws at the sight
+    // LMB held (not under the ground, but half way up out of it too): fireballs out of its jaws at the sight
     if (wormSpit && (motion.under ? motion.peek > 0.85 : going < 0.05) && now >= wormSpitAt) {
       wormSpitAt = now + WORM_FIREBALL_MS;
       const mouth = rig.mouth(heading);
@@ -6089,6 +6121,9 @@ export function vehicleLayer(
       if (on) { jetSalvos.length = 0; batSalvo = null; }
     },
     setFiring(value) {
+      // the worm spits fireballs, it has no gun
+      wormSpit = value && worm != null;
+      if (worm) { firing = false; return; }
       // the dragon: a click bites, a hold breathes fire; on the wing the button down starts its fireballs
       // growing (as soon as the last three allow), and letting it go sends them
       if (dragon && value && !firing) {
@@ -6101,10 +6136,6 @@ export function vehicleLayer(
         dinoTapUntil = -Infinity;
         if (currentCar.id !== POLICE_COPTER_ID) playerWaterUntil = -Infinity;
       }
-    },
-    setWormSpit(on) {
-      wormSpit = on && worm != null;
-      if (wormSpit) wormSpitAt = Math.max(wormSpitAt, performance.now() - 1);
     },
     wormHole() {
       // in or out, it roars as it bites through the ground

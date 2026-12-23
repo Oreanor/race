@@ -298,7 +298,7 @@ export const WORM_DEPTH = 11 * WORM_SCALE;
 export const WORM_RAMP = 18 * WORM_SCALE;
 /** Rearing up on its tail (S held): how long to rise or settle. */
 export const WORM_REAR_S = 0.7;
-/** Its fireballs (RMB): how often while held, how big, how fast and how far. */
+/** Its fireballs (LMB): how often while held, how big, how fast and how far. */
 /** A third quicker than the 260 ms it spat at before. */
 export const WORM_FIREBALL_MS = 195;
 export const WORM_FIREBALL_SCALE = 9;
@@ -310,6 +310,12 @@ export const WORM_BURST_RADIUS = 9 * WORM_SCALE;
 /** What its jaws do, slammed down onto the ground from up on its tail. */
 export const WORM_SLAM_DAMAGE = 1800;
 export const WORM_SLAM_RADIUS = 11 * WORM_SCALE;
+/** What its body does, snapping into a C: once to each thing any part of it sweeps over. */
+export const WORM_SWIPE_DAMAGE = 1300;
+/** From the middle of each ring, which rides high over the road: enough to reach a car its side touches. */
+export const WORM_SWIPE_RADIUS = WORM_RADIUS * 1.3;
+/** RMB held this long digs in; let go sooner it is a tap, a strike (ms). */
+export const WORM_DIG_HOLD_MS = 180;
 
 /**
  * The giants: walkers that step up onto roofs and back down. What the ground, the walls and the
