@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 
 const { cardControls, cardPose } = await import('../src/components/cardControls.ts');
-const { measureCar, viewOf, frameCamera, cardFrame } = await import('../src/components/cardScene.ts');
+const { measureCar, viewOf, frameCamera, cardFrame, cardSceneReady, programsReady } = await import('../src/components/cardScene.ts');
 const { cardPlace, nightCard, SCENERY_DISTANCE } = await import('../src/components/cardPlace.ts');
 const { cardFire } = await import('../src/components/cardFire.ts');
 const { cars } = await import('../src/config/vehicle.config.ts');
@@ -166,4 +166,31 @@ test('the perspective frame fits both ends of a long vehicle through a full turn
       assert.ok(Math.abs(p.x) < 1 && Math.abs(p.y) < 1 && Math.abs(p.z) < 1);
     }
   }
+});
+
+test('a card asks for all its shaders at once and waits for them without holding the page', async () => {
+  const asked = [], linked = new Set();
+  const program = name => ({ usedTimes: 1, isReady: () => linked.has(name) });
+  const programs = { street: program('street'), car: program('car'), glass: program('glass') };
+  let target = 'before';
+  const renderer = {
+    getRenderTarget: () => target,
+    setRenderTarget(next) { target = next; },
+    compile(object, camera, scene) { asked.push([object, scene, target]); return new Set(object.materials); },
+    properties: { get: material => ({ currentProgram: programs[material] }) },
+  };
+  const world = { materials: ['street'] }, scene = { materials: ['car', 'glass', 'unused'] }, scenery = {};
+  let shown = false;
+  const ready = cardSceneReady({ place: { world }, lens: {}, scenery }, renderer, scene, {}).then(() => { shown = true; });
+  // the street is linked as it is drawn, into its own target, the car for the canvas
+  assert.deepEqual(asked, [[world, world, scenery], [scene, scene, null]]);
+  assert.equal(target, 'before', 'the target is put back');
+  linked.add('street').add('car');
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(shown, false, 'the glass is still linking, and the page ran on meanwhile');
+  linked.add('glass');
+  await ready;
+  assert.equal(shown, true);
+  // a card closed meanwhile is not waited for
+  await programsReady([program('never')], () => true);
 });

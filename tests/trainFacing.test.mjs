@@ -44,7 +44,7 @@ test('changing travel direction keeps the loaded locomotive facing the same way 
     return task;
   });
   const layer = trainsLayer();
-  layer.onAdd({ groundAt: p => p[0] * 10000, triggerRepaint() {}, async prepareObject() {} });
+  layer.onAdd({ groundAt: p => p[0] * 10000, triggerRepaint() {}, castMovingShadow: () => 0, async prepareObject() {} });
   t.after(() => layer.onRemove());
   const car = { trainId: 'rail-1', index: 0, kind: 'rail', reversed: false, front: [0.0001, 0.00006], back: [0, 0] };
   const draw = pose => {

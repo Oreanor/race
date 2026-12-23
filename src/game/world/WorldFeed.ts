@@ -8,20 +8,17 @@ import { t } from '@/i18n';
 import { METERS_PER_DEGREE } from '../tuning.ts';
 import type { GameEngine } from '../GameEngine.ts';
 import type { RoadSource } from '../TrafficBots.ts';
-import { StartupClock, startupAssetsReady } from '@/rendering/startupAssets';
+import { StartupClock, startupAssetsReady, startupAssetsShare, startupSamplesReady, VEHICLES_WAIT_MS } from '@/rendering/startupAssets';
 import { bootProgress, type BootStage } from './bootProgress.ts';
 
 /** tiles this close to the car feed gameplay (the world's feature radius, plus slack) */
 const NEAR_TILE_METERS = 2600;
 
-/** With the street ready, the loader waits this long at most for the vehicles' models (a slow line). */
-const VEHICLES_WAIT_MS = 30_000;
-
 /** Keep the resident layer by reference, in the same order as cachedRoads. */
 type RoadTile = RoadSource & { roads: MapFeature[] };
 
 /** What this part reads and drives in the game. */
-export type WorldFeedGame = Pick<GameEngine, 'altitude' | 'bootAt' | 'bootChaseWarmed' | 'cachedLanduse' | 'cachedRoads' | 'cachedWater' | 'camera' | 'car' | 'collectWorldSteps' | 'collisionDirty' | 'collisionTime' | 'distance' | 'driving' | 'featureReadFailures' | 'focusTime' | 'ground' | 'groundHits' | 'map' | 'mapLoaded' | 'mapShown' | 'onLoadProgress' | 'onTerrainStalled' | 'overview' | 'places' | 'preloadStartupModels' | 'rails' | 'ready' | 'say' | 'setTargetVehicles' | 'settings' | 'spawn' | 'syncedAt' | 'tilesIngested' | 'trafficNetwork' | 'vehicle' | 'water'>;
+export type WorldFeedGame = Pick<GameEngine, 'altitude' | 'arriving' | 'bootAt' | 'bootChaseWarmed' | 'cachedLanduse' | 'cachedRoads' | 'cachedWater' | 'camera' | 'car' | 'collectWorldSteps' | 'collisionDirty' | 'collisionTime' | 'distance' | 'driving' | 'featureReadFailures' | 'focusTime' | 'ground' | 'groundHits' | 'map' | 'mapLoaded' | 'mapShown' | 'onLoadProgress' | 'onTerrainStalled' | 'overview' | 'places' | 'preloadStartupModels' | 'rails' | 'ready' | 'say' | 'setTargetVehicles' | 'settings' | 'spawn' | 'syncedAt' | 'tilesIngested' | 'trafficNetwork' | 'vehicle' | 'water'>;
 
 /**
  * The world coming in: new tiles' roads, water, buildings and places taken into the game a
@@ -103,10 +100,8 @@ export class WorldFeed {
       this.game.camera.revealMap();
       return;
     }
-    if (!this.startupModelsAsked && this.game.spawn.spawnResolved) {
-      this.startupModelsAsked = true;
-      this.game.preloadStartupModels();
-    }
+    // An arrival by ticket drives off at once: its vehicles come in beside the streets.
+    if (this.game.arriving) this.askVehicles();
     const now = this.bootClock.now();
     const waited = now - this.game.bootAt;
     if (!this.game.spawn.spawnResolved) {
@@ -183,6 +178,9 @@ export class WorldFeed {
       this.note('streets', streets);
       return;
     }
+    // The landing map needs no vehicle, and linking the shaders of them all takes every core for
+    // twenty seconds: begun beside the streets, it left the tile builders one.
+    this.askVehicles();
     if (!this.game.syncedAt) {
       this.game.collisionDirty = true;
       this.game.say(t('status.block'));
@@ -199,12 +197,17 @@ export class WorldFeed {
       return;
     }
     if (!programsReady && waited < warmCap) { this.note('programs'); return; }
-    // Once the street is ready, shader samples get at most two more seconds under
-    // cover. Every vehicle is waited for: the carousel, the shop and the traffic show as soon as it lifts.
-    if (!startupAssetsReady(waited >= warmCap)) {
+    // Once the street is ready, shader samples get at most two more seconds under cover.
+    // The vehicles do not hold the landing map: they hold the drive (GameEngine.vehiclesReady),
+    // so an arrival by ticket, which drives off at once, waits for them here.
+    const vehicles = this.game.arriving && !startupAssetsReady(true);
+    if (vehicles || !startupSamplesReady()) {
       this.assetWaitAt ??= waited;
-      const grace = startupAssetsReady(true) ? 2000 : VEHICLES_WAIT_MS;
-      if (waited - this.assetWaitAt < grace) { this.note('models'); return; }
+      if (waited - this.assetWaitAt < (vehicles ? VEHICLES_WAIT_MS : 2000)) {
+        if (vehicles) this.game.say(t('landing.wait', { n: Math.floor(startupAssetsShare() * 100) }));
+        this.note('samples');
+        return;
+      }
     }
     // The street timeout covers missing tiles. Local work already submitted to
     // the driver can still be draining when the selected car is ready.
@@ -217,6 +220,12 @@ export class WorldFeed {
     // loader still covers the canvas. The overhead pose is the frame after.
     this.game.map.finishStartup(true);
     this.chaseDrawn = true;
+  }
+
+  private askVehicles() {
+    if (this.startupModelsAsked) return;
+    this.startupModelsAsked = true;
+    this.game.preloadStartupModels();
   }
 
   readSourceLayer(layer: string) {

@@ -5,6 +5,7 @@ import { railModels, trainPaint, type RailModel as ModelName } from './trainPain
 import type { MapLayer, ThreeMap } from '@/world3d/map/ThreeMap';
 import { mercatorPerMeter, mercatorX01, mercatorY01 } from '@/world3d/map/camera';
 import { simpleLit, standaloneUniforms, type SimpleLitUniforms } from '@/world3d/map/simpleLit';
+import { MOVING_SHADOW_LAYER, SUN_SHADOW, shadowUniforms, type ShadowUniforms } from '@/world3d/map/sunShadow';
 import { SKY_LIGHT, skyUniforms } from '@/world3d/map/shaders/skyLight';
 import type { CarPose } from '@/game/Trains';
 import type { Position } from '@/game/VehicleController';
@@ -97,6 +98,10 @@ function hazed(material: THREE.Material, world: SimpleLitUniforms, name: ModelNa
   m.onBeforeCompile = (shader) => {
     trainPaint(shader, name);
     Object.assign(shader.uniforms, { uCameraPos: world.uCameraPos, uFogColor: world.uFogColor, uFogNear: world.uFogNear, uFogFar: world.uFogFar }, skyUniforms);
+    // In a house's shade as everything else is. Only the still maps: what is drawn for it into the
+    // map of what moves is a plain box round it, and it would lie in its own shadow.
+    shader.uniforms.uSun = world.uSun;
+    for (const name of Object.keys(shadowUniforms()) as (keyof ShadowUniforms)[]) shader.uniforms[name] = world[name];
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vHazeWorld;')
       .replace('#include <project_vertex>', `#include <project_vertex>
@@ -106,7 +111,11 @@ function hazed(material: THREE.Material, world: SimpleLitUniforms, name: ModelNa
         #endif
         vHazeWorld = (modelMatrix * hazeAt).xyz;`);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vHazeWorld;\nuniform vec3 uCameraPos;\nuniform vec3 uFogColor;\nuniform float uFogNear;\nuniform float uFogFar;\n' + SKY_LIGHT)
+      .replace('#include <common>', '#include <common>\nvarying vec3 vHazeWorld;\nuniform vec3 uCameraPos;\nuniform vec3 uFogColor;\nuniform float uFogNear;\nuniform float uFogFar;\nuniform vec3 uSun;\n' + SKY_LIGHT + SUN_SHADOW)
+      .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+        float sunSeen = sunShadowStill(vHazeWorld, normalize(inverseTransformDirection(normal, viewMatrix)));
+        reflectedLight.directDiffuse *= sunSeen;
+        reflectedLight.directSpecular *= sunSeen;`)
       // in linear light before the colour-space write, as the city's fog (uFogColor is sRGB)
       .replace('#include <tonemapping_fragment>', `float haze = smoothstep(uFogNear, uFogFar, distance(vHazeWorld, uCameraPos));
         gl_FragColor.rgb = mix(gl_FragColor.rgb, skyLight(normalize(vHazeWorld - uCameraPos)), haze);
@@ -116,7 +125,7 @@ function hazed(material: THREE.Material, world: SimpleLitUniforms, name: ModelNa
   return m;
 }
 
-type ModelParts = { meshes: THREE.InstancedMesh[]; base: THREE.Matrix4[]; length: number };
+type ModelParts = { meshes: THREE.InstancedMesh[]; base: THREE.Matrix4[]; length: number; width: number };
 
 // Full model bounds at RAIL_CAR_HEIGHT, in metres. Train simulation must know the
 // spacing before any model loads, even if a consist stays distant for the whole trip.
@@ -132,6 +141,8 @@ const LENGTHS: Record<ModelName, number> = {
  */
 const TRAIN_FAR = 200;
 const TRAIN_HIDE = 2000;
+/** Farther than this (m) a car's shadow is past the map of what moves. */
+const TRAIN_SHADE = 300;
 
 export function trainsLayer(): MapLayer & {
   scene: THREE.Scene;
@@ -156,6 +167,12 @@ export function trainsLayer(): MapLayer & {
     scene.add(mesh);
     return mesh;
   });
+  // A rail car shades the ground as the box it is: twelve triangles, not its model's twenty thousand.
+  const shade = new THREE.InstancedMesh(box, new THREE.MeshBasicMaterial(), MAX);
+  shade.count = 0;
+  shade.visible = false;
+  shade.layers.set(MOVING_SHADOW_LAYER);
+  scene.add(shade);
   const models = new Map<ModelName, ModelParts>();
   /** the models' own materials: their face side follows the world's */
   const modelMaterials: THREE.Material[] = [];
@@ -200,7 +217,8 @@ export function trainsLayer(): MapLayer & {
         .makeRotationY((size.x >= size.z ? -Math.PI / 2 : 0) + (BACKWARDS.has(name) ? Math.PI : 0))
         .multiply(new THREE.Matrix4().makeScale(scale, scale, scale))
         .multiply(new THREE.Matrix4().makeTranslation(-center.x, -bounds.min.y, -center.z));
-      const parts: ModelParts = { meshes: [], base: [], length: Math.max(size.x, size.z) * scale };
+      const parts: ModelParts = { meshes: [], base: [], length: Math.max(size.x, size.z) * scale,
+        width: Math.min(size.x, size.z) * scale };
       root.traverse((node) => {
         const mesh = node as THREE.Mesh;
         if (!mesh.isMesh) return;
@@ -229,6 +247,7 @@ export function trainsLayer(): MapLayer & {
   const object = new THREE.Object3D();
   object.rotation.order = 'YXZ';
   const local = new THREE.Matrix4();
+  const shadeSize = new THREE.Vector3();
   const color = new THREE.Color();
   const counts = new Map<ModelName, number>();
   const farCounts = new Map<ModelName, number>();
@@ -271,7 +290,7 @@ export function trainsLayer(): MapLayer & {
       };
       counts.clear();
       farCounts.clear();
-      let boxCount = 0;
+      let boxCount = 0, shadeCount = 0;
       for (const car of cars) {
         if (car.trainId !== previousTrain) ahead = '';
         previousTrain = car.trainId;
@@ -305,6 +324,11 @@ export function trainsLayer(): MapLayer & {
         const model = far ? distant.get(name) : models.get(name);
         object.scale.z = model ? (fitLength ? length : LENGTHS[name]) / model.length : 1;
         object.updateMatrix();
+        if (distance < TRAIN_SHADE && shadeCount < MAX) {
+          const { width, length: along } = model ?? { width: 2.9, length };
+          local.makeTranslation(0, RAIL_CAR_HEIGHT * 0.53, 0).scale(shadeSize.set(width * 0.94, RAIL_CAR_HEIGHT * 0.9, along * 0.97));
+          shade.setMatrixAt(shadeCount++, local.premultiply(object.matrix));
+        }
         if (model) {
           const tally = far ? farCounts : counts;
           const i = tally.get(name) ?? 0;
@@ -327,6 +351,8 @@ export function trainsLayer(): MapLayer & {
       // an empty batch is hidden and not re-sent: ~22 of them (5 KB each) went up every frame
       // with no train near, and three still set up a draw for each
       for (const mesh of boxes) updateCars(mesh, boxCount);
+      updateCars(shade, shadeCount);
+      if (shadeCount) map?.castMovingShadow(shade);
       for (const [loaded, tally] of [[models, counts], [distant, farCounts]] as const) {
         for (const [name, { meshes }] of loaded) {
           const count = tally.get(name) ?? 0;
@@ -352,6 +378,8 @@ export function trainsLayer(): MapLayer & {
       releaseStartup?.();
       warmMaterial?.dispose();
       box.dispose();
+      shade.dispose();
+      shade.material.dispose();
       for (const mesh of boxes) (mesh.material as THREE.Material).dispose();
       for (const model of [...models.values(), ...distant.values()]) for (const mesh of model.meshes) {
         mesh.dispose();

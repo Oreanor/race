@@ -84,6 +84,7 @@ import {
   WATER_TRUCK_ID,
   applyBeaconPower,
   carDetail,
+  lighterBody,
   showsNear,
   showsFar,
   disposeObject,
@@ -592,6 +593,9 @@ export function vehicleLayer(
    */
   const warmKept: THREE.Object3D[] = [];
   const startup = new StartupVehicles();
+  /** For the loading bar: the pieces of work under the loader, a set of shaders counting for several files. */
+  const warmed = { done: 0, total: 1 };
+  const SET_WEIGHT = 8, FIGHTER_WEIGHT = 3;
   async function warmCars(near: readonly Car[], far: readonly Car[], needed = 1) {
     const group = new THREE.Group();
     // The sculpted bodies are the largest files of the garage (up to 1.3 MB). Fetch them
@@ -605,6 +609,9 @@ export function vehicleLayer(
     // model while this one's textures are still uploading.
     warmKept.push(group);
     const traffic = new Set(far.map(car => car.id));
+    const later = new Set([...near.slice(needed), ...far].map(car => car.id));
+    warmed.done = 0;
+    warmed.total = Math.min(needed, near.length) + later.size + 3 * SET_WEIGHT + FIGHTER_KINDS * FIGHTER_WEIGHT;
     async function warm(car: Car, distant: boolean) {
       await nextAssetFrame();
       if (disposed) return;
@@ -673,9 +680,13 @@ export function vehicleLayer(
     // then the shop (leafed through in the menu) and the traffic with its middle and far models.
     // Left to the first seconds of driving, the traffic's ~50 files and ~30 shaders froze a frame
     // for up to a second and held the street at 37-50 fps for ~15 s.
+    // The bots' shaders link beside all of it: left to the end, one kind after another, they
+    // alone took ten seconds more.
+    const fighters = prepareFighters().catch(error => console.warn('Vehicle preloading', error));
     for (const car of near.slice(0, needed)) {
       if (disposed) return;
       await warm(car, false);
+      warmed.done++;
     }
     // One after another the rest took ~1 s a car (fetch, parse, wheels, then the shaders):
     // ~13 s past the street. Their files come in side by side, a few at a time; only the
@@ -685,17 +696,25 @@ export function vehicleLayer(
     for (const car of near.slice(needed)) files.push([car, { near: true, lower: lower.delete(car.id) }]);
     for (const car of far) if (lower.has(car.id)) files.push([car, { lower: true }]);
     const fetching = Array.from({ length: 4 }, async () => {
-      for (let next = files.shift(); next && !disposed; next = files.shift()) await fetchCarModels(...next);
+      for (let next = files.shift(); next && !disposed; next = files.shift()) {
+        await fetchCarModels(...next);
+        warmed.done++;
+      }
     });
     await Promise.all(fetching);
-    // all at once: one after another the batches still waited on the loader's slow frames
-    await Promise.all([warmSet(near.slice(needed), 'near'), warmSet(far, 'far'), warmSet(far, 'mid')]);
-    // the bots' shaders too: left behind the menu they were still linking as the drive began
-    await prepareFighters().catch(error => console.warn('Vehicle preloading', error));
+    // A set at a time: their shaders already link side by side within one, and all the sets at
+    // once took every core from the streets being built and from the map the player moves.
+    for (const [cars, level] of [[near.slice(needed), 'near'], [far, 'far'], [far, 'mid']] as const) {
+      await warmSet(cars, level);
+      warmed.done += SET_WEIGHT;
+    }
+    await fighters;
+    warmed.done = warmed.total;
   }
   /** Built under the loading screen: the first of each takes long, the later ones reuse its shapes. */
   let beastSamples: { dino: THREE.Object3D; lizard: THREE.Object3D } | null = null;
   /** Bots are drawn a finish at a time (RigSurface): the shaders for it, while nobody is fighting yet. */
+  const FIGHTER_KINDS = 8;
   async function prepareFighters() {
     const dressed = (model: THREE.Object3D) => { hazeObject(model); return model; };
     // the ones that walk in fade in first, and keep the shader of the fade
@@ -710,13 +729,21 @@ export function vehicleLayer(
       [() => dressed(buildSpider(FIGHTER_PAINT).root)],
       [() => dressed(beastSamples?.lizard ?? buildLizard(FIGHTER_PAINT).root)],
     ];
+    // built one a frame; their shaders link side by side
+    const linking: Promise<void>[] = [];
     for (const [build, body] of kinds) {
       // a battle that began first needs the graphics card for itself: its bots are drawn part by part till it's over
       while (!disposed && [...targets.values()].some(target => target.battle)) await new Promise(resolve => setTimeout(resolve, 2000));
       if (body && !await loadSculptureParts(body).catch(() => null)) continue;
       await nextAssetFrame();
       if (disposed) return;
-      const model = build();
+      linking.push(link(build(), body).catch(error => console.warn('Vehicle preloading', error))
+        .then(() => { warmed.done += FIGHTER_WEIGHT; }));
+    }
+    beastSamples = null;
+    await Promise.all(linking);
+
+    async function link(model: THREE.Object3D, body?: Sculpture) {
       const finishes = new Set<THREE.Material>();
       model.traverse(part => { if (part instanceof THREE.Mesh && !part.userData.beacon) for (const finish of [part.material].flat()) finishes.add(finish); });
       await map.prepareObject(model); // as it's drawn until its parts are put together
@@ -731,7 +758,6 @@ export function vehicleLayer(
       for (const sample of kept.children) sample.userData.shared = true; // their textures are the cached models'
       warmKept.push(kept);
     }
-    beastSamples = null;
   }
   let releaseDestruction: (() => void) | undefined;
   async function prewarmDestruction() {
@@ -773,8 +799,8 @@ export function vehicleLayer(
   const root = new THREE.Group();
   root.add(fallbackCar(car.color));
   scene.add(root);
-  // Soft shadows under the cars: a dark rectangle with blurred edges lying on the ground,
-  // one texture and one material for all (no shadow maps)
+  // Soft shade under the cars, where the sun casts none: a dark rectangle with blurred edges lying
+  // on the ground, one texture and one material for all (see layBodyShadow for when it shows)
   // the texture: a rectangle filling all but a thin rim, its edge fading over that rim
   // (drawn pixel by pixel: canvas blur filters are not everywhere)
   const SHADOW_RIM = 0.07; // share of the texture each side that is the soft edge
@@ -801,7 +827,10 @@ export function vehicleLayer(
     polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8,
   }));
   /** the shadow's size for a car: its footprint plus a hand's width of soft edge round it */
-  const shadowScale = (mesh: THREE.Object3D, length: number, width: number) => mesh.scale.set(width + 0.3, 1, length + 0.24);
+  const shadowScale = (mesh: THREE.Object3D, length: number, width: number) => {
+    mesh.scale.set(width + 0.3, 1, length + 0.24);
+    mesh.userData.mark = { width: mesh.scale.x, length: mesh.scale.z };
+  };
   /** a shadow for a car `length` m long and `width` wide */
   const makeShadow = (length: number, width: number) => {
     const mesh = new THREE.Mesh(shadowGeometry, shadowMaterial.clone());
@@ -813,13 +842,24 @@ export function vehicleLayer(
     scene.add(mesh);
     return mesh;
   };
-  /** lay `shadow` on the ground at `ground` (m relative to our car), fading the higher the car is over it */
-  const layShadow = (shadow: THREE.Mesh, x: number, ground: number, z: number, yaw: number, lift: number) => {
+  /** how dark the shade right under a body is */
+  const CONTACT_SHADE = 0.42;
+  /**
+   * Lay `shadow` on the ground at `ground` (m relative to our car), fading the higher the body is
+   * over it for its size; `lean`: as the body stands on a slope (a flat plane sank half into it).
+   */
+  const layShadow = (shadow: THREE.Mesh, x: number, ground: number, z: number, yaw: number, lift: number, weight = 1, lean?: THREE.Euler) => {
+    const { width, length } = shadow.userData.mark as { width: number; length: number };
+    const material = shadow.material as THREE.MeshBasicMaterial;
+    // its own silhouette may have been drawn on this plane before (Low, in the sun)
+    material.alphaMap = shadow.userData.markMap ?? shadowTexture;
+    shadow.scale.set(width, 1, length);
     // keep the plane near the dirt so it doesn't cut through big tyres (was 0.21)
     shadow.position.set(x, ground + 0.04, z);
-    shadow.rotation.y = yaw;
-    const fade = Math.max(0, 1 - Math.max(0, lift) / 6);
-    (shadow.material as THREE.MeshBasicMaterial).opacity = 0.42 * fade;
+    const slope = lean && !shadow.userData.drape && Math.max(Math.abs(lean.x), Math.abs(lean.z)) < 0.4 ? lean : null;
+    shadow.rotation.set(slope?.x ?? 0, yaw, slope?.z ?? 0, 'YXZ');
+    const fade = weight * Math.max(0, 1 - Math.max(0, lift) / (1.4 * length));
+    material.opacity = CONTACT_SHADE * fade;
     shadow.visible = fade > 0.02;
     if (shadow.visible && shadow.userData.drape) drapeShadow(shadow);
   };
@@ -878,7 +918,7 @@ export function vehicleLayer(
   /**
    * A shadow the shape of the vehicle, for ours, other players' and every target alike: a jet's
    * swept wings, a saucer's disc, a car's rounded footprint (walkers, tanks and beasts cast
-   * theirs from their own silhouette instead, see layLizardShadow).
+   * theirs from their own silhouette instead, see layBodyShadow).
    */
   const shapeShadow = (shadow: THREE.Mesh, id: string, length: number, width: number) => {
     const material = shadow.material as THREE.MeshBasicMaterial;
@@ -887,15 +927,16 @@ export function vehicleLayer(
     shadow.frustumCulled = !shadow.userData.drape;
     if (id !== SAUCER_ID) flattenShadow(shadow);
     if (id === FIGHTER_ID) {
-      material.alphaMap = fighterShadow ??= buildFighterShadow();
+      shadow.userData.markMap = fighterShadow ??= buildFighterShadow();
       shadowScale(shadow, FIGHTER_SHADOW_LENGTH, FIGHTER_SHADOW_WIDTH);
     } else if (id === SAUCER_ID) {
-      material.alphaMap = ufoShadow ??= buildUfoShadow();
+      shadow.userData.markMap = ufoShadow ??= buildUfoShadow();
       shadowScale(shadow, length, length);
     } else {
-      material.alphaMap = shadowTexture;
+      shadow.userData.markMap = shadowTexture;
       shadowScale(shadow, length, width);
     }
+    material.alphaMap = shadow.userData.markMap;
     material.needsUpdate = true;
   };
   const lizardShadows = new Map<THREE.Mesh, LizardShadow>();
@@ -2549,7 +2590,7 @@ export function vehicleLayer(
         shadowScale(target.shadow, UFO_RADIUS * 2, UFO_RADIUS * 2);
         target.shadow.userData.drape = true;
         target.shadow.frustumCulled = false;
-        (target.shadow.material as THREE.MeshBasicMaterial).alphaMap = ufoShadow ??= buildUfoShadow();
+        target.shadow.userData.markMap = ufoShadow ??= buildUfoShadow();
         return;
       }
       const id = spec.car.id;
@@ -2807,85 +2848,116 @@ export function vehicleLayer(
   /** Bodies that cast a shadow of their own silhouette, and their size against the lizard (the probes scale with it). */
   const SILHOUETTE_SIZE: Partial<Record<string, number>> = { [LIZARD_ID]: 1, [SPIDER_ID]: 1.5, [MECH_ID]: 1.4, [TANK_ID]: 2.6, [BATTLE_TANK_ID]: 1.4, [DINO_ID]: DINO_SHADOW_SIZE,
     [DRAGON_ID]: 25, [WORM_ID]: 6 * WORM_SCALE, [HUNTER_ID]: 2, [POLICE_COPTER_ID]: 1.4 };
-  /** Past this (m) a car keeps the cheap blot: a silhouette is a small picture redrawn as it moves. */
-  const SHADOW_NEAR = 100;
+  /** Past this (m, times the body's size) nobody makes out the shade under a body: not drawn. */
+  const CONTACT_FAR = 220;
+  /** On Low a body this near (m) draws its own silhouette in the sun: a small picture, made anew as it moves. */
+  const SILHOUETTE_NEAR = 60;
+  /** Past this (m) a car's shadow is cast by its middle model. */
+  const LIGHTER_SHADOW = 30;
   const silhouetteReach = (size: number) => 105 * Math.max(1, size);
-  /** Near enough for a silhouette: measured in 3D from our car (a saucer high above the street keeps the blots). */
-  const shadowNear = (offset: THREE.Vector3) => Math.hypot(offset.x, offset.y, offset.z) < SHADOW_NEAR;
+  const STRAIGHT_DOWN: [number, number, number] = [0, 1, 0];
+  /** A low sun's silhouette is drawn no longer than this (the sine of its height): six times as long as the body is tall. */
+  const LOWEST_LIGHT = 0.17;
   /** The receiver last found for a shadow, kept while its body has not moved (a parked car casts its rays once). */
-  const shadowRays = new WeakMap<THREE.Mesh, { key: string; receiver: ShadowReceiver | null; blocked: boolean }>();
-  /** A shadow drawn from the model's own silhouette; `size` scales its probes to the body.
-   * `high`: how far above the ground it still casts (a jet and a saucer, higher than a car). */
-  function layLizardShadow(shadow: THREE.Mesh, root: THREE.Group,
+  const shadowRays = new WeakMap<THREE.Mesh, { key: string; receiver: ShadowReceiver | null }>();
+  /** The lie of the ground round a point: east, up, north. Level where it breaks off (a kerb wall, a deck's edge). */
+  function groundNormal(at: Position, altitude: number, reach: number): [number, number, number] {
+    const height = (east: number, north: number) => map.groundAt(offsetPosition(at, east, north), altitude) ?? altitude;
+    const east = (height(reach, 0) - height(-reach, 0)) / (2 * reach), north = (height(0, reach) - height(0, -reach)) / (2 * reach);
+    const steep = Math.hypot(east, north);
+    if (steep > 0.4) return STRAIGHT_DOWN;
+    const up = 1 / Math.hypot(steep, 1);
+    return [-east * up, up, -north * up];
+  }
+  /**
+   * The one rule for the shadow of everything that moves.
+   * - The sun's shadow comes from the map of what moves, as the houses' and posts' do from theirs:
+   *   the same way, as long and as dark. It weakens with a low sun; by night there is none.
+   * - What the sun does not give (night, dusk, past the map) is left to a soft shade right under
+   *   the body. Near us some of it stays in the sun as well: a street in the houses' shade takes no
+   *   other shadow, and a car stood on it as if in the air (most of a town on a winter morning).
+   *   High over the ground, on a wall, or far from us it is not drawn.
+   * - On Low there are no maps: near us a body draws its silhouette down the sun's rays instead.
+   * `size`: against the lizard; `high`: how far above the ground it still casts (what flies: 90);
+   * `mark`: how the body leans, for one whose shade is the ready picture of its shape (a car, a jet,
+   * a saucer) and not its own outline.
+   */
+  function layBodyShadow(shadow: THREE.Mesh, root: THREE.Group,
     at: Position, altitude: number, heading: number, tilt: number, offset: THREE.Vector3, yaw: number, size = 1, high = 5.5 * size,
-    animated = true) {
+    animated = true, mark?: THREE.Euler) {
+    shadow.visible = false;
     // The fallback captures the list of meshes once. Wait for the loaded hull.
-    if (root.userData.shadowPending) { shadow.visible = false; return; }
-    // in reach of the sun's map of what moves: cast there, as the houses and posts do (the same
-    // direction, length and darkness); this picture is only for past it, or with shadows off
+    if (root.userData.shadowPending) return;
     const flies = high > 5.5 * size + 0.1;
-    const lift = flies ? Math.max(0, altitude - (map.groundAt(at, altitude) ?? altitude)) : 0;
-    if (map.castMovingShadow(root, lift)) {
-      shadow.visible = false;
+    let ground = flies ? map.groundAt(at, altitude) : null;
+    const lift = ground == null ? 0 : Math.max(0, altitude - ground);
+    const away = offset.length(), sun = map.shadowSun();
+    const share = map.castMovingShadow(root, lift, mark && away > LIGHTER_SHADOW ? lighterBody(root) : null);
+    const sunlit = !map.shadowMaps && sun.share >= 0.5 && away < SILHOUETTE_NEAR * Math.max(1, size);
+    const onWall = !flies && Math.abs(tilt) > 0.30;
+    let weight = sunlit ? sun.share : 0;
+    if (!sunlit && !onWall) {
+      const far = CONTACT_FAR * Math.max(1, size);
+      // (only what stands on the ground: under a jet in the air it was a second shadow, far from the sun's)
+      const near = (1 - THREE.MathUtils.smoothstep(away, 40, 70)) * (1 - THREE.MathUtils.smoothstep(lift, 0.5, 3));
+      const given = map.shadowMaps ? share * (1 - near * (mark ? 0.7 : 0.4)) : sun.share * 0.5;
+      weight = (1 - given) * (1 - THREE.MathUtils.smoothstep(away, far * 0.7, far));
+      if (!mark) weight *= Math.max(0, 1 - lift / (6 * size));
+    }
+    if (weight < 0.05) return;
+    if (!sunlit && mark) {
+      if (lift > 0.5 && onWater(at)) return;
+      layShadow(shadow, offset.x, offset.y - lift, offset.z, yaw, lift, weight, mark);
       return;
     }
-    const vertical: [number, number, number] = [0, 1, 0];
-    const sun = map.shadowSun();
-    const onWall = Math.abs(tilt) > 0.30;
-    const light = sun && (onWall || sun[1] >= 0.15) ? sun : vertical;
-    let drawing = lizardShadows.get(shadow);
+    let light = STRAIGHT_DOWN;
+    if (sunlit) {
+      const [x, y, z] = sun.dir, flat = Math.sqrt(1 - LOWEST_LIGHT ** 2) / Math.max(1e-6, Math.hypot(x, z));
+      light = y >= LOWEST_LIGHT ? sun.dir : [x * flat, LOWEST_LIGHT, z * flat];
+    }
     // the same pose under the same light finds the same receiver: skip the rays (~0.3 m, 0.6°)
     const key = `${Math.round(at[0] * 3e5)},${Math.round(at[1] * 3e5)},${Math.round(altitude * 4)},${Math.round(heading * 100)},`
       + `${Math.round(tilt * 100)},${light.map(v => Math.round(v * 200)).join(',')},${size},${high}`;
-    const cached = shadowRays.get(shadow);
-    if (cached?.key === key) {
-      if (cached.blocked || !cached.receiver) { shadow.visible = false; return; }
-      if (!drawing) lizardShadows.set(shadow, drawing = new LizardShadow(root, animated));
-      drawing.draw(shadow, { position: at, altitude, heading }, cached.receiver, light, offset, yaw);
-      return;
-    }
-    const chest = -Math.sin(tilt) * 1.75 * size;
-    const start = offsetPosition(at, Math.sin(heading) * chest, Math.cos(heading) * chest);
-    const startAlt = altitude + 1.75 * size * Math.cos(tilt);
-    const reach = 27 * size;
-    if (onWall && sun) {
-      const toward = offsetPosition(start, sun[0] * reach, -sun[2] * reach);
-      if (map.world.raycastBuildings(start, startAlt, toward, startAlt + sun[1] * reach, map.exaggeration)) {
-        shadowRays.set(shadow, { key, receiver: null, blocked: true });
-        shadow.visible = false;
-        return;
+    let cached = shadowRays.get(shadow);
+    if (cached?.key !== key) shadowRays.set(shadow, cached = { key, receiver: findReceiver() });
+    if (!cached.receiver) return;
+    // straight down a leg's swing hardly shows: only a worm's bends are worth painting again
+    const repaint = !animated || !sunlit && size !== SILHOUETTE_SIZE[WORM_ID] ? Infinity : sunlit ? 1000 / 30 : 250;
+    let drawing = lizardShadows.get(shadow);
+    if (!drawing) lizardShadows.set(shadow, drawing = new LizardShadow(root, repaint));
+    drawing.repaint = repaint;
+    drawing.draw(shadow, { position: at, altitude, heading }, cached.receiver, light, offset, yaw, CONTACT_SHADE * weight);
+
+    function findReceiver(): ShadowReceiver | null {
+      ground ??= map.groundAt(at, altitude);
+      const chest = -Math.sin(tilt) * 1.75 * size;
+      const start = offsetPosition(at, Math.sin(heading) * chest, Math.cos(heading) * chest);
+      const startAlt = altitude + 1.75 * size * Math.cos(tilt);
+      const reach = 27 * size;
+      if (onWall) {
+        const toward = offsetPosition(start, light[0] * reach, -light[2] * reach);
+        if (map.world.raycastBuildings(start, startAlt, toward, startAlt + light[1] * reach, map.exaggeration)) return null;
       }
-    }
-    // Give the vertical probe a small horizontal component so it can cross a roof face.
-    const end = offsetPosition(start, -light[0] * reach + (light === vertical ? 0.56 * size : 0), light[2] * reach);
-    const hit = map.world.raycastBuildings(start, startAlt, end, startAlt - light[1] * reach, map.exaggeration, true);
-    let receiver: ShadowReceiver | null = hit;
-    if (!receiver) {
-      const ground = map.groundAt(at, altitude);
-      if (ground != null && altitude - ground < high) {
-        const floorDistance = Math.max(0, (startAlt - ground) / light[1]);
-        const point = offsetPosition(start, -light[0] * floorDistance, light[2] * floorDistance);
-        const floor = map.groundAt(point, altitude) ?? ground;
-        receiver = { point, altitude: floor, normal: [0, 1, 0] };
+      let receiver: ShadowReceiver | null = null;
+      // On the street the ground takes it, and a wall in its way hides the rest. Only on a roof or a
+      // wall are the houses asked.
+      if (onWall || ground == null || altitude - ground > 1.5) {
+        // Give the vertical probe a small horizontal component so it can cross a roof face.
+        const end = offsetPosition(start, -light[0] * reach + (sunlit ? 0 : 0.56 * size), light[2] * reach);
+        receiver = map.world.raycastBuildings(start, startAlt, end, startAlt - light[1] * reach, map.exaggeration, true);
       }
+      if (!receiver) {
+        if (ground == null || altitude - ground >= high) return null;
+        // under the feet, or where the rays from a body in the air come down
+        const along = Math.max(0, altitude - ground) / light[1];
+        const point = along > 1 ? offsetPosition(at, -light[0] * along, light[2] * along) : at;
+        const floor = along > 1 ? map.groundAt(point, altitude) ?? ground : ground;
+        receiver = { point, altitude: floor, normal: groundNormal(point, floor, (sunlit ? 3 : 1.6) * size) };
+      }
+      // neither the silhouette nor the shade belongs on the water
+      if (receiver.normal[1] > 0.5 && (onWater(receiver.point) || altitude - receiver.altitude > high)) return null;
+      return receiver;
     }
-    // the sun's own map draws what moves; this blot is the stand-in, and neither belongs on the water
-    if (receiver && receiver.normal[1] > 0.5 && onWater(receiver.point)) {
-      shadowRays.set(shadow, { key, receiver: null, blocked: true });
-      shadow.visible = false;
-      return;
-    }
-    if (!receiver || (receiver.normal[1] > 0.5 && altitude - receiver.altitude > high)) {
-      shadowRays.set(shadow, { key, receiver: null, blocked: false });
-      shadow.visible = false;
-      return;
-    }
-    shadowRays.set(shadow, { key, receiver, blocked: false });
-    if (!drawing) {
-      drawing = new LizardShadow(root, animated);
-      lizardShadows.set(shadow, drawing);
-    }
-    drawing.draw(shadow, { position: at, altitude, heading }, receiver, light, offset, yaw);
   }
 
   function cameraPose(here: Position, carAlt: number) {
@@ -6919,6 +6991,7 @@ export function vehicleLayer(
     scene,
     placement,
     warmCars,
+    warmShare: () => Math.min(1, warmed.done / warmed.total),
     fuse(world?: { uNight?: { value: number }; uCameraPos: { value: THREE.Vector3 }; uFogColor: { value: THREE.Color }; uFogNear: { value: number }; uFogFar: { value: number } }) {
       worldNight = world?.uNight;
       fused = true;
@@ -7416,14 +7489,7 @@ export function vehicleLayer(
         // far off: the simplified stand-in (the camera is about where our car is)
         carDetail(remote.body, Math.hypot(offset.x, offset.y, offset.z), nearCars);
         if (car.visible && showsNear(remote.body)) rollWheels(remote.body, spec.speed ?? 0, spec.heading, dt);
-        {
-          if (!car.visible || SILHOUETTE_SIZE[spec.car.id] != null || shadowNear(offset)) remote.shadow.visible = false;
-          else {
-            const ground = (map.groundAt(spec.position) ?? spec.altitude) - height();
-            if (map.castMovingShadow(remote.body, offset.y - ground)) remote.shadow.visible = false;
-            else layShadow(remote.shadow, offset.x, ground, offset.z, heading - spec.heading, offset.y - ground);
-          }
-        }
+        remote.shadow.visible = false;
         // hit: a red flash (their health is the overhead meter, as for bots); on a shield up, the bubble flares instead
         const shielded = updateRemoteShield(remote, now, dt);
         const flashing = now < remote.flashUntil && !shielded;
@@ -7448,7 +7514,7 @@ export function vehicleLayer(
             { boost: pose?.boost ?? 0, up: pose?.jetUp ?? 0, night, strafe: pose?.strafe, crouch: pose?.crouch, airborne: pose?.airborne });
           poseCopterRig(remote.rig, -spec.pitch, spec.roll, spec.position, spec.altitude, gaitDt);
           const size = SILHOUETTE_SIZE[spec.car.id] ?? 1;
-          if (Math.hypot(offset.x, offset.z) < silhouetteReach(size)) layLizardShadow(remote.shadow, remote.rig.model.root,
+          if (Math.hypot(offset.x, offset.z) < silhouetteReach(size)) layBodyShadow(remote.shadow, remote.rig.model.root,
             spec.position, spec.altitude, spec.heading, 0, offset, heading - spec.heading, size, remote.rig.model.copter ? 90 : undefined);
         }
         if (remote.spiderRig && car.visible) {
@@ -7459,18 +7525,18 @@ export function vehicleLayer(
           const size = SILHOUETTE_SIZE[spec.car.id] ?? 1.5;
           remote.spiderRig.update(dt, spec.position, spec.heading, spec.altitude, spec.pitch,
             wallWalkerFooting(spec.car.id), null, spec.walker);
-          if (Math.hypot(offset.x, offset.z) < silhouetteReach(size)) layLizardShadow(remote.shadow, remote.spiderRig.model.root, spec.position,
+          if (Math.hypot(offset.x, offset.z) < silhouetteReach(size)) layBodyShadow(remote.shadow, remote.spiderRig.model.root, spec.position,
             spec.altitude, spec.heading, spec.pitch, offset, heading - spec.heading, size);
         }
         if (remote.wormRig && remote.worm && car.visible) {
           const worm = remote.worm;
           worm.position = spec.position; worm.heading = spec.heading; worm.altitude = spec.altitude; worm.speed = spec.speed;
           liveWorm(worm, remote.wormRig, spec.walker?.worm, spec.walker?.crouch ?? 0, dt, now, here, height());
-          if (!spec.walker?.worm?.under) layLizardShadow(remote.shadow, remote.wormRig.model.root,
+          if (!spec.walker?.worm?.under) layBodyShadow(remote.shadow, remote.wormRig.model.root,
             spec.position, spec.altitude, spec.heading, 0, offset, heading - spec.heading, SILHOUETTE_SIZE[WORM_ID]);
-        } else if (car.visible && shadowNear(offset) && !remote.rig && !remote.spiderRig) {
-          layLizardShadow(remote.shadow, remote.body, spec.position, spec.altitude, spec.heading, spec.pitch, offset, heading - spec.heading, 1,
-            spec.car.id === FIGHTER_ID || spec.car.id === SAUCER_ID || spec.car.id === TIME_MACHINE_ID ? 90 : undefined, !isWheeledCar(spec.car.id));
+        } else if (car.visible && !remote.rig && !remote.spiderRig) {
+          layBodyShadow(remote.shadow, remote.body, spec.position, spec.altitude, spec.heading, spec.pitch, offset, heading - spec.heading, 1,
+            90, false, car.rotation);
         }
         if (spec.car.id === FIGHTER_ID) placeFighterRollPivot(car);
         if (spec.car.id === TIME_MACHINE_ID && car.visible) {
@@ -7539,6 +7605,7 @@ export function vehicleLayer(
             const roof = roofAt(at, altitude + 8);
             const floor = Math.max(road, roof ?? -Infinity);
             offset.copy(scenePoint(here, at, heading, altitude - carAlt));
+            map.castMovingShadow(target.root, Math.max(0, altitude - floor));
             if (altitude <= floor + 3.5 * dive) {
               jetDebris.burst(at, Math.max(floor, altitude), target.heading, speed * Math.exp(-age * 0.34),
                 undefined, target.root.children[0], pitch, roll, floor);
@@ -7557,8 +7624,8 @@ export function vehicleLayer(
           const gear = fighterGear(target.root);
           if (gear?.visible) setFighterGear(gear, 0);
           target.shadow.visible = false;
-          if (!target.destroyed && shadowNear(offset)) {
-            layLizardShadow(target.shadow, target.root, target.position, target.altitude ?? carAlt, target.heading, target.fighter.pitch, offset, heading - target.heading, 1, 90);
+          if (!target.destroyed && target.loaded) {
+            layBodyShadow(target.shadow, target.root, target.position, target.altitude ?? carAlt, target.heading, target.fighter.pitch, offset, heading - target.heading, 1, 90, false, target.root.rotation);
           }
           if (target.fadeMats) { endFade(target.fadeMats); target.fadeMats = null; }
           updateFighterJets(target.root.children[0], target.destroyed ? 0 : 0.72);
@@ -7593,7 +7660,9 @@ export function vehicleLayer(
           model.setGlitch(target.destroyed ? 0 : pose.glitch ?? 0, now);
           model.hull.visible = visible;
           if (!visible) model.beam.visible = false;
-          if (visible && !map.castMovingShadow(model.hull, pose.altitude - pose.ground)) layShadow(target.shadow, offset.x, pose.ground - carAlt, offset.z, 0, 0);
+          const lift = pose.altitude - pose.ground;
+          const shade = visible ? 1 - map.castMovingShadow(model.hull, lift) : 0;
+          if (shade > 0.05) layShadow(target.shadow, offset.x, pose.ground - carAlt, offset.z, 0, lift, shade);
           else target.shadow.visible = false;
           tintTarget(target, target.destroyed || now < target.flashUntil);
           renderLightning(model, target.destroyed ? [] : pose.lightning, here, heading, carAlt, offset, now);
@@ -7603,10 +7672,14 @@ export function vehicleLayer(
         if (!target.destroyed && !target.parked && showsNear(target.root)) rollWheels(target.root, target.speed ?? 0, target.heading, dt);
         // The depth pass draws a solid body even at zero opacity. Fade the ground
         // decal with the car, then switch to its full shadow once it is opaque.
-        const nearShadow = !target.fadeMats && shadowNear(offset);
-        if (target.destroyed || held || target.city?.worm?.under || SILHOUETTE_SIZE[target.car.id] != null || nearShadow) target.shadow.visible = false;
-        else if (target.loaded && !target.fadeMats && map.castMovingShadow(target.root)) target.shadow.visible = false;
-        else layShadow(target.shadow, offset.x, offset.y, offset.z, heading - target.heading, 0);
+        if (target.fadeMats && !target.destroyed && !held && !target.city?.worm?.under && SILHOUETTE_SIZE[target.car.id] == null) {
+          layShadow(target.shadow, offset.x, offset.y, offset.z, heading - target.heading, 0, 1, target.root.rotation);
+        } else target.shadow.visible = false;
+        // on the hook, in the beam, or a wreck: the sun shades it as anything else
+        if (target.loaded && target.root.visible && (held || target.destroyed && target.deathPhase !== 'debris')) {
+          const at = held ? carAlt + held.up : 0;
+          map.castMovingShadow(target.root, held ? Math.max(0, at - (map.groundAt(held.position, at) ?? at)) : 0);
+        }
         // fade in once the model is in and it stands on its own ground; a wreck is just there
         if (target.fadeMats && (target.destroyed || held)) { endFade(target.fadeMats); target.fadeMats = null; }
         if (!target.destroyed && !held) {
@@ -7852,7 +7925,7 @@ export function vehicleLayer(
           } else if (target.car.id === DRAGON_ID && target.dragonLanded && !rearAfter) {
             target.dragonOnPaws = true;
           }
-          if (!unborn && Math.hypot(offset.x, offset.z) < silhouetteReach(size)) layLizardShadow(target.shadow, target.spiderRig.model.root, target.position,
+          if (!unborn && Math.hypot(offset.x, offset.z) < silhouetteReach(size)) layBodyShadow(target.shadow, target.spiderRig.model.root, target.position,
             targetAltitude, target.heading, 0, offset, heading - target.heading, size);
           if (target.car.id === DRAGON_ID) { dragonArrival(target, here, heading, carAlt, now); cityDragonSpiral(target, here, carAlt, now); }
         }
@@ -7872,7 +7945,7 @@ export function vehicleLayer(
         if (target.wormRig && !held) {
           liveWorm(target, target.wormRig, target.city?.worm, 0, dt, now, here, carAlt);
           if (!target.destroyed && !target.city?.worm?.under && Math.hypot(offset.x, offset.z) < silhouetteReach(SILHOUETTE_SIZE[WORM_ID] ?? 1)) {
-            layLizardShadow(target.shadow, target.wormRig.model.root, target.position, target.altitude ?? carAlt, target.heading, 0, offset, heading - target.heading, SILHOUETTE_SIZE[WORM_ID]);
+            layBodyShadow(target.shadow, target.wormRig.model.root, target.position, target.altitude ?? carAlt, target.heading, 0, offset, heading - target.heading, SILHOUETTE_SIZE[WORM_ID]);
           }
         }
         if (target.rig && !held) {
@@ -7903,7 +7976,7 @@ export function vehicleLayer(
             poseCopterRig(target.rig, track.pitch, track.roll, target.position, standsAt, gaitDt);
           }
           const size = SILHOUETTE_SIZE[target.car.id] ?? 1;
-          if (!target.destroyed && Math.hypot(offset.x, offset.z) < silhouetteReach(size)) layLizardShadow(target.shadow,
+          if (!target.destroyed && Math.hypot(offset.x, offset.z) < silhouetteReach(size)) layBodyShadow(target.shadow,
             target.rig.model.root, target.position, standsAt, target.heading, 0, offset, heading - target.heading, size, target.rig.model.copter ? 90 : undefined);
           if (!immobilized(target.id, now)) stepEnemySalvo(target, now, here, heading, carAlt);
           armTubes(target.rig.model.rocketMuzzles, now);
@@ -7919,9 +7992,9 @@ export function vehicleLayer(
         }
         // A parked car can slide or spin after a bump while still marked parked.
         // Keep its shadow with the other vehicles, out of the cached street shadows.
-        if (!held && !target.destroyed && !target.spiderRig && !target.wormRig && !target.rig && nearShadow && target.loaded) {
-          layLizardShadow(target.shadow, target.root, target.position, target.altitude ?? carAlt, target.heading, 0, offset, heading - target.heading, 1,
-            undefined, !isWheeledCar(target.car.id));
+        if (!held && !target.destroyed && !target.spiderRig && !target.wormRig && !target.rig && !target.fadeMats && target.loaded) {
+          layBodyShadow(target.shadow, target.root, target.position, target.altitude ?? carAlt, target.heading, 0, offset, heading - target.heading, 1,
+            undefined, false, target.root.rotation);
         }
         if (!held) updateSpawnShield(target, offset, now);
         const guarded = shielded(target, now);
@@ -8130,15 +8203,14 @@ export function vehicleLayer(
       }
       const ground = (map.groundAt(vehicle.position) ?? height()) - height();
       {
-        // ours: on the ground under us, fading as we fly
-        const shadowHigh = currentCar.id === FIGHTER_ID || saucer || currentCar.id === TIME_MACHINE_ID || mech?.model.copter ? 90 : undefined;
-        if (lizard && spider) layLizardShadow(playerShadow, spider.model.root, here, carAlt, heading, pitch(), shadowOffset.set(0, 0, 0), 0);
-        else if (spider) layLizardShadow(playerShadow, spider.model.root, here, carAlt, heading, pitch(), shadowOffset.set(0, 0, 0), 0,
+        // ours, by the same rule as everybody's
+        if (lizard && spider) layBodyShadow(playerShadow, spider.model.root, here, carAlt, heading, pitch(), shadowOffset.set(0, 0, 0), 0);
+        else if (spider) layBodyShadow(playerShadow, spider.model.root, here, carAlt, heading, pitch(), shadowOffset.set(0, 0, 0), 0,
           SILHOUETTE_SIZE[currentCar.id] ?? SILHOUETTE_SIZE[SPIDER_ID]);
-        else if (mech) layLizardShadow(playerShadow, mech.model.root, here, carAlt, heading, 0, shadowOffset.set(0, 0, 0), 0, SILHOUETTE_SIZE[currentCar.id] ?? 1, shadowHigh);
+        else if (mech) layBodyShadow(playerShadow, mech.model.root, here, carAlt, heading, 0, shadowOffset.set(0, 0, 0), 0, SILHOUETTE_SIZE[currentCar.id] ?? 1, mech.model.copter ? 90 : undefined);
         else if (worm && wormMotion().under) playerShadow.visible = false;
-        else if (worm) layLizardShadow(playerShadow, worm.model.root, here, carAlt, heading, 0, shadowOffset.set(0, 0, 0), 0, SILHOUETTE_SIZE[WORM_ID]);
-        else layLizardShadow(playerShadow, root, here, carAlt, heading, 0, shadowOffset.set(0, 0, 0), 0, 1, shadowHigh);
+        else if (worm) layBodyShadow(playerShadow, worm.model.root, here, carAlt, heading, 0, shadowOffset.set(0, 0, 0), 0, SILHOUETTE_SIZE[WORM_ID]);
+        else layBodyShadow(playerShadow, root, here, carAlt, heading, 0, shadowOffset.set(0, 0, 0), 0, 1, 90, false, root.rotation);
         if (now < sinkingUntil || saucer && !playerShown || playerBroken) playerShadow.visible = false;
         root.visible = !playerBroken;
         const gear = fighterGear(root);

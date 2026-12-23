@@ -6,15 +6,20 @@ export const STARTUP_TILE_RADIUS = 1000;
 export const GROUND_HAZE_M = 1600;
 /** How much further the haze stands once a plane is up (ThreeMap FLIGHT_HAZE_M). */
 export const FLIGHT_HEADSTART_M = 1250;
+/** A city tile's side (z14) at the equator, m. */
+const LANDING_TILE_M = 2446;
 
 /**
  * What has to be resident before the city is shown.
  * `full` is a 360° look from the chase camera: real tiles, furniture and all.
- * `lite` covers a short flight or the initial map zoomed out a step.
+ * `lite` covers a short flight, the landing map zoomed out a step, and that map moved a whole
+ * tile any way: the player picks where to land the moment it opens.
+ * `map` is that landing map alone, the same at every quality: it opens on it, and the rest of
+ * `lite` goes on building while the player picks (Ultra's took over a minute).
  * Further panning is streamed by the map's screen plan on demand.
  * Zoom 12 (the wheel's far stop) is the whole city and is not preloaded.
  */
-export function bootReach(extraReach: number, width: number, height: number) {
+export function bootReach(extraReach: number, width: number, height: number, lat = 0) {
   const extra = Number.isFinite(extraReach) ? extraReach : 0;
   const full = Math.max(STARTUP_TILE_RADIUS, GROUND_HAZE_M + extra);
   const flight = Math.max(full, GROUND_HAZE_M + extra + FLIGHT_HEADSTART_M);
@@ -24,7 +29,9 @@ export function bootReach(extraReach: number, width: number, height: number) {
   const halfH = (h / 2) * metresPerPixel;
   const halfW = (w / 2) * metresPerPixel;
   const corner = Math.hypot(halfW, halfH) * 1.6;
-  return { full, lite: Math.max(flight, corner) };
+  const tile = LANDING_TILE_M * Math.cos(lat * Math.PI / 180);
+  const map = Math.max(corner, Math.max(halfW, halfH) + tile);
+  return { full, lite: Math.max(flight, map), map };
 }
 /** the most tiles a covered rectangle may reach each way from its focus (z14: ~30 km) */
 export const COVER_REACH = 16;

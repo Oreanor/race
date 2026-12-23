@@ -696,6 +696,18 @@ export function carDetail(holder: THREE.Object3D, distance: number, budget?: Nea
   }
 }
 
+/** The middle model of the car in `holder` while its own is shown: a tenth of the triangles for a shadow seen from afar. */
+export function lighterBody(holder: THREE.Object3D) {
+  for (const child of holder.children) {
+    const lod = detail.get(child);
+    if (!lod) continue;
+    if (lod.shown !== 0 || !lod.mid) return null;
+    lod.mid.userData.standIn = true;
+    return lod.mid;
+  }
+  return null;
+}
+
 /** Whether the car model(s) in `holder` show their own model: further off their built wheels are hidden, and not worth turning. */
 export function showsNear(holder: THREE.Object3D) {
   for (const child of holder.children) if ((detail.get(child)?.shown ?? 0) !== 0) return false;

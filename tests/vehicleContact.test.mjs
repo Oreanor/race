@@ -133,7 +133,7 @@ function scene(t, player, targets) {
   t.mock.method(performance, 'now', () => clock.now);
   const layer = vehicleLayer(car(MECH_ID), player.controller, () => 0, () => 0, () => 0, () => {});
   layer.fuse();
-  layer.onAdd({ prepareTrafficBuffers() {}, project: () => ({ x: 0, y: 0, z: 2 }), getCanvas: () => ({ clientWidth: 1, clientHeight: 1 }), groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', triggerRepaint() {}, prepareObject() {}, shadowSun: () => null, castMovingShadow: () => false, sightRange: () => 2000, world: { raycastBuildings: () => null, roofAt: () => null } });
+  layer.onAdd({ prepareTrafficBuffers() {}, project: () => ({ x: 0, y: 0, z: 2 }), getCanvas: () => ({ clientWidth: 1, clientHeight: 1 }), groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', triggerRepaint() {}, prepareObject() {}, shadowSun: () => ({ dir: [0, 1, 0], share: 0 }), castMovingShadow: () => 0, sightRange: () => 2000, world: { raycastBuildings: () => null, roofAt: () => null } });
   layer.setRoofs(() => null);
   layer.setTargets(targets);
   const render = (frames, ms = 40) => {

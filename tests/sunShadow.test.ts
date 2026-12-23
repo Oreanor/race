@@ -339,9 +339,9 @@ test('the moving map: drawn every frame there is something in it, with just that
   assert.equal(uniforms.uMoveParams.value.x, 0);
   assert.equal(fake.seen.length, 0);
   // in reach: the car, on the ground; a jet 300 m up with a low sun, its shadow far past the map, not
-  assert.equal(moving.castsAt(new THREE.Vector3(20, 0, 10), 0), true);
-  assert.equal(moving.castsAt(new THREE.Vector3(20, 300, 10), 300), false);
-  assert.equal(moving.castsAt(new THREE.Vector3(150, 0, 0), 0), false, 'past its 100 m');
+  assert.equal(moving.castsAt(new THREE.Vector3(20, 0, 10), 0), 1);
+  assert.equal(moving.castsAt(new THREE.Vector3(20, 300, 10), 300), 0);
+  assert.equal(moving.castsAt(new THREE.Vector3(150, 0, 0), 0), 0, 'past its 100 m');
   car.position.x = 5;
   body.position.x = 2;
   for (let frame = 0; frame < 3; frame++) assert.equal(moving.drawMoving(fake.renderer, [car], focus, STILL, SUN, 1), true);

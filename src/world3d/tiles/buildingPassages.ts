@@ -3,6 +3,8 @@ import { isPedestrian, roadStyle } from './roadStyle.ts';
 
 /** a passage through a building is short: a longer "tunnel" is a real one */
 const PASSAGE_MAX_M = 80;
+/** too short for a tunnel under anything: two streets that meet with a tag between them */
+const STUB_MAX_M = 12;
 
 type Ring = { x: number; y: number }[];
 type Footprint = { ring: Ring; x0: number; y0: number; x1: number; y1: number };
@@ -79,6 +81,8 @@ function inside(x: number, y: number, ring: Ring) {
  * road stopped at both walls. A short one that is not underground (no negative `layer`), runs under a
  * building and joins other roads at both ends (a ramp into a garage ends inside) is a road at ground
  * level: its `brunnel` goes (a footway only needs to be short and under a building), so everything that reads the tile (road mesh, traffic, spawn) takes it as a street. `tileMeters`: the tile's width in metres.
+ * So is a stub of a few metres between two streets with nothing over it: left out, it was a hole in
+ * the road with the kerbs turning round both ends.
  * Also recognize short road underpasses, keeping them on a separate level.
  * Patches the layer's `feature()` in place for all consumers.
  */
@@ -109,8 +113,16 @@ export function openBuildingPassages(vt: VectorTile, tileMeters: number) {
     }
     if (!open.has(i) && street(p)) underpasses.set(i, lines);
   }
+  const stubs = [...underpasses].filter(([i, lines]) => !(Number(roads.feature(i).properties.layer) < 0)
+    && lines.every(line => length(line) * metres <= STUB_MAX_M));
   findUnderpasses(roads, underpasses, open);
-  if (!open.size && !underpasses.size) return;
+  // On the surface at both ends: a long tunnel can come cut into pieces as short.
+  const surface = stubs.length ? vertices(roads, p => p.brunnel !== 'tunnel' && street(p)) : null;
+  const stubbed = new Set<number>();
+  for (const [i, lines] of stubs) {
+    if (!underpasses.has(i) && lines.every((line, part) => meets(line[0], i, part, surface!) && meets(line[line.length - 1], i, part, surface!))) stubbed.add(i);
+  }
+  if (!open.size && !stubbed.size && !underpasses.size) return;
   const feature = roads.feature.bind(roads);
   roads.feature = (i: number) => {
     const f = feature(i);
@@ -119,6 +131,7 @@ export function openBuildingPassages(vt: VectorTile, tileMeters: number) {
       // Still a street, but the house over it keeps its outline.
       f.properties.passage = true;
     }
+    if (stubbed.has(i)) delete f.properties.brunnel;
     if (underpasses.has(i)) {
       f.properties.brunnel = 'underpass';
       f.properties.layer = Math.min(-1, Number(f.properties.layer) || 0);
@@ -154,11 +167,11 @@ function isPassage(line: Ring, footprints: Footprint[]) {
 const JOIN = 3;
 
 /** Every road's points, by grid cell: which ways (feature:part) pass there. */
-function vertices(roads: VectorTile['layers'][string]) {
+function vertices(roads: VectorTile['layers'][string], wanted = (_: Record<string, unknown>) => true) {
   const cells = new Map<string, Set<string>>();
   for (let i = 0; i < roads.length; i++) {
     const f = roads.feature(i);
-    if (f.type !== 2) continue;
+    if (f.type !== 2 || !wanted(f.properties)) continue;
     f.loadGeometry().forEach((line, part) => { for (const pt of line) {
       const key = `${Math.floor(pt.x / JOIN)},${Math.floor(pt.y / JOIN)}`;
       let set = cells.get(key);
@@ -171,7 +184,10 @@ function vertices(roads: VectorTile['layers'][string]) {
 
 /** Another road meets this end (or it runs off the tile, where we cannot tell: taken as met). */
 function joined(end: { x: number; y: number }, self: number, part: number, cells: Map<string, Set<string>>, extent: number) {
-  if (end.x <= 0 || end.y <= 0 || end.x >= extent || end.y >= extent) return true;
+  return end.x <= 0 || end.y <= 0 || end.x >= extent || end.y >= extent || meets(end, self, part, cells);
+}
+
+function meets(end: { x: number; y: number }, self: number, part: number, cells: Map<string, Set<string>>) {
   const cx = Math.floor(end.x / JOIN), cy = Math.floor(end.y / JOIN);
   for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
     const set = cells.get(`${cx + dx},${cy + dy}`);

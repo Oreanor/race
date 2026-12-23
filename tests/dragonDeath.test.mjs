@@ -29,7 +29,7 @@ function dragonScene(t, clock, player, vehicle, height = 0) {
   layer.fuse();
   layer.onAdd({
     groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', triggerRepaint() {},
-    async prepareObject() {}, prepareTrafficBuffers() {}, shadowSun: () => null, castMovingShadow: () => false, sightRange: () => 2000,
+    async prepareObject() {}, prepareTrafficBuffers() {}, shadowSun: () => ({ dir: [0, 1, 0], share: 0 }), castMovingShadow: () => 0, sightRange: () => 2000,
     world: { roofAt: () => null, scorchTrees() {}, raycastBuildings: () => null },
     getCenter: () => ({ lng: 0, lat: 0 }), getPitch: () => 40, getBearing: () => 0, getZoom: () => 19,
     viewSize: () => ({ width: 1440, height: 900 }),

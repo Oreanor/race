@@ -11,7 +11,7 @@ const { default: config } = await import('../next.config.ts');
 const versions = config.env.NEXT_PUBLIC_CARD_MODELS;
 const prior = process.env.NEXT_PUBLIC_CARD_MODELS;
 process.env.NEXT_PUBLIC_CARD_MODELS = versions;
-const { savedSticker, picture, keepPicture, stickerKey, clearPictures, warmPictures } = await import('../src/components/album/stickerCache.ts');
+const { savedSticker, picture, keepPicture, stickerKey, clearPictures } = await import('../src/components/album/stickerCache.ts');
 if (prior == null) delete process.env.NEXT_PUBLIC_CARD_MODELS;
 else process.env.NEXT_PUBLIC_CARD_MODELS = prior;
 const { COPTER_CUT, TANK_CUT } = await import('../src/rendering/mech/walkerParts.ts');
@@ -39,35 +39,6 @@ test.before(() => {
 test.after(() => { delete globalThis.localStorage; delete globalThis.indexedDB; });
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const shot = () => Promise.resolve(new Blob(['picture']));
-
-test('garage warms only missing photos, one per idle callback, and stops on page change', async t => {
-  const idle = new Map();
-  globalThis.requestIdleCallback = fn => { idle.set(fn, fn); return fn; };
-  globalThis.cancelIdleCallback = fn => idle.delete(fn);
-  t.after(() => { delete globalThis.requestIdleCallback; delete globalThis.cancelIdleCallback; });
-  const advance = () => {
-    const [fn] = idle.keys();
-    idle.delete(fn);
-    return fn();
-  };
-  await clearPictures();
-  album.set('15', { key: stickerKey('15'), blob: await shot() });
-  const calls = [];
-  const stop = warmPictures(['15', '21', '24'].map(id => ({ id })), async ({ id }) => {
-    calls.push(id);
-    return picture(id, shot, true);
-  }, () => calls.push('close'));
-  await advance();
-  assert.deepEqual(calls, []);
-  await advance();
-  assert.deepEqual(calls, ['21']);
-  const reading = advance();
-  stop();
-  await reading;
-  assert.deepEqual(calls, ['21', 'close']);
-  assert.equal(idle.size, 0);
-  await clearPictures();
-});
 
 test('an album entry includes the content version of its own close-up model', () => {
   const models = JSON.parse(versions);

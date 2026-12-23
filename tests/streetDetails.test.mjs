@@ -10,7 +10,17 @@ const { tileSpan } = await import('../src/world3d/mercator.ts');
 const { facadeWindows } = await import('../src/world3d/map/facadeGlass.ts');
 const { buildWorldTile } = await import('../src/world3d/tiles/worldTile.ts');
 const { buildRoadSurface, surfaceHeight } = await import('../src/world3d/tiles/roadSurface.ts');
-const { streetKerbs, streetCorners } = await import('../src/world3d/tiles/streetKerbs.ts');
+const { streetWalks } = await import('../src/world3d/tiles/streetKerbs.ts');
+
+/** The pavement along one bent street in an empty 128 m tile. */
+function walkAlong(line, { groundAt = () => 0, paved = true, open = false } = {}) {
+  const mesh = { positions: [], colors: [], index: [], ground: [], grid: 4, cell: 32, groundAt };
+  const roads = line.slice(1).map((q, i) => ({ ax: line[i].x, az: line[i].y, bx: q.x, bz: q.y, half: 3.1, lift: 0.13, material: 255,
+    openA: open && i === 0, openB: open && i + 2 === line.length }));
+  streetWalks(mesh, roads, 1, { footing: () => paved ? 'paved' : 'bare' });
+  return mesh;
+}
+const { asphaltOutline, edgePoint, nearRoads, outlineRings } = await import('../src/world3d/tiles/asphaltOutline.ts');
 const { roadStyle, RAIL_HALF_GAUGE, TRACK_HALF, TRACK_REPEAT, RAIL_MAST_OFFSET, RAIL_CATENARY_HEIGHT } = await import('../src/world3d/tiles/roadStyle.ts');
 
 function transport(lines) {
@@ -287,8 +297,10 @@ test('city kerbs and ironwork keep the same asphalt collision triangles as a bar
   assert.ok(!iron(country.roadMarks));
   // Each zebra adds four profile changes per side, 18 indices per profile.
   const short = roadsideTile([[[[1900,2048], [2200,2048]], 'minor']], [district]);
-  assert.ok(short.roadEdges.index.length < 300, 'flat streets need no intermediate terrain cuts');
-  assert.ok(town.roadEdges.index.length < 300 + 4 * 4 * 2 * 18, 'only add the four lowered crossings');
+  // A dead end adds a half circle, seventeen sections at most.
+  const ends = 2 * 17 * 18;
+  assert.ok(short.roadEdges.index.length < 300 + ends, 'flat streets need no intermediate terrain cuts');
+  assert.ok(town.roadEdges.index.length < 300 + ends + 4 * 4 * 2 * 18, 'only add the four lowered crossings');
 });
 
 test('only urban sidewalks select the four paving patterns, consistently through a bend', () => {
@@ -383,10 +395,7 @@ test('long blocks share the same midblock crossings across reversed feature spli
 
 test('a diagonal crest never pierces the sloping back of a walk', () => {
   const groundAt = (x, z) => 11 - Math.abs(x + z - 96) * 0.45;
-  const mesh = { positions: [], colors: [], index: [], ground: [], grid: 4, cell: 32, groundAt };
-  const plan = { crossings: new Map(), joins: new Map(), ends: new Map(), pending: [] };
-  streetKerbs(mesh, [{ x: 25, y: 58 }, { x: 87, y: 46 }], 1, 1, 3.1, 0.13, 'minor', () => true, () => false, undefined, plan);
-  streetCorners(mesh, plan, 1, () => true);
+  const mesh = walkAlong([{ x: 25, y: 58 }, { x: 87, y: 46 }], { groundAt });
   let samples = 0;
   for (let i = 0; i < mesh.index.length; i++) {
     const a = mesh.index[i], b = mesh.index[i % 3 === 2 ? i - 2 : i + 1];
@@ -486,8 +495,7 @@ test('the outside kerb follows short chords all the way around a bend', () => {
     return { x: 64 + 4 * Math.cos(a), y: 64 + 4 * Math.sin(a) };
   });
   for (const line of [arc, arc.slice().reverse()]) {
-    const roadEdges = { positions: [], colors: [], index: [], ground: [], grid: 4, cell: 32, groundAt: () => 0 };
-    streetKerbs(roadEdges, line, 1, 1, 3.1, 0.13, 'minor', () => true, () => false);
+    const roadEdges = walkAlong(line);
     const at = kerbHeight({ roadEdges, metersScale: 1 }, 0, 0);
     for (let i = 1; i < 32; i++) {
       const a = i * Math.PI / 64;
@@ -534,6 +542,7 @@ test('a zebra lowers the footway at the paint without a strip across the side st
     const metres = v => (v - 2048*k) * metersScale;
     for (let i = 0; i < e.ground.length; i++) {
       const x = metres(e.positions[3*i]), z = metres(e.positions[3*i+2]);
+      if (Math.hypot(x, z) > 100) continue; // the pavement closes round the dead ends
       assert.ok(Math.abs(z) >= half - 0.001 && (z < 0 || Math.abs(x) >= 3.099), 'sidewalk in a traffic lane');
     }
     // Locate the actual zebra paint on the branch, including both ends of each stripe.
@@ -581,15 +590,17 @@ test('there is one level top across the kerb and footway and no raised back wall
 
 test('paving meets on a diagonal tile seam and rural roads have no verge mesh', () => {
   const seam = (offset, paved) => {
-    const mesh = { positions: [], colors: [], index: [], ground: [], grid: 4, cell: 32, groundAt: () => 0 };
-    const line = [{ x: offset - 30, y: 50 }, { x: offset + 30, y: 80 }];
-    streetKerbs(mesh, line, 1, 1, 3.1, 0.13, 'minor', () => paved, () => false);
+    const mesh = walkAlong([{ x: offset - 30, y: 50 }, { x: offset + 30, y: 80 }], { paved });
     const result = [];
     for (let i = 0; i < mesh.positions.length; i += 3) {
       const [x, y, z] = mesh.positions.slice(i, i + 3);
-      if (Math.abs(x - offset) < 1e-6) result.push([y.toFixed(5), z.toFixed(5)]);
+      if (Math.abs(x - offset) < 1e-6 && !result.some(p => Math.hypot(p[0] - y, p[1] - z) < 1e-6)) result.push([y, z]);
     }
-    return result;
+    // The corners of the profile on either side of the street: a cut diagonal adds points on the lines between them.
+    const between = (p, a, b) => a !== p && b !== p && a !== b && a[1] < 65 === b[1] < 65
+      && Math.hypot(p[0] - a[0], p[1] - a[1]) + Math.hypot(p[0] - b[0], p[1] - b[1]) - Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-9;
+    return result.filter(p => !result.some(a => result.some(b => between(p, a, b))))
+      .map(p => p.map(v => v.toFixed(5)).join(' ')).sort();
   };
   for (const paved of [false, true]) {
     const left = seam(128, paved);
@@ -678,14 +689,16 @@ test('a path beside a cross street preserves the rounded corner and the open lan
   }
 });
 
-test('a short isolated piece of paving between two driveways is omitted', () => {
+test('a scrap of paving between two driveways is omitted, a longer piece is rounded into both', () => {
   const town = roadsideTile([
     [[[1700,2048],[2400,2048]], 'minor'],
-    ...[2033,2063].map(x => [[[x,1900],[x,2200]], 'service']),
+    ...[2015,2036,2076].map(x => [[[x,1900],[x,2200]], 'service']),
   ], [district]);
-  const at = kerbHeight(town, 2048, 2048);
-  assert.equal(at(0, 3.5), null);
-  assert.ok(at(18, 3.5) > 0.23);
+  const at = kerbHeight(town, 2048, 2048), m = k * town.metersScale;
+  assert.equal(at((2025.5 - 2048) * m, 3.5), null);
+  assert.ok(at((2056 - 2048) * m, 3.5) > 0.2);
+  assert.ok(at((2076 - 2048) * m + 12, 3.5) > 0.23);
+  for (const x of [2015, 2036, 2076]) assert.equal(at((x - 2048) * m, 3.5), null, 'driveway ' + x);
 });
 
 test('raised edges stop short of crossing traffic, paths and rail tracks', () => {
@@ -697,10 +710,96 @@ test('raised edges stop short of crossing traffic, paths and rail tracks', () =>
     assert.ok(heights(e).some(h => h > 0.23));
     for (let i = 0; i < e.ground.length; i++) {
       const [u,h,v] = e.positions.subarray(i*3,i*3+3);
-      if (h <= 0.18) continue;
+      if (h <= 0.18 || Math.hypot(u - x*k, v - z*k) * metersScale > 200) continue;
       assert.ok(Math.abs(u - x*k) * metersScale > (cls === 'minor' ? 3 : 0.5));
       assert.ok(Math.abs(v - z*k) * metersScale > 3);
     }
+  }
+});
+
+/** Loose ends of the raised band: the only two triangles that span a whole section. */
+function looseEnds({ roadEdges: e, metersScale }) {
+  const out = [];
+  for (let i = 0; i < e.index.length; i += 3) {
+    const [a, b, c] = Array.from(e.index.subarray(i, i + 3)).sort((p, q) => p - q);
+    if (b === a + 2 && c === a + 3 && e.colors[3*a+1] >= 252) out.push([0, 2].map(j => (e.positions[3*a+j] - 2048*k) * metersScale));
+  }
+  return out;
+}
+
+test('the outline of any tangle of roads is made of closed rings lying on its edge', () => {
+  let seed = 7;
+  const random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+  for (let n = 0; n < 300; n++) {
+    // Arms from shared points, exact continuations, doubled lines and nearly parallel ones.
+    const points = Array.from({ length: 5 }, () => [20 + 80 * random(), 20 + 80 * random()]);
+    const roads = Array.from({ length: 9 }, () => {
+      const [ax, az] = points[Math.floor(random() * 5)], [px, pz] = points[Math.floor(random() * 5)];
+      const near = random() < 0.3 ? random() * 0.02 : 0;
+      return { ax, az, bx: px + near, bz: pz - near, half: [3.1, 3.1, 4.045, 2.7][Math.floor(random() * 4)] };
+    }).filter(r => Math.hypot(r.bx - r.ax, r.bz - r.az) > 0.5);
+    if (roads.length) roads.push({ ...roads[0] }, { ...roads[0], ax: roads[0].bx, az: roads[0].bz, bx: 2 * roads[0].bx - roads[0].ax, bz: 2 * roads[0].bz - roads[0].az });
+    const near = nearRoads(roads, 2.5);
+    for (const grow of [0, 2.5]) {
+      const edges = asphaltOutline(roads, near, grow);
+      for (const ring of outlineRings(edges)) assert.ok(ring.closed, `network ${n}, grown by ${grow}`);
+      for (const e of edges) {
+        const [x, z] = edgePoint(e, (e.from + e.to) / 2);
+        const gap = Math.min(...roads.map(r => {
+          const dx = r.bx - r.ax, dz = r.bz - r.az, t = Math.max(0, Math.min(1, ((x - r.ax) * dx + (z - r.az) * dz) / (dx * dx + dz * dz)));
+          return Math.hypot(x - r.ax - t * dx, z - r.az - t * dz) - r.half - grow;
+        }));
+        assert.ok(Math.abs(gap) < 1e-6);
+      }
+    }
+  }
+});
+
+test('a slot between two streets too narrow for a walk becomes one raised island', () => {
+  const slot = [[[[1800, 2048], [1900, 2048], [2200, 2048], [2300, 2048]], 'minor'], [[[1900, 2048], [1930, 2068], [2170, 2068], [2200, 2048]], 'minor']];
+  const town = roadsideTile(slot, [district]);
+  const at = kerbHeight(town, 2048, 2048), middle = 10 * k * town.metersScale;
+  for (let x = -40; x <= 40; x += 5) assert.ok(at(x, middle) > 0.2, 'a green slot at ' + x);
+  assert.equal(at(0, 0), null);
+});
+
+test('the pavement never breaks at a mini roundabout, a star, a skew fork or a dead end', () => {
+  const c = [2048, 2048], turn = (r, a) => [Math.round(2048 + r * Math.cos(a)), Math.round(2048 + r * Math.sin(a))];
+  const ring = Array.from({ length: 9 }, (_, i) => turn(18, i * Math.PI / 4));
+  const cases = {
+    roundabout: [[ring, 'minor', undefined, undefined, '1'], ...[0, 1, 3, 4, 6, 7].map(i => [[ring[i], turn(220, i * Math.PI / 4 + 0.1)], 'minor'])],
+    star: [0, 0.9, 2, 2.8, 4.1, 5.3].map((a, i) => [[c, turn(220, a)], i % 2 ? 'minor' : 'secondary']),
+    fork: [[[[1800, 2048], c], 'minor'], [[c, [2300, 2010]], 'minor'], [[c, [2300, 2075]], 'tertiary']],
+    'dead end': [[[[1900, 2048], [2200, 2048]], 'minor']],
+    'wide street into a narrow one': [[[[1800, 2048], [2300, 2048]], 'minor'], [[c, [2048, 2300]], 'primary']],
+  };
+  for (const [name, lines] of Object.entries(cases)) {
+    const town = roadsideTile(lines, [['building', 'tower', [[1700, 1700, 696, 696, 20]]]]);
+    assert.ok(town.roadEdges.index.length > 0, name);
+    assert.deepEqual(looseEnds(town), [], name);
+  }
+  const at = kerbHeight(roadsideTile(cases['wide street into a narrow one'], [district]), ...c);
+  for (let x = -8; x <= 8; x += 0.5) assert.ok(at(x, -3.5) > 0.12, 'the far side of a T is pushed aside at ' + x);
+});
+
+test('no grass shows between the round end of a street and the kerb about it', () => {
+  for (const cls of ['minor', 'primary']) {
+    const town = roadsideTile([[[[1900, 2048], [2200, 2048]], cls]], [['building', 'tower', [[1700, 1700, 696, 696, 20]]]]);
+    const { positions: p, index } = town.roads, { positions: q, colors, ground } = town.roadEdges;
+    let seen = 0;
+    for (let i = 0; i < ground.length; i++) {
+      const x = q[3 * i], z = q[3 * i + 2];
+      if (colors[3 * i] || !colors[3 * i + 1] || x < 2200.5 * k) continue;
+      seen++;
+      let covered = false;
+      for (let t = 0; t < index.length && !covered; t += 3) {
+        const side = [0, 1, 2].map(n => { const a = index[t + n], b = index[t + (n + 1) % 3];
+          return (p[3 * b] - p[3 * a]) * (z - p[3 * a + 2]) - (p[3 * b + 2] - p[3 * a + 2]) * (x - p[3 * a]); });
+        covered = side.every(v => v >= -1e-6) || side.every(v => v <= 1e-6);
+      }
+      assert.ok(covered, cls + ': grass before the kerb at ' + (x / k - 2200).toFixed(1) + ', ' + (z / k - 2048).toFixed(1));
+    }
+    assert.ok(seen > 8, cls);
   }
 });
 

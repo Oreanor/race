@@ -4,7 +4,6 @@ import { HUNTER_HEIGHT, HUNTER_ROCKET_SCALE, HUNTER_ROCKETS, HUNTER_WIDTH, resol
 import { cityHaze } from '../cityHaze.ts';
 import { metalSheen } from '../metalSheen.ts';
 import { buildFighterRocket } from '../vehicleLayer/fighterRocketModel.ts';
-import { splitSilhouette } from '../vehicleLayer/lizardShadow.ts';
 import type { MechModel } from './mechModel.ts';
 import { walkerMaterials } from './walkerModel.ts';
 import { loadSculptureParts, sculptureParts, walkerSkin, type WalkerParts } from './walkerParts.ts';
@@ -33,16 +32,6 @@ const ROTOR_GAP = 0.32;
 /** the rockets under the pylons: their size against the jet's, and their middle behind the pylon's */
 const ROCKET_SCALE = HUNTER_ROCKET_SCALE;
 const ROCKET_BACK = 0.25;
-
-/** For the inexpensive projected shadow. The sculpture packs all these parts in one mesh. */
-function hullSection(x: number, y: number, z: number) {
-  if (z < -9 && (y > 4 || Math.abs(x) > 0.9)) return x > 0 ? 1 : 2; // fins
-  if (Math.abs(x) < 2) return 0; // cabin
-  const side = x > 0 ? 0 : 1;
-  if (Math.abs(x) < 4.5) return 3 + side; // wing roots
-  if (Math.abs(x) < 9.2) return 5 + side; // rotor housings
-  return 7 + side; // wingtips
-}
 
 /** The ring walls and both fins are cast into the same skin as the cockpit. Cut that skin
  * once at the wing roots and the narrow part of the tail, keeping its material groups.
@@ -334,7 +323,6 @@ export function buildCopter(paint: string, _accent?: string): MechModel {
       return part.points;
     };
     const at = wear(pelvis, 'hull');
-    splitSilhouette(parts.parts.get('hull')!.geometry, hullSection);
     root.userData.shadowPending = false;
     sides.forEach((side, i) => {
       const name = side > 0 ? 'left' : 'right';

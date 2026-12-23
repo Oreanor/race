@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { SHADOW_LAYER } from '../../world3d/map/sunShadow.ts';
+import { MOVING_SHADOW_LAYER } from '../../world3d/map/sunShadow.ts';
 
 type Part = THREE.Mesh<THREE.BufferGeometry, THREE.Material>;
 type Layout = { key: string; geometry: THREE.BufferGeometry; users: number };
@@ -229,7 +229,7 @@ export class RigSurface extends THREE.SkinnedMesh<THREE.BufferGeometry, THREE.Ma
     // a wing that has moved since is not to stand still until the next look: that look drops it
     if (this.parts.some((part) => bends(part.geometry))) return;
     this.shown = true;
-    for (const part of this.parts) part.layers.set(SHADOW_LAYER);
+    for (const part of this.parts) part.layers.set(MOVING_SHADOW_LAYER);
   }
 
   /** Drawn while the model is: call after the model's own visibility is settled for the frame. */

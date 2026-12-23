@@ -125,19 +125,12 @@ export class CameraRig {
   }
 
   /**
-   * Park the camera on the intro map without fading the picture in.
+   * Park the camera on the landing map, the car in the middle, without fading the picture in.
    * The loader draws this pose once, so the first visible frame is not the
    * first time the overhead view is sent to the driver.
    */
   frameIntroMap() {
     const position = this.game.spawn.getSpawnPosition();
-    const { width, height } = this.game.map.viewSize();
-    const metresPerPixel = 1400 / Math.max(1, height);
-    // Put the car to the right of the centred menu card, above the card on narrow screens.
-    const narrow = width < 510;
-    const dx = Math.max(0, Math.min(245, width / 2 - 28));
-    const dy = narrow ? Math.min(0, 76 - height / 2) : 0;
-    const center = offsetMeters(position, -dx * metresPerPixel, dy * metresPerPixel);
     this.game.overview = 1;
     this.game.overviewTarget = 1;
     this.game.overviewFree = true;
@@ -146,7 +139,7 @@ export class CameraRig {
     this.game.map.setScreenStream(true);
     this.game.map.setStreamCalm(false);
     this.game.map.jumpTo({
-      center,
+      center: position,
       zoom: this.overviewZoom(position[1]),
       pitch: 0,
       bearing: 0,
@@ -154,7 +147,7 @@ export class CameraRig {
     });
   }
 
-  /** Intro menu: top-down city map (same as M while driving) — pan/zoom, click to place spawn. */
+  /** Before the drive: top-down city map (same as M while driving) — pan/zoom, click where to land. */
   showIntroMap() {
     const position = this.game.spawn.getSpawnPosition();
     this.game.spawn.placeSpawnMarker(position);

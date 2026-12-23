@@ -223,6 +223,52 @@ export function setCardStage(st: CardStage, fit: CarFit, pivot: THREE.Object3D, 
   st.blob.scale.set((f.maxX - f.minX) * 1.25, (f.maxZ - f.minZ) * 1.35, 1);
 }
 
+type Program = { isReady: () => boolean; usedTimes: number };
+/** a driver that never reports its programs ready must not leave the card without a picture */
+const SHADERS_WAIT_MS = 20_000;
+
+/**
+ * The programs one drawing of `object` needs, asked for but not waited on. `scene` lights it; it
+ * need not be in the scene yet.
+ */
+export function cardPrograms(renderer: THREE.WebGLRenderer, object: THREE.Object3D, scene: THREE.Scene, camera: THREE.Camera, target: THREE.WebGLRenderTarget | null = null) {
+  const programs = new Set<Program>();
+  const before = renderer.getRenderTarget();
+  renderer.setRenderTarget(target);
+  try {
+    for (const material of renderer.compile(object, camera, scene)) {
+      const { currentProgram } = renderer.properties.get(material) as { currentProgram?: Program };
+      if (currentProgram) programs.add(currentProgram);
+    }
+  } finally {
+    renderer.setRenderTarget(before);
+  }
+  return programs;
+}
+
+/**
+ * Wait for programs without holding the page. Drawn straight away, a car's first frame stopped it
+ * until the driver had linked all ten or so, one after another, half a second each on a laptop;
+ * asked for ahead they link side by side on the driver's own threads.
+ */
+export async function programsReady(programs: Iterable<Program>, gone?: () => boolean) {
+  const waiting = new Set(programs);
+  const until = performance.now() + SHADERS_WAIT_MS;
+  while (!gone?.() && performance.now() < until) {
+    for (const program of waiting) if (program.isReady()) waiting.delete(program);
+    if (!waiting.size) return;
+    await new Promise(resolve => setTimeout(resolve, 10)); // also in a hidden tab, where no frame comes
+  }
+}
+
+/** All a card's first frame links: its street, drawn into a target of its own, and what stands on it. */
+export function cardSceneReady(st: CardStage, renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, gone?: () => boolean) {
+  return programsReady([
+    ...st.place ? cardPrograms(renderer, st.place.world, st.place.world, st.lens, st.scenery) : [],
+    ...cardPrograms(renderer, scene, scene, camera),
+  ], gone);
+}
+
 /** Every mesh of a car throws its shadow on the card's ground. */
 export function castShadows(model: THREE.Object3D) {
   model.traverse(part => { if (part instanceof THREE.Mesh) part.castShadow = true; });

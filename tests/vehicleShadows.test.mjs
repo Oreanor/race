@@ -83,13 +83,12 @@ async function trafficScene(t) {
   assert.ok(shadow.visible && shadow.material.opacity > 0 && shadow.material.opacity < 0.4);
   frame(350); // finish fading in
   frame(500); // let the static map refresh
-  return { here, spec, layer, root, shadow, moving, poses, frame };
+  return { here, spec, layer, root, shadow, moving, poses, frame, map };
 }
 
 test('a parked car can slide, drive off and disappear without leaving a shadow behind', async t => {
   const { here, spec, layer, root, shadow, poses, frame } = await trafficScene(t);
   assert.deepEqual([...poses.values()], [root.matrixWorld]);
-  assert.equal(shadow.visible, false);
   layer.setExtraTargets([{ ...spec, heading: 0.6, position: offsetPosition(here, 5, 10) }]);
   frame(16);
   assert.deepEqual([...poses.values()], [root.matrixWorld], 'the parked car was pushed sideways');
@@ -114,4 +113,39 @@ test('a traffic silhouette stays under its car on flat ground when shadow maps a
     assert.ok(shadow.scale.z > shadow.scale.x, 'the cached silhouette runs along the car');
     assert.ok(shadow.quaternion.angleTo(root.quaternion) < 1e-6);
   }
+});
+
+test('one sun for all: a low sun stretches a silhouette, a set one leaves only the shade underfoot', async t => {
+  const { shadow, moving, frame, map } = await trafficScene(t);
+  const sunAt = degrees => { map.lighting = { sunPos: { altitude: degrees * Math.PI / 180, azimuth: Math.PI / 2 } }; };
+  // Low has no maps. In the morning the car's own silhouette runs away from the sun, not straight down.
+  moving.setMode('off');
+  sunAt(6);
+  frame(16);
+  assert.ok(shadow.visible);
+  const lean = Math.max(shadow.scale.x, shadow.scale.z);
+  assert.ok(lean > 9, `a 4 m car at 6° cast only ${lean.toFixed(1)} m`);
+  sunAt(40);
+  frame(16);
+  assert.ok(Math.max(shadow.scale.x, shadow.scale.z) < lean * 0.75, 'shorter toward noon');
+  // no sun: the ready mark under the car, its own size
+  sunAt(-3);
+  frame(16);
+  assert.ok(shadow.visible && shadow.scale.z < 4.6 && shadow.scale.x < 2.6);
+});
+
+test('the shade underfoot gives way to the sun as the map takes over', async t => {
+  const { shadow, moving, frame, map } = await trafficScene(t);
+  moving.setMode('soft');
+  frame(16);
+  const inSun = shadow.visible ? shadow.material.opacity : 0;
+  assert.ok(inSun > 0.2 && inSun < 0.35, 'near us it stands on the ground even in a house\'s shade');
+  const cast = map.castMovingShadow;
+  const shades = [0.75, 0.5, 0].map(share => {
+    map.castMovingShadow = () => share;
+    frame(16);
+    return shadow.visible ? shadow.material.opacity : 0;
+  });
+  map.castMovingShadow = cast;
+  assert.ok(inSun < shades[0] && shades[0] < shades[1] && shades[1] < shades[2] && shades[2] <= 0.42 + 1e-9, String(shades));
 });

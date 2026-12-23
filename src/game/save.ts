@@ -1,7 +1,7 @@
 import { progressStore } from '../net/profile.ts';
 import { POLICE_COPTER_ID, type MechLoadout } from './mech/MechSpec.ts';
 import type { PlayerCarry } from './offers.ts';
-import { FORMER_SHOP_IDS, NISSAN_NOTE_ID, ownedVehicles, STARTING_CASH } from '../config/vehicle.config.ts';
+import { cars, carPrice, FORMER_SHOP_IDS, isShopCar, NISSAN_NOTE_ID, ownedVehicles, STARTING_CASH } from '../config/vehicle.config.ts';
 
 /** Progress: survives a reload and a return to the intro (money, garage, last spot). */
 export type GameSave = {
@@ -253,6 +253,15 @@ export function savedCarry(save: GameSave): PlayerCarry {
     garage: ownedVehicles(save.garage ?? [save.carId], save.earnedTransport ?? []),
     earnedTransport: save.earnedTransport, story: save.story,
   };
+}
+
+/** A car bought in the menu before any city is loaded: the carry with it in the garage, or null. */
+export function buyFromCarry(carry: PlayerCarry | null, carId: string): PlayerCarry | null {
+  const car = cars.find(entry => entry.id === carId);
+  const run = carry ?? { money: STARTING_CASH, fuel: 1, hpRatio: 1 };
+  const garage = run.garage ?? [];
+  if (!car || !isShopCar(carId) || garage.includes(carId) || carPrice(car) > run.money) return null;
+  return { ...run, money: run.money - carPrice(car), garage: [...garage, carId] };
 }
 
 /** Local test fleet. The intro and engine must agree on both purchases and earned vehicles. */

@@ -54,3 +54,27 @@ test('merged ways are judged part by part; a footway under a house opens even if
   assert.equal(brunnel(2), undefined, 'a footway under the house');
   assert.equal(brunnel(3), 'tunnel', 'a long footway tunnel');
 });
+
+test('a stub of a few metres between two streets is a street, a piece of a long tunnel is not', () => {
+  // ~4.1 units a metre
+  const street = { class: 'minor' }, tunnel = { class: 'minor', brunnel: 'tunnel' };
+  const roads = layer([
+    { type: 2, properties: street, geometry: [...line(100, 100, 400, 100), ...line(430, 100, 800, 100)] },
+    { type: 2, properties: tunnel, geometry: line(400, 100, 430, 100) }, // 7 m between two streets
+    { type: 2, properties: street, geometry: line(100, 500, 400, 500) },
+    { type: 2, properties: tunnel, geometry: line(400, 500, 430, 500) }, // as short, but the tunnel goes on
+    { type: 2, properties: tunnel, geometry: line(430, 500, 2500, 500) },
+    { type: 2, properties: street, geometry: [...line(100, 900, 400, 900), ...line(430, 900, 800, 900)] },
+    { type: 2, properties: { ...tunnel, layer: -1 }, geometry: line(400, 900, 430, 900) }, // under something
+    { type: 2, properties: street, geometry: [...line(100, 1300, 400, 1300), ...line(430, 1300, 800, 1300)] },
+    { type: 2, properties: tunnel, geometry: line(400, 1300, 430, 1300) }, // under the street below
+    { type: 2, properties: street, geometry: line(415, 1100, 415, 1500) },
+    { type: 2, properties: { class: 'path', subclass: 'footway' }, geometry: line(630, 1700, 800, 1700) },
+    { type: 2, properties: street, geometry: line(100, 1700, 600, 1700) },
+    { type: 2, properties: tunnel, geometry: line(600, 1700, 630, 1700) }, // only a footpath on the far side
+  ]);
+  openBuildingPassages({ layers: { transportation: roads } } as never, 1000);
+  assert.deepEqual([1, 3, 4, 6, 8, 12].map(i => roads.feature(i).properties.brunnel),
+    [undefined, 'tunnel', 'tunnel', 'tunnel', 'underpass', 'tunnel']);
+  assert.equal(roads.feature(1).properties.passage, undefined, 'no house over it');
+});

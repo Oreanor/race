@@ -13,14 +13,16 @@ import StickerAlbum from './album/StickerAlbum';
 import NewCarCards from './album/NewCarCards';
 import { clearPictures } from './album/stickerCache';
 import { closeStudio, sticker } from './album/stickerShots';
+import { prepareMenuCards } from './album/menuCards';
 import { findPlaces } from '@/game/findPlaces';
 import { LocalityWatch } from '@/game/locality';
 import { healthColor } from '@/game/health';
 import { GameEngine } from '@/game/GameEngine';
 import { DEFAULT_QUALITY, QUALITY_VERSION, savedQuality } from '@/game/graphicsQuality';
+import { DRIVE_WAIT_MS } from '@/rendering/startupAssets';
 import { type BountyOffer, type DealerOffer, type EventOffer, type EventResult, type FuelHud, type HudParticipant, type PlayerCarry, type BankOffer, type RideOffer, type ServiceOffer, type Settings, type Theme, type TravelOffer } from '@/game/offers';
 import { EVACUATION_COST } from '@/game/Fuel';
-import { loadSave, savedHealthRatio, savedCarry, startingCarry, wipeProgress, writeSave, type GameSave } from '@/game/save';
+import { buyFromCarry, loadSave, savedHealthRatio, savedCarry, startingCarry, wipeProgress, writeSave, type GameSave } from '@/game/save';
 import {
   loadMapLabelFilters,
   MAP_LABEL_KINDS,
@@ -41,6 +43,15 @@ function cheapestCarIndex() {
 
 /** Intro carousel: cars by price, then fighter, mech, tank, beasts, saucer. */
 const introCars = [...cars].sort(compareFleet);
+
+/**
+ * What stands on the screen before the drive: the garage's cards getting ready, the menu over the
+ * loading picture, the chosen city loading, and its map from above, where the player picks the
+ * spot to land at. Nothing of the city is asked for until the menu says go.
+ */
+type Stage = 'garage' | 'menu' | 'city' | 'landing';
+
+const sameCity = (a: City, b: City) => a.name === b.name && Math.abs(a.coords[0] - b.coords[0]) < 1e-4 && Math.abs(a.coords[1] - b.coords[1]) < 1e-4;
 
 /** The logo's steering wheel: its tilt at rest, how far it turns each way, and how fast it turns. */
 const WHEEL_REST = -10;
@@ -323,6 +334,11 @@ export default function Game() {
     }
     return cities[0];
   });
+  /** the city the engine is made for: none until the menu says go (`place` is the one chosen there) */
+  const [trip, setTrip] = useState<{ place: City } | null>(null);
+  const world = trip?.place ?? place;
+  /** the player picked a city in the menu since the last drive: go to its middle, not to the saved spot */
+  const pickedCity = useRef(false);
   // open on the cheapest car — with STARTING_CASH only beaters are affordable
   const [car, setCar] = useState(() => {
     const save = firstSave;
@@ -338,12 +354,25 @@ export default function Game() {
   const [approaching, setApproaching] = useState(false);
   const [loadingSpawn, setLoadingSpawn] = useState(false);
   const [booted, setBooted] = useState(false);
+  const [stage, setStage] = useState<Stage>('garage');
+  /** W or M was pressed on the landing map before the streets there and the vehicles were in: how far they are, % */
+  const [startShare, setStartShare] = useState<number | null>(null);
+  const riseTimer = useRef(0);
   const [terrainStalled, setTerrainStalled] = useState(false);
   const [graphicsIssue, setGraphicsIssue] = useState<'webgl.failed' | 'webgl.lost' | null>(null);
   // counts the loads: each one gets its own loading screen (and its own random still)
   const [loadRound, setLoadRound] = useState(0);
   const loadTrack = useRef<HTMLDivElement>(null);
   const loadProgress = useRef(0);
+  const paintLoad = useCallback((n: number) => {
+    loadProgress.current = n;
+    const track = loadTrack.current;
+    if (!track) return;
+    const pct = Math.round(n * 100);
+    track.setAttribute('aria-valuenow', String(pct));
+    const fill = track.firstElementChild as HTMLElement | null;
+    if (fill) fill.style.width = `${pct}%`;
+  }, []);
   const [travelLoad, setTravelLoad] = useState<'pending' | 'arrived' | null>(null);
   const [darkMap, setDarkMap] = useState(false);
   const loadingWheel = useRef<SVGSVGElement>(null);
@@ -355,12 +384,14 @@ export default function Game() {
   const wheelDrag = useRef<{ pointer: number; center: [number, number]; last: number; steer: number } | null>(null);
   /** What the wheel does again once it is let go and back at rest (the loading loop, or nothing). */
   const wheelResume = useRef<() => void>(() => {});
+  // the wheel drives while something loads and rests in the menu
+  const atRest = stage === 'menu' || stage === 'landing';
   useEffect(() => {
     const wheel = loadingWheel.current;
     const logo = loadingLogo.current;
     const held = wheelDrag.current != null;
-    const wheelPose = booted && wheel && wheelMotion.current && !held ? getComputedStyle(wheel).transform : null;
-    const logoPose = booted && logo && logoMotion.current ? getComputedStyle(logo).transform : null;
+    const wheelPose = atRest && wheel && wheelMotion.current && !held ? getComputedStyle(wheel).transform : null;
+    const logoPose = atRest && logo && logoMotion.current ? getComputedStyle(logo).transform : null;
     wheelResume.current = () => {};
     if (!held) {
       wheelMotion.current?.cancel();
@@ -370,7 +401,7 @@ export default function Game() {
     logoMotion.current = null;
     if (storyOpen || driving || !wheel || !logo || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const steeringEase = WHEEL_EASE;
-    if (!booted) {
+    if (!atRest) {
       const turns = [{ angle: 0, time: 0 }, { angle: 0, time: 550 }];
       let time = 550;
       for (let i = 0; i < 10; i++) {
@@ -416,7 +447,7 @@ export default function Game() {
         logoMotion.current = logo.animate([{ transform: `translateY(${y}px)` }, { transform: 'translateY(0)' }], settle);
       }
     }
-  }, [booted, driving, storyOpen]);
+  }, [atRest, driving, storyOpen]);
   useEffect(() => () => {
     wheelMotion.current?.cancel();
     logoMotion.current?.cancel();
@@ -473,6 +504,21 @@ export default function Game() {
   const [brandRising, setBrandRising] = useState(false);
   /** after logo settles: plaque fades in under the logo */
   const [introIn, setIntroIn] = useState(false);
+  /** The menu over the picture: after a load the status fades, the logo rises, then the plaque comes in. */
+  const showMenu = useCallback((atOnce = false) => {
+    window.clearTimeout(riseTimer.current);
+    setStage('menu');
+    if (atOnce) {
+      setBrandRising(true);
+      setIntroIn(true);
+      return;
+    }
+    riseTimer.current = window.setTimeout(() => {
+      setBrandRising(true);
+      riseTimer.current = window.setTimeout(() => setIntroIn(true), 1000);
+    }, 400);
+  }, []);
+  useEffect(() => () => window.clearTimeout(riseTimer.current), []);
   const [exitConfirm, setExitConfirm] = useState(false);
   const [restartConfirm, setRestartConfirm] = useState(false);
   /** set while starting over, so no pending persist writes the old run back */
@@ -491,7 +537,7 @@ export default function Game() {
   const [eventOffer, setEventOffer] = useState<EventOffer | null>(null);
   const [eventResult, setEventResult] = useState<EventResult | null>(null);
   const [transfer, setTransfer] = useState<'loading' | 'failed' | null>(null);
-  const [status, setStatus] = useState(() => t('loading.city'));
+  const [status, setStatus] = useState(() => t('loading.garage'));
   const [statusToast, setStatusToast] = useState('');
   const showToast = useCallback((text: string, duration: number) => {
     setStatusToast(text);
@@ -590,8 +636,8 @@ export default function Game() {
   /** Keep money/garage when the engine remounts (city change) or after leaving the road. */
   const stashProgress = useCallback((nextPlace?: City) => {
     const game = engine.current;
-    const where = nextPlace ?? place;
-    const save = game?.snapshot({ name: place.name, country: place.country, coords: place.coords });
+    const where = nextPlace ?? world;
+    const save = game?.snapshot({ name: world.name, country: world.country, coords: world.coords });
     if (save) {
       const progress: GameSave = nextPlace ? {
         ...save, place: { name: where.name, country: where.country, coords: [...where.coords] },
@@ -610,7 +656,8 @@ export default function Game() {
     const prev = carryRef.current;
     if (!prev) return;
     if (nextPlace) {
-      cityHopRef.current = true;
+      // (with no engine yet there is no old map whose end could write the old spot back)
+      cityHopRef.current = game != null;
       carryRef.current = {
         ...prev,
         garage: ownedVehicles(prev.garage ?? [], prev.earnedTransport ?? []),
@@ -620,7 +667,7 @@ export default function Game() {
         },
       };
     }
-  }, [place]);
+  }, [world, keepPurse]);
   const [settings, setSettings] = useState<Settings>(() => {
     // like language: saved choice, else the browser's light/dark preference
     let theme: Theme = 'light';
@@ -660,26 +707,30 @@ export default function Game() {
     return defaults;
   });
 
+  // The menu's own load: the garage's cards, once. The city waits for the word to go.
+  useEffect(() => {
+    let gone = false;
+    void prepareMenuCards(shownCars, shownIndex, entry => garageIds.includes(entry.id), share => { if (!gone) paintLoad(share); })
+      .then(() => { if (!gone) showMenu(); });
+    return () => { gone = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Recreate the engine only when the city changes. Car swaps reuse the live map.
   useEffect(() => {
-    loadProgress.current = 0;
+    if (!trip) return;
+    const { place } = trip;
+    paintLoad(0);
     setGraphicsIssue(null);
     setTerrainStalled(false);
-    if (!arriveRef.current) {
-      setLoadRound((round) => round + 1);
-      setTravelLoad(null);
-    }
+    if (!arriveRef.current) setTravelLoad(null);
     setStatus(t('loading.city'));
     setApproaching(false);
     setBooted(false);
     setDarkMap(false);
-    setBrandRising(false);
-    setIntroIn(false);
     let game: GameEngine | undefined;
     let clockAt = 0;
     let hudMoney: number | undefined;
-    let riseTimer = 0;
-    let introTimer = 0;
     let cleanupBootTiming: (() => void) | undefined;
     // the town / village under the car, for the HUD (the chosen city until it answers)
     const locality = new LocalityWatch();
@@ -807,15 +858,6 @@ export default function Game() {
         setApproaching(active);
         setLoadingSpawn(loading);
       };
-      const paintLoad = (n: number) => {
-        loadProgress.current = n;
-        const track = loadTrack.current;
-        if (!track) return;
-        const pct = Math.round(n * 100);
-        track.setAttribute('aria-valuenow', String(pct));
-        const fill = track.firstElementChild as HTMLElement | null;
-        if (fill) fill.style.width = `${pct}%`;
-      };
       live.onLoadProgress = paintLoad;
       if (process.env.NODE_ENV === 'development' && location.hostname === 'localhost' && location.search === '?timeBoot') {
         const trace = document.createElement('pre');
@@ -843,8 +885,8 @@ export default function Game() {
         document.addEventListener('visibilitychange', changed);
         sample('begin');
         const timer = window.setInterval(() => {
-          if (document.querySelector('.brand-stage.is-ready')) {
-            sample('menu ' + Math.round(performance.now()-start));
+          if (document.querySelector('.landing-hint')) {
+            sample('landing ' + Math.round(performance.now()-start));
             clearInterval(timer);
             document.removeEventListener('visibilitychange', changed);
           } else sample();
@@ -852,27 +894,19 @@ export default function Game() {
         cleanupBootTiming = () => { clearInterval(timer); document.removeEventListener('visibilitychange', changed); trace.remove(); };
       }
       live.onTerrainStalled = setTerrainStalled;
+      live.arriving = arriveRef.current;
       live.onBoot = (ready) => {
-        window.clearTimeout(riseTimer);
-        window.clearTimeout(introTimer);
         setBooted(ready);
-        if (!ready) {
-          setBrandRising(false);
-          setIntroIn(false);
-          return;
-        }
-        // 1) status fades out → 2) logo rises 1s → 3) plaque fades in place
-        riseTimer = window.setTimeout(() => {
-          setBrandRising(true);
-          introTimer = window.setTimeout(() => setIntroIn(true), 1000);
-        }, 400);
-        // Same calm intro for reload and a fresh city — only a bought ticket auto-drives in.
+        if (!ready) return;
+        // The city from above, to pick the landing — only a bought ticket auto-drives in.
         if (arriveRef.current) {
           arriveRef.current = false;
-          setDriving(live.setDriving(true, false));
+          const away = live.setDriving(true, false);
+          setDriving(away);
           setApproaching(live.approaching);
           setTravelLoad('arrived');
-        }
+          if (!away) showMenu(true);
+        } else setStage('landing');
       };
       game.travel.onOffer = (offer) => setTravelOffer(offer);
       game.shops.onServiceOffer = (offer) => setServiceOffer(offer);
@@ -918,6 +952,7 @@ export default function Game() {
         arriveRef.current = false;
         setTravelLoad(null);
         setDriving(false);
+        setStage('city');
       }
     }
     return () => {
@@ -934,8 +969,6 @@ export default function Game() {
       } else if (bootCarry && !carryRef.current) {
         carryRef.current = bootCarry;
       }
-      window.clearTimeout(riseTimer);
-      window.clearTimeout(introTimer);
       locality.dispose();
       cleanupBootTiming?.();
       mapLocality.dispose();
@@ -943,7 +976,7 @@ export default function Game() {
       engine.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [place]);
+  }, [trip]);
 
   useEffect(() => {
     // On the road the engine can drive a vehicle that isn't in the garage yet.
@@ -972,7 +1005,7 @@ export default function Game() {
     observer.observe(viewport);
     for (const widget of widgets) observer.observe(widget);
     return () => { observer.disconnect(); map.hudBounds = []; };
-  }, [driving, approaching, mapViewOpen, statusToast, place, lang]);
+  }, [driving, approaching, mapViewOpen, statusToast, trip, lang]);
 
   // City search
   useEffect(() => {
@@ -1021,7 +1054,7 @@ export default function Game() {
       cancelAnimationFrame(frame);
       game.map.off('render', drawn);
     };
-  }, [settings, place, showToast]);
+  }, [settings, trip, showToast]);
   useEffect(() => engine.current?.places.setMapLabelFilters(mapLabels), [mapLabels]);
   useEffect(() => {
     const game = engine.current;
@@ -1031,17 +1064,82 @@ export default function Game() {
     if (!game.setDriving(driving) && driving) {
       setDriving(false);
       setApproaching(false);
+      showMenu(true);
       return;
     }
     if (!driving) return;
     // and should the fly-in never start or never report its end, do not hang on it
     const timer = window.setTimeout(() => {
       if (engine.current !== game) return;
-      if (!game.driving) { setDriving(false); setApproaching(false); }
+      if (!game.driving) { setDriving(false); setApproaching(false); showMenu(true); }
       else if (!game.approaching) setApproaching(false);
     }, 4000);
     return () => window.clearTimeout(timer);
-  }, [driving]);
+  }, [driving, showMenu]);
+
+  // Behind the menu's picture nothing of the city is drawn: the cards have the graphics card alone.
+  useEffect(() => {
+    if (engine.current) engine.current.covered = stage === 'menu' && !driving;
+  }, [stage, driving, trip]);
+
+  /** The menu's word: load the chosen city, or go straight to its map if it still stands behind. */
+  const go = useCallback(() => {
+    setSettingsOpen(false);
+    setSearchOpen(false);
+    window.clearTimeout(riseTimer.current);
+    setBrandRising(false);
+    setIntroIn(false);
+    setStartShare(null);
+    const game = engine.current;
+    if (game?.booted && trip && !graphicsIssue && sameCity(trip.place, place)) {
+      pickedCity.current = false;
+      game.covered = false;
+      game.camera.showIntroMap();
+      setStage('landing');
+      return;
+    }
+    if (pickedCity.current) stashProgress(place);
+    pickedCity.current = false;
+    setStage('city');
+    setTrip({ place });
+  }, [graphicsIssue, place, stashProgress, trip]);
+
+  /** W or M on the landing map: off, once the streets there and every vehicle are in (they load on while we choose). */
+  const land = useCallback(() => {
+    const game = engine.current;
+    if (!game || stage !== 'landing' || drivingRef.current) return;
+    if (!game.driveReady()) {
+      setStartShare(left => left ?? Math.floor(game.driveShare() * 100));
+      return;
+    }
+    setStartShare(null);
+    setApproaching(true);
+    setDriving(true);
+  }, [stage]);
+  const waitingToLand = startShare != null;
+  useEffect(() => {
+    if (!waitingToLand) return;
+    const since = performance.now();
+    const timer = window.setInterval(() => {
+      const game = engine.current;
+      if (!game) return;
+      if (!game.driveReady() && performance.now() - since < DRIVE_WAIT_MS) {
+        setStartShare(Math.floor(game.driveShare() * 100));
+        return;
+      }
+      setStartShare(null);
+      setApproaching(true);
+      setDriving(true);
+    }, 150);
+    return () => window.clearInterval(timer);
+  }, [waitingToLand]);
+
+  /** Esc: from the landing map back to the menu, the city kept; from a load, the load given up. */
+  const backToMenu = useCallback(() => {
+    setStartShare(null);
+    if (stage === 'city') setTrip(null);
+    showMenu(true);
+  }, [showMenu, stage]);
 
   const toggleMapLabel = useCallback((kind: MapLabelKind) => {
     setMapLabels((prev) => {
@@ -1106,7 +1204,8 @@ export default function Game() {
           (e.target as HTMLElement).blur();
         }
         e.preventDefault();
-        setSettingsOpen(open => !open);
+        if (!drivingRef.current && (stage === 'city' || stage === 'landing')) backToMenu();
+        else if (drivingRef.current || stage === 'menu') setSettingsOpen(open => !open);
         return;
       }
       if (e.code === 'KeyY' && !e.repeat
@@ -1130,7 +1229,7 @@ export default function Game() {
         setTowAsk((open) => !open);
         return;
       }
-      if (e.code === 'KeyC' && !e.repeat && booted && shownCars.length && !drivingRef.current
+      if (e.code === 'KeyC' && !e.repeat && introIn && shownCars.length && !drivingRef.current
         && !settingsOpen && !keysOpen && !exitConfirm && !e.ctrlKey && !e.metaKey && !e.altKey
         && !(e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.closest('input, select, textarea')))) {
         e.preventDefault();
@@ -1141,18 +1240,19 @@ export default function Game() {
         });
         return;
       }
-      if (e.code !== 'KeyW' || e.repeat) return;
-      if (drivingRef.current || !booted) return;
-      if (!garageIds.includes(introCars[car].id)) return;
+      if (e.code !== 'KeyW' && e.code !== 'KeyM' || e.repeat || drivingRef.current) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement) return;
-      e.preventDefault();
-      setApproaching(true);
-      setDriving(true);
-      setSettingsOpen(false);
+      if (stage === 'landing') {
+        e.preventDefault();
+        land();
+      } else if (e.code === 'KeyW' && introIn && !settingsOpen && garageIds.includes(introCars[car].id)) {
+        e.preventDefault();
+        go();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [booted, car, garageIds, shownCars, purse, settingsOpen, keysOpen, exitConfirm, settings.skin, update, mapViewOpen, photos, rulesOpen, takePhoto]);
+  }, [stage, introIn, car, garageIds, shownCars, purse, settingsOpen, keysOpen, exitConfirm, settings.skin, update, mapViewOpen, photos, rulesOpen, takePhoto, go, land, backToMenu]);
   useEffect(() => () => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     window.clearTimeout(placeFlashTimer.current);
@@ -1171,7 +1271,7 @@ export default function Game() {
       if (map?.perfMonitor === monitor) map.perfMonitor = null;
       monitor.dispose(); perfGl.current = null; perfListener.current?.(null); setBench(null);
     };
-  }, [perfOn, booted, place]);
+  }, [perfOn, booted, trip]);
 
   const runBench = () => {
     const gl = perfGl.current;
@@ -1225,7 +1325,10 @@ export default function Game() {
     }
     setCar(introCars.findIndex(car => car.id === save.carId));
     setMapViewOpen(false);
-    setPlace({ ...place, coords: [...save.position], heading: save.heading * 180 / Math.PI });
+    const back = { ...world, coords: [...save.position] as [number, number], heading: save.heading * 180 / Math.PI };
+    setPlace(back);
+    // to the menu: the city is built again when we set off
+    setTrip(drive ? { place: back } : null);
   };
   const dismissResult = () => {
     setEventResult(null);
@@ -1242,6 +1345,7 @@ export default function Game() {
     setExitConfirm(false);
     setSettingsOpen(false);
     setDriving(false);
+    showMenu(true);
     setApproaching(false);
     setFuelOut(false);
     setTravelOffer(null);
@@ -1261,7 +1365,7 @@ export default function Game() {
       if (wipingRef.current || arriveRef.current) return;
       const game = engine.current;
       // null while the engine is still booting — keep the old save untouched
-      const save = game?.snapshot({ name: place.name, country: place.country, coords: place.coords });
+      const save = game?.snapshot({ name: world.name, country: world.country, coords: world.coords });
       if (save) {
         writeSave(save);
         keepPurse(save.money);
@@ -1281,7 +1385,7 @@ export default function Game() {
       window.removeEventListener('pagehide', onLeave);
       document.removeEventListener('visibilitychange', onLeave);
     };
-  }, [driving, place]);
+  }, [driving, world, keepPurse]);
 
   const query = search.trim().toLowerCase();
   const ownsStarter = garageIds.includes(introCars[car].id);
@@ -1289,8 +1393,17 @@ export default function Game() {
   /** Buy a car in the menu at the start of a game: the money and the car kept in the save there is. */
   const buyInGarage = (carId: string) => {
     const game = engine.current;
-    if (!game || game.buyFromGarage(carId) == null) return;
-    const save = game.snapshot(place);
+    if (!game) {
+      // no city yet: the purse and the garage are the carry's, which the engine starts from
+      const bought = buyFromCarry(carryRef.current, carId);
+      if (!bought) return;
+      carryRef.current = bought;
+      keepPurse(bought.money);
+      setGarageIds(bought.garage ?? []);
+      return;
+    }
+    if (game.buyFromGarage(carId) == null) return;
+    const save = game.snapshot(world);
     if (!save) return;
     // The preview can still be switching when the click arrives.
     save.carId = carId;
@@ -1298,13 +1411,14 @@ export default function Game() {
     keepPurse(save.money);
     setGarageIds(save.garage ?? []);
   };
-  const chosen = (c: City) => c.name === place.name && Math.abs(c.coords[0] - place.coords[0]) < 1e-4 && Math.abs(c.coords[1] - place.coords[1]) < 1e-4;
+  const chosen = (c: City) => sameCity(c, place);
   const option = (c: City) => (
     <button
       key={c.name + '|' + c.coords[0].toFixed(3) + '|' + c.coords[1].toFixed(3)}
       className={'city-option ' + (chosen(c) ? 'selected' : '')}
       onClick={() => {
-        stashProgress(c);
+        // only chosen here: the city loads when we set off
+        pickedCity.current = true;
         setPlace(c);
         setSearch(placeLabel(c).name);
         setSearchOpen(false);
@@ -1408,7 +1522,7 @@ export default function Game() {
       className="ui-btn drive"
       disabled={!ownsStarter}
       title={ownsStarter ? undefined : t('intro.buyFirst')}
-      onClick={() => { setApproaching(true); setDriving(true); setSettingsOpen(false); }}
+      onClick={go}
     >
       {t('drive')}
     </button>
@@ -1443,11 +1557,12 @@ export default function Game() {
       {/* a new still each time the city loads again (a trip, a reload of the world) */}
       <LoadingScreen key={loadRound} text={graphicsIssue ? t(graphicsIssue) : status || t('loading.city')}
         retry={graphicsIssue ? { label: t('transfer.retry'), run: () => {
-          if (!arriveRef.current) setDriving(false);
-          setPlace({ ...place });
+          if (!arriveRef.current) { setDriving(false); setStage('city'); }
+          setTrip({ place: world });
         } }
           : terrainStalled ? { label: t('transfer.retry'), run: () => engine.current?.feed.retryTerrain() } : undefined}
-        out={!graphicsIssue && booted && brandRising && travelLoad !== 'pending'} travel={travelLoad != null}
+        out={!graphicsIssue && booted && (driving ? travelLoad !== 'pending' : stage === 'landing')}
+        still={!graphicsIssue && !driving && stage === 'menu'} travel={travelLoad != null}
         barRef={(node) => { loadTrack.current = node; if (node && loadProgress.current > 0) {
           const pct = Math.round(loadProgress.current * 100);
           node.setAttribute('aria-valuenow', String(pct));
@@ -1456,8 +1571,17 @@ export default function Game() {
         } }} />
       {introIn || driving ? <PlayerProfile driving={driving} /> : null}
       {perfOn && <PerfOverlay mode={t('settings.stats')} subscribe={subscribePerf} bench={bench} onBench={runBench} />}
-      {!driving && (
-        <div className={`brand-stage${!booted || !brandRising ? ' is-booting' : introIn ? ' is-ready' : ' is-revealing'}${brandRising && darkMap ? ' is-map-dark' : ''}`}>
+      {stage === 'landing' && !driving && (
+        <div className="map-hint landing-hint" role="status">
+          {startShare != null ? <span>{t('landing.wait', { n: startShare })}</span> : <>
+            <span>{t('landing.pick')}</span>
+            <span>{t('landing.start').split(/\b([WM])\b/).map((part, i) => i % 2 ? <kbd key={i}>{part}</kbd> : part)}</span>
+          </>}
+          <small>{t('landing.back')}</small>
+        </div>
+      )}
+      {!driving && stage !== 'landing' && (
+        <div className={`brand-stage${!brandRising ? ' is-booting' : introIn ? ' is-ready' : ' is-revealing'}${brandRising && darkMap ? ' is-map-dark' : ''}`}>
           <div className="map-loader-bg" aria-hidden={brandRising} />
           {/* on the dev server only: the check stands, a click away from the menu */}
           {process.env.NODE_ENV === 'development' && introIn && <a className="dev-stands-link" href="/stands">Стенды</a>}
@@ -1468,7 +1592,7 @@ export default function Game() {
                 onDragStart={(e) => e.preventDefault()} /> omni rider
             </div>
             <div className="brand-stage-slot" aria-live="polite">
-              <div className={`boot-preload${booted ? ' is-out' : ''}`}>
+              <div className={`boot-preload${stage === 'menu' ? ' is-out' : ''}`}>
                 <span className="live-dot" />
                 <span>{status || t('loading.city')}</span>
               </div>
@@ -1678,7 +1802,7 @@ export default function Game() {
       {travelOffer && driving && !fuelOut && (
         <TravelDialog
           offer={travelOffer}
-          current={place}
+          current={world}
           onStay={() => engine.current?.travel.decline()}
           onBuy={(city) => {
             const kind = travelOffer.kind;
@@ -1699,7 +1823,11 @@ export default function Game() {
             fetch(asset(`/api/hub?kind=${kind}&lat=${city.coords[1]}&lng=${city.coords[0]}`), { signal: AbortSignal.timeout(12000) })
               .then((response) => response.json() as Promise<[number, number] | null>)
               .catch(() => null)
-              .then((hub) => setPlace(hub ? { ...city, coords: hub } : city));
+              .then((hub) => {
+                const next = hub ? { ...city, coords: hub } : city;
+                setPlace(next);
+                setTrip({ place: next });
+              });
           }}
         />
       )}
@@ -1823,7 +1951,7 @@ export default function Game() {
         const keepSpoils = () => {
           const game = engine.current;
           if (game?.crime.keepSpoils()) {
-            const save = game.snapshot(place);
+            const save = game.snapshot(world);
             if (save) { setGarageIds(save.garage ?? []); writeSave(save); }
           }
           setEventResult(null);

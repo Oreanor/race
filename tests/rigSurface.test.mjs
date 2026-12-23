@@ -13,7 +13,7 @@ const { RigSurface } = await import('../src/rendering/mech/rigSurface.ts');
 const { buildFighter, updateFighterRockets } = await import('../src/rendering/vehicleLayer/fighterModel.ts');
 const { buildDinoMech } = await import('../src/rendering/mech/mechModel.ts');
 const { buildSpider } = await import('../src/rendering/vehicleLayer/spiderModel.ts');
-const { SHADOW_LAYER } = await import('../src/world3d/map/sunShadow.ts');
+const { MOVING_SHADOW_LAYER } = await import('../src/world3d/map/sunShadow.ts');
 
 /** The scene as the vehicle layer has it: tiny map units, the surface drawn after the model. */
 function stand(frame, root = frame) {
@@ -70,7 +70,7 @@ test('a fighting machine is drawn in a few calls with every part where it stood'
       scene.updateMatrixWorld(true);
       assertSamePicture(frame, surface, `${name} at ${yaw}`);
     }
-    assert.ok(surface.parts.every((part) => part.layers.mask === 1 << SHADOW_LAYER), 'the sun still sees the parts');
+    assert.ok(surface.parts.every((part) => part.layers.mask === 1 << MOVING_SHADOW_LAYER), 'the sun still sees the parts');
     surface.release();
     assert.equal(calls(root), before, `${name}: the parts are drawn again after the release`);
   }

@@ -116,47 +116,6 @@ export async function savedSticker(id: string, owned = true) {
   if (blob && key === latest) return remember(id, key, Promise.resolve(blob), true).url;
 }
 
-/** Yield between cars. A page turn, departure or reset cancels even a pending disk read. */
-export function warmPictures<T extends { id: string }>(fleet: T[], shoot: (car: T) => Promise<string>, close: () => void) {
-  const epoch = generation;
-  let stopped = false;
-  let used = false;
-  let cancel = () => {};
-  const stop = () => {
-    if (stopped) return;
-    stopped = true;
-    cancel();
-    if (used) close();
-  };
-  let index = 0;
-  const next = () => {
-    if (stopped || epoch !== generation || index >= fleet.length) return stop();
-    const car = fleet[index++];
-    const run = async () => {
-      if (stopped || epoch !== generation) return stop();
-      try {
-        const url = await savedSticker(car.id);
-        if (!url && !stopped && epoch === generation) {
-          used = true;
-          await shoot(car);
-        }
-      } catch (error) {
-        console.warn('Album picture', car.id, error);
-      }
-      next();
-    };
-    if (typeof requestIdleCallback === 'function') {
-      const handle = requestIdleCallback(run, { timeout: 500 });
-      cancel = () => cancelIdleCallback(handle);
-    } else {
-      const handle = setTimeout(run, 50);
-      cancel = () => clearTimeout(handle);
-    }
-  };
-  next();
-  return stop;
-}
-
 export function keepPicture(id: string, blob: Promise<Blob>, owned: boolean, pose = cardPose(id)) {
   const entry = remember(id, stickerKey(id, pose), blob, owned);
   if (owned) void blob.then(data => store(id, entry, data), () => {});

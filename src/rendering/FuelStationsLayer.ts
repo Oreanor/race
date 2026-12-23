@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { MapLayer, ThreeMap } from '@/world3d/map/ThreeMap';
 import type { Station } from '@/game/poi';
 import { mercatorPerMeter, mercatorX01, mercatorY01 } from '@/world3d/map/camera';
+import { SHADOW_LAYER } from '@/world3d/map/sunShadow';
 import { simpleLit, standaloneUniforms, type SimpleLitUniforms } from '@/world3d/map/simpleLit';
 
 // One instance per colour and forecourt, including both pump islands.
@@ -71,6 +72,8 @@ export function fuelStationsLayer(map0: () => ThreeMap | null = () => null): Map
     const mesh = new THREE.InstancedMesh(part.geometry, simpleLit(part.color, uniforms, { side: THREE.DoubleSide }), MAX);
     mesh.count = 0;
     mesh.frustumCulled = false;
+    // a canopy stands in the sun as the houses do
+    mesh.layers.enable(SHADOW_LAYER);
     scene.add(mesh);
     return mesh;
   });
@@ -155,6 +158,7 @@ export function fuelStationsLayer(map0: () => ThreeMap | null = () => null): Map
       stations = next.slice(0, MAX);
       useTerrain = terrain;
       rebuild();
+      map?.shadowTouched();
       map?.triggerRepaint();
     },
     onAdd(nextMap, gl) {

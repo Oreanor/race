@@ -26,7 +26,7 @@ import type { ChatLine, NetNotice } from '@/net/NetClient';
 
 import { NetPlayers, type OnlinePlayer } from './net/NetPlayers.ts';
 import { CITY_RAIDER_REWARD, roadTraffic, SharedTraffic } from './net/SharedTraffic.ts';
-import { holdStartup } from '@/rendering/startupAssets';
+import { holdStartup, startupAssetsReady, startupAssetsShare } from '@/rendering/startupAssets';
 import { HealthMeters } from './hud/HealthMeters.ts';
 import { TestTargets } from './TestTargets.ts';
 import type { TrafficCar } from '@/net/protocol';
@@ -475,21 +475,40 @@ export class GameEngine {
 
   private releaseStartupCars?: () => void;
 
-  /** Prepare every vehicle, starting with the current one and the garage: the loader waits for them all (shop and traffic too). */
+  /** Prepare every vehicle, starting with the current one and the garage: the drive waits for them all (shop and traffic too). */
   preloadStartupModels() {
     const layer = this.combatLayer;
     if (!layer) return;
-    const garage = carsConfig.filter(car => car.id !== this.car.id && this.garage.has(car.id));
-    const shop = carsConfig.filter(car => car.id !== this.car.id && !this.garage.has(car.id) && isShopCar(car.id));
+    // (asked for before the run is read in: its garage is still in the carry)
+    const owned = this.runReady || !this.carry ? this.garage
+      : new Set(ownedVehicles(this.carry.garage ?? [], this.carry.earnedTransport ?? []));
+    const garage = carsConfig.filter(car => car.id !== this.car.id && owned.has(car.id));
+    const shop = carsConfig.filter(car => car.id !== this.car.id && !owned.has(car.id) && isShopCar(car.id));
     const near = [this.car, ...garage.sort(compareFleet), ...shop.sort(compareFleet)];
     // Service vehicles outside the shop also need their full models on approach.
     const queued = new Set(near.map(car => car.id));
     for (const car of roadTraffic) if (!queued.has(car.id)) near.push(car);
-    this.releaseStartupCars = holdStartup(layer.warmCars(near, roadTraffic, 1 + garage.length), { required: true });
+    this.releaseStartupCars = holdStartup(layer.warmCars(near, roadTraffic, 1 + garage.length), { required: true, share: () => layer.warmShare() });
   }
+  /** Every vehicle is prepared. */
+  vehiclesReady() { return startupAssetsReady(true); }
+  /** Driving off now meets no loads: the vehicles are in, and the streets round the chosen spot. */
+  driveReady() { return this.vehiclesReady() && this.map.detailShare(this.spawn.getSpawnPosition()) >= 0.999; }
+  /** 0…1: how far both have come. */
+  driveShare() { return Math.min(startupAssetsShare(), this.map.detailShare(this.spawn.getSpawnPosition())); }
   get money() { return this.playerMoney; }
   /** where the run (re)started: saved coins without a place come back once we leave it */
   collectedFrom: Position | null = null;
+  /** the menu's picture stands over the city: nothing of it is drawn meanwhile */
+  covered = false;
+  /** a trip by ticket: the drive begins the moment the city shows, with no map to choose a spot on */
+  private straightIn = false;
+  get arriving() { return this.straightIn; }
+  set arriving(value) {
+    this.straightIn = value;
+    // with a landing map ahead the loader leaves the detail for the spot picked on it
+    this.map.world.startFullRadius = value ? Infinity : 0;
+  }
   /** true once the run's purse/coins/hp are in place — before that a snapshot would wipe the save */
   runReady = false;
   /** the run's purse/coins/hp have been applied (see runReady) */
@@ -3868,6 +3887,7 @@ export class GameEngine {
       // intro / menu: already top-down — keep labels fresh while panning
       if (this.mapShown && this.overviewTarget > 0) {
         this.map.setScreenStream(true);
+        this.map.landingAt = this.spawn.getSpawnPosition();
         this.places.refreshMapLabels();
       }
       this.renderVehicle.reset(this.vehicle);
@@ -3928,7 +3948,7 @@ export class GameEngine {
     // drawn in this very frame: a repaint asked for from here came a frame late and
     // found the last one still booked, so only every other tick was ever drawn
     const resting = this.mapShown && !this.approachFrom && !this.transfer.pending && (this.paused || !this.driving);
-    this.map.renderFrame(performance.now() - cpuStart, resting);
+    if (!this.covered) this.map.renderFrame(performance.now() - cpuStart, resting);
     } finally {
       if (!reported && this.map.perfMonitor) this.map.reportUpdateCpu(performance.now() - cpuStart);
     }

@@ -96,6 +96,8 @@ export type VehicleSceneLayer = MapLayer & {
   fuse: () => void;
   /** Resolves once every vehicle is in: `near` (the first `needed` of them, the selected car and the garage, first), then the traffic's middle and far models. */
   warmCars: (near: readonly Car[], far: readonly Car[], needed?: number) => Promise<void>;
+  /** 0…1: how much of what warmCars prepares is ready. */
+  warmShare: () => number;
   /** headlamp glow, 0 off … 1 full (night) */
   setHeadlights: (night: number, player?: number) => void;
   /** Visual LOD and effect density. Traffic, hits and destruction stay the same. */

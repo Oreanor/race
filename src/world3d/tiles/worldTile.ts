@@ -21,7 +21,8 @@ import { buildVegetation, vegetationTransferables, type VegetationData } from '.
 import { HEDGE_HALF, LAWN_HALF, planStreets, streetLanes } from './streetscape.ts';
 import type { Approach } from './courtyards.ts';
 import { ASPHALT, roadStyle, isPedestrian, isPedestrianPaving, roadDeckHalf, railKind, RAIL_MAST_OFFSET, RAIL_CONTACT_HEIGHT, RAIL_CATENARY_HEIGHT, TRACK_REPEAT, RAIL_HALF_GAUGE, TRACK_HALF, type RailLineKind, type RailMast } from './roadStyle.ts';
-import { CORNER_RADIUS, streetCorners, streetKerbs, WALK_CLEARANCE, WALK_WIDTH, ZEBRA_HALF, type Crossing, type KerbPlan } from './streetKerbs.ts';
+import type { Capsule } from './asphaltOutline.ts';
+import { CORNER_RADIUS, streetWalks, WALK_CLEARANCE, WALK_WIDTH, ZEBRA_HALF, type Crossing, type Footing, type WalkRoad } from './streetKerbs.ts';
 import { railBed, type RailPiece, type TrackSection } from './railBed.ts';
 import { builtUpAt, type BuiltUp, type Frontage } from './roadside.ts';
 import { planBridgeRoutes } from './bridgeRoutes.ts';
@@ -2336,7 +2337,8 @@ function roadMesh(vt: VectorTile, span: number, grid: number, at: Surfaces, driv
       const style = roadStyle(String(p.class ?? ''), String(p.subclass ?? ''), Number(p.ramp) === 1);
       if (!style) continue;
       const half = style.width / 2 * toMerc, y = style.lift + 0.04, rgb = hex(style.fill);
-      const steps = style.width < 2 ? 6 : 8;
+      // round enough up close for the kerb that follows the true arc (streetKerbs)
+      const steps = style.width < 2 ? 6 : lite || way.foot || way.rail ? 8 : 16;
       const planned = plan.get(i);
       const edge = roadDeckHalf(style) * toMerc;
       builder.surface = deckSurface;
@@ -2530,17 +2532,15 @@ function streetDetails(builder: RoadBuilder, edges: RoadBuilder, layer: VectorTi
   // merging in, a carriageway splitting off) is cut there, so lines never run across each other
   const ribbonCell = 16 * toMerc;
   const walkClearance = WALK_CLEARANCE * toMerc;
-  const ribbons = new Map<number, { id: number; line: XY[]; ax: number; az: number; bx: number; bz: number; half: number; foot: boolean; rail: boolean; from: number; to: number }[]>();
+  const ribbons = new Map<number, { id: number; line: XY[]; ax: number; az: number; bx: number; bz: number; half: number; foot: boolean; rail: boolean }[]>();
   for (const [i, way] of ways) {
     const p = layer.feature(i).properties;
     const style = roadStyle(String(p.class ?? ''), String(p.subclass ?? ''), Number(p.ramp) === 1);
     if (!style && !way.rail) continue;
     const half = (style ? style.width / 2 : TRACK_HALF) * toMerc;
     const pad = half + walkClearance;
-    for (const line of drawn.get(i) ?? plan.get(i)?.rest ?? way.lines) for (let j = 0, from = 0; j + 1 < line.length; j++) {
-      const to = from + Math.hypot(line[j + 1].x - line[j].x, line[j + 1].y - line[j].y) * k;
-      const piece = { id: i, line, ax: line[j].x * k, az: line[j].y * k, bx: line[j + 1].x * k, bz: line[j + 1].y * k, half, foot: way.foot, rail: !!way.rail, from, to };
-      from = to;
+    for (const line of drawn.get(i) ?? plan.get(i)?.rest ?? way.lines) for (let j = 0; j + 1 < line.length; j++) {
+      const piece = { id: i, line, ax: line[j].x * k, az: line[j].y * k, bx: line[j + 1].x * k, bz: line[j + 1].y * k, half, foot: way.foot, rail: !!way.rail };
       for (let cx = Math.floor((Math.min(piece.ax, piece.bx) - pad) / ribbonCell); cx <= Math.floor((Math.max(piece.ax, piece.bx) + pad) / ribbonCell); cx++) {
         for (let cz = Math.floor((Math.min(piece.az, piece.bz) - pad) / ribbonCell); cz <= Math.floor((Math.max(piece.az, piece.bz) + pad) / ribbonCell); cz++) {
           const key = keyOf(cx, cz), list = ribbons.get(key);
@@ -2549,12 +2549,10 @@ function streetDetails(builder: RoadBuilder, edges: RoadBuilder, layer: VectorTi
       }
     }
   }
-  const onOtherRoad = (self: number, x: number, z: number, ux?: number, uz = 0, line?: XY[] | Set<XY[]>, through = false, paths?: Map<object, Crossing>, side = 0, along?: number) => {
+  const onOtherRoad = (self: number, x: number, z: number, ux?: number, uz = 0, line?: XY[] | Set<XY[]>, through = false) => {
     for (const r of ribbons.get(keyOf(Math.floor(x / ribbonCell), Math.floor(z / ribbonCell))) ?? []) {
       if (ux === undefined && (r.foot || r.rail)) continue;
-      const own = !line ? r.id === self : Array.isArray(line) ? r.line === line : line.has(r.line);
-      // A roundabout and the street leading to it are often one line, which meets itself.
-      if (own && along === undefined) continue;
+      if (!line ? r.id === self : Array.isArray(line) ? r.line === line : line.has(r.line)) continue;
       const dx = r.bx - r.ax, dz = r.bz - r.az, len2 = dx * dx + dz * dz;
       if (len2 < 1e-12) continue;
       const u = ((x - r.ax) * dx + (z - r.az) * dz) / len2;
@@ -2564,35 +2562,26 @@ function streetDetails(builder: RoadBuilder, edges: RoadBuilder, layer: VectorTi
         // there cuts a gap on the opposite side of a T or a straight join.
         if (r.foot && (ux * dx + uz * dz) ** 2 > 0.75 * len2) continue;
         const t = Math.max(0, Math.min(1, u));
-        let pad = t !== u && !r.foot && !r.rail ? WALK_WIDTH / 2 * toMerc : walkClearance;
-        // Our own street carrying on, or splitting in two, lies on the roadway's side of the
-        // walk. It only takes the walk away where its asphalt really covers it.
-        if (side && !r.foot && !r.rail && (t !== u || (ux * dx + uz * dz) ** 2 > 0.75 * len2)
-            && ((r.ax + t * dx - x) * -uz + (r.az + t * dz - z) * ux) * side < 0) pad = 0;
-        // Round a bend of our own the walk only ends where the asphalt covers it. Further
-        // along, the same line is as good as another street.
-        if (own && Math.max(r.from - along!, along! - r.to) < 2 * (r.half + walkClearance)) pad = -0.05 * toMerc;
-        if ((x - r.ax - t * dx) ** 2 + (z - r.az - t * dz) ** 2 < (r.half + pad) ** 2) {
-          if (r.rail || ways.get(r.id)?.level !== ways.get(self)?.level) return true;
-          // A footway needs a dropped kerb, not a hole. Measure across the
-          // path so an oblique crossing gets a wider landing along the street.
-          // Keep looking for a carriageway even when a path was found first.
-          if (r.foot) {
-            if (!paths) return true;
-            if (!paths.has(r)) {
-              const len = Math.sqrt(len2);
-              paths.set(r, { x: r.ax, z: r.az, ux: -dz / len, uz: dx / len });
-            }
-            continue;
-          }
-          return r.line;
-        }
+        const pad = t !== u && !r.foot && !r.rail ? WALK_WIDTH / 2 * toMerc : walkClearance;
+        if ((x - r.ax - t * dx) ** 2 + (z - r.az - t * dz) ** 2 < (r.half + pad) ** 2) return true;
         continue;
       }
       // inside the piece, not past its end: a road that carries on from ours does not cut it
       if (u <= 0 || u >= 1) continue;
       if (through && r.half < (ways.get(self)?.width ?? 0) * toMerc / 2) continue;
       if (Math.hypot(x - r.ax - u * dx, z - r.az - u * dz) < r.half - 0.1 * toMerc) return true;
+    }
+    return false;
+  };
+  /** Rails keep a crossing pavement clear of the train, one alongside only off the track itself. */
+  const onRails = (x: number, z: number, nx: number, nz: number) => {
+    for (const r of ribbons.get(keyOf(Math.floor(x / ribbonCell), Math.floor(z / ribbonCell))) ?? []) {
+      if (!r.rail) continue;
+      const dx = r.bx - r.ax, dz = r.bz - r.az, len2 = dx * dx + dz * dz;
+      if (len2 < 1e-12) continue;
+      const t = Math.max(0, Math.min(1, ((x - r.ax) * dx + (z - r.az) * dz) / len2));
+      const pad = (nx * dx + nz * dz) ** 2 < 0.25 * len2 ? WALK_WIDTH / 2 * toMerc : walkClearance;
+      if (Math.hypot(x - r.ax - t * dx, z - r.az - t * dz) < r.half + pad) return true;
     }
     return false;
   };
@@ -2629,19 +2618,6 @@ function streetDetails(builder: RoadBuilder, edges: RoadBuilder, layer: VectorTi
     if (p.brunnel === 'tunnel' || (ramp && !/^(motorway|trunk|primary)$/.test(cls))) continue;
     const style = roadStyle(cls, String(p.subclass ?? ''), ramp);
     if (!style) continue;
-    if (!ramp && !way.bridge && KERB_CLASSES.test(cls)
-        && !/^(no|none)$/.test(String(p.sidewalk))) {
-      // The solid white edge lines on primary roads occupy the gutter.
-      const inset = cls === 'primary' ? undefined : (x: number, z: number, ux: number, uz: number, cover: boolean) => {
-        if (!nearJunction(x, z, 6.1 * toMerc)) builder.ironwork(x, z, ux, uz, style.lift + 0.048, toMerc, cover);
-      };
-      const walked: Frontage = !way.oneway ? paved : (x, z, nx, nz) => paved(x, z, nx, nz) && !median(i, x, z, nx, nz);
-      for (const line of drawn.get(i) ?? plan.get(i)?.rest ?? way.lines) {
-        const blocked = (x: number, z: number, ux: number, uz: number, paths?: Map<object, Crossing>, side?: number, along?: number) =>
-          onOtherRoad(i, x, z, ux, uz, line, false, paths, side, along);
-        streetKerbs(edges, line, k, toMerc, style.width / 2 * toMerc, style.lift + 0.04, cls, walked, blocked, inset, kerbs, way.level);
-      }
-    }
     // centre: [half width, dash, gap] (gap 0 = solid); edges solid on the big roads
     const motorway = cls === 'motorway';
     const main = cls === 'trunk' || cls === 'primary';
@@ -2872,7 +2848,78 @@ function streetDetails(builder: RoadBuilder, edges: RoadBuilder, layer: VectorTi
     }
   }
   solid.close(toMerc, (x, z) => x >= 0 && z >= 0 && x < span && z < span, driveAt, (c, rgb, up) => builder.triangle(c, rgb, up), paint);
-  streetCorners(edges, kerbs, toMerc, paved);
+  layPavements();
+
+  /** One continuous band round all the asphalt on the ground (streetKerbs). */
+  function layPavements() {
+    const roads: WalkRoad[] = [], owners: { id: number; way: Way; line: XY[]; cls: string; lift: number }[] = [];
+    const drivable = (p: VectorTileFeature['properties']) => {
+      const cls = String(p.class ?? ''), sub = String(p.subclass ?? '');
+      return isPedestrian(cls, sub) ? null : roadStyle(cls, sub, Number(p.ramp) === 1);
+    };
+    // Roads of any kind meeting at a point, less those lying on the ground: what is left goes
+    // on from there as a bridge or a tunnel, and no pavement closes the street in front of it.
+    const going = new Map<string, number>();
+    const count = (q: XY, by: number) => going.set(q.x + ',' + q.y, (going.get(q.x + ',' + q.y) ?? (by < 0 ? 1e6 : 0)) + by);
+    for (let i = 0; i < layer.length; i++) {
+      const f = layer.feature(i);
+      if (f.type === 2 && drivable(f.properties)) for (const line of f.loadGeometry()) for (const q of line) count(q, 1);
+    }
+    const lines: { id: number; line: XY[] }[] = [];
+    for (const [id, way] of ways) {
+      if (way.foot || way.rail) continue;
+      for (const line of drawn.get(id) ?? plan.get(id)?.rest ?? way.lines) {
+        lines.push({ id, line });
+        for (const q of line) count(q, -1);
+      }
+    }
+    for (const { id, line } of lines) {
+      const way = ways.get(id)!, p = layer.feature(id).properties, cls = String(p.class ?? ''), style = drivable(p);
+      if (!style) continue;
+      const walked = !way.ramp && !way.bridge && KERB_CLASSES.test(cls) && !/^(no|none)$/.test(String(p.sidewalk));
+      // Keep the pattern continuous through bends and over tile boundaries.
+      const material = !walked ? 0 : cls === 'primary' ? 252 : cls === 'secondary' ? 253 : cls === 'tertiary' ? 254 : 255;
+      const open = (q: XY) => going.get(q.x + ',' + q.y)! > 0;
+      for (let j = 0; j + 1 < line.length; j++) {
+        const a = line[j], b = line[j + 1], margin = 40 * toMerc;
+        const ax = a.x * k, az = a.y * k, bx = b.x * k, bz = b.y * k;
+        if (Math.hypot(bx - ax, bz - az) < 1e-3 * toMerc || Math.max(ax, bx) < -margin || Math.max(az, bz) < -margin
+            || Math.min(ax, bx) > span + margin || Math.min(az, bz) > span + margin) continue;
+        roads.push({ ax, az, bx, bz, half: style.width / 2, lift: style.lift + 0.04, material,
+          openA: j === 0 && open(a), openB: j + 2 === line.length && open(b) });
+        owners.push({ id, way, line, cls, lift: style.lift });
+      }
+    }
+    const paths: Capsule[] = [];
+    for (const [id, way] of ways) {
+      if (!way.foot) continue;
+      for (const line of drawn.get(id) ?? plan.get(id)?.rest ?? way.lines) for (let j = 0; j + 1 < line.length; j++) {
+        const a = line[j], b = line[j + 1];
+        if (a.x !== b.x || a.y !== b.y) paths.push({ ax: a.x * k, az: a.y * k, bx: b.x * k, bz: b.y * k, half: (way.width ?? 1) / 2 });
+      }
+    }
+    streetWalks(edges, roads, toMerc, {
+      paths, landings: kerbs.landings,
+      footing(road, x, z, nx, nz): Footing {
+        if (onRails(x, z, nx, nz)) return 'no';
+        if (!paved(x, z, nx, nz)) return 'bare';
+        const { id, way } = owners[road];
+        return way.oneway && median(id, x, z, nx, nz) ? 'median' : 'paved';
+      },
+      frontage(road, ax, az, bx, bz) {
+        const { id, line, cls, lift } = owners[road];
+        // The solid white edge lines on primary roads occupy the gutter.
+        if (cls === 'primary') return;
+        const length = Math.hypot(bx - ax, bz - az), ux = (bx - ax) / length, uz = (bz - az) / length;
+        const seed = (Math.imul(Math.round(ax * 17), 73856093) ^ Math.imul(Math.round(az * 17), 19349663)) >>> 0;
+        for (let s = (10 + seed % 13) * toMerc, n = 0; s < length - 5 * toMerc; s += (42 + (seed % 17)) * toMerc, n++) {
+          const cover = (seed + n) % 4 === 0, offset = (cover ? 1.24 : 0.235) * toMerc;
+          const x = ax + s * ux - uz * offset, z = az + s * uz + ux * offset;
+          if (!onOtherRoad(id, x, z, ux, uz, line) && !nearJunction(x, z, 6.1 * toMerc)) builder.ironwork(x, z, ux, uz, lift + 0.048, toMerc, cover);
+        }
+      },
+    });
+  }
 }
 
 /** A skew deck quad has two different gradients across its diagonal.
@@ -2927,7 +2974,7 @@ function junctionDetails(builder: RoadBuilder, layer: VectorTile['layers'][strin
     half: number; lift: number; end: string; zebra: boolean; segment: XY;
   };
   const junctions = new Set<XY>();
-  const kerbs: KerbPlan = { crossings: new Map(), ends: new Map(), joins: new Map(), pending: [] };
+  const kerbs = { crossings: new Map<XY, Crossing[]>(), landings: [] as Pt[] };
   const nodes = new Map<string, Arm[]>();
   for (const [i, way] of ways) {
     if (way.bridge || way.foot) continue;
@@ -2961,6 +3008,7 @@ function junctionDetails(builder: RoadBuilder, layer: VectorTile['layers'][strin
     for (const sign of [-1, 1]) {
       const edge = (out: number): Pt => [cx + px * sign * (arm.half + out) * toMerc, cz + pz * sign * (arm.half + out) * toMerc];
       landings.push([edge(0), edge(3 * WALK_WIDTH)]);
+      kerbs.landings.push(edge(0));
     }
     const crossings = kerbs.crossings.get(arm.segment) ?? [];
     crossings.push({ x: cx, z: cz, ux: arm.dx, uz: arm.dy, junction });

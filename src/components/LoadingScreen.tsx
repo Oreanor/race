@@ -8,9 +8,10 @@ let seen: string[] = [];
 
 /**
  * A still over the whole screen while something loads, a different one (at random) each
- * time, with its caption at the bottom. `out` fades it away.
+ * time, with its caption at the bottom. `out` fades it away; `still` leaves the picture alone,
+ * as the menu's background.
  */
-export function LoadingScreen({ text, out = false, travel = false, retry, barRef }: { text: string; retry?: { label: string; run: () => void }; out?: boolean; travel?: boolean; barRef?: Ref<HTMLDivElement> }) {
+export function LoadingScreen({ text, out = false, still = false, travel = false, retry, barRef }: { text: string; still?: boolean; retry?: { label: string; run: () => void }; out?: boolean; travel?: boolean; barRef?: Ref<HTMLDivElement> }) {
   // picked after mount: the server render and the first client render must agree
   const [picture, setPicture] = useState<ReturnType<typeof nextLoadingPicture> | null>(null);
   const [shown, setShown] = useState(false);
@@ -29,7 +30,7 @@ export function LoadingScreen({ text, out = false, travel = false, retry, barRef
     setShown(true);
   }
   return (
-    <div className={`loading-screen${out ? ' is-out' : ''}${travel ? ' is-travel' : ''}`} aria-live="polite">
+    <div className={`loading-screen${out ? ' is-out' : ''}${still ? ' is-still' : ''}${travel ? ' is-travel' : ''}`} aria-live="polite">
       {picture != null && (
         <img className={`loading-screen-img${shown ? ' is-shown' : ''}`} src={picture.src} alt=""
           fetchPriority="high" draggable={false} onLoad={showPicture} />

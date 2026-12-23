@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { SHADOW_LAYER } from '../../world3d/map/sunShadow.ts';
+import { MOVING_SHADOW_LAYER } from '../../world3d/map/sunShadow.ts';
 
 type Panel = THREE.Mesh<THREE.BufferGeometry, THREE.Material[]>;
 type Layout = { geometry: THREE.BufferGeometry; panels: PanelKey[]; users: number };
@@ -89,7 +89,7 @@ export class WalkerSurface extends THREE.SkinnedMesh<THREE.BufferGeometry, THREE
     this.bind(new THREE.Skeleton(panels.map(() => new THREE.Bone())), new THREE.Matrix4());
     // The moving sun camera renders the original hierarchy with depth
     // materials, while the player camera sees just the grouped surface.
-    for (const panel of panels) panel.layers.set(SHADOW_LAYER);
+    for (const panel of panels) panel.layers.set(MOVING_SHADOW_LAYER);
   }
 
   override updateMatrixWorld() {

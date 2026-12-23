@@ -14,6 +14,8 @@ type Point = { x: number; y: number };
 type ShadowPaint = { width: number; height: number; x: number; z: number };
 const TEXTURE_SIZE = 160;
 const PAINT_INTERVAL = 1000 / 30;
+/** light this flat to the surface (the sine) casts nothing on it: the picture would stretch without end */
+const GRAZING = 0.12;
 const cross = (a: Point, b: Point, c: Point) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
 
 const compare = (a: Point, b: Point) => a.x - b.x || a.y - b.y;
@@ -49,23 +51,47 @@ const DIRECTIONS = 26;
  * meshes again (15-60 ms each, a long frame as traffic drove up). Read only: never change one.
  */
 const probeCache = new WeakMap<THREE.BufferGeometry, THREE.Vector3[][]>();
-/** A single mesh may include a tail and wings. Project their outlines separately
- * so a convex hull cannot fill all the empty space between them. */
-const sections = new WeakMap<THREE.BufferGeometry, (x: number, y: number, z: number) => number>();
-export function splitSilhouette(geometry: THREE.BufferGeometry, section: (x: number, y: number, z: number) => number) {
-  sections.set(geometry, section);
+const CELLS = 8;
+/**
+ * One mesh may hold a fuselage, a tail and wings: a single convex outline fills all the air
+ * between them (a jet's grew by half, a copter's more than doubled). Seen from above, a body
+ * that leaves much of its rectangle empty is outlined cell by cell instead. A triangle goes whole
+ * to the cell of its middle, so no gap opens between two cells. Null: one outline does (a car).
+ */
+function sectionsOf(geometry: THREE.BufferGeometry): Int16Array | null {
+  const vertices = geometry.getAttribute('position'), index = geometry.getIndex();
+  const count = index ? index.count : vertices.count;
+  if (count < 3000) return null;
+  if (!geometry.boundingBox) geometry.computeBoundingBox();
+  const { min, max } = geometry.boundingBox!;
+  const wide = CELLS / Math.max(1e-6, max.x - min.x), long = CELLS / Math.max(1e-6, max.z - min.z);
+  const cell = (value: number) => Math.min(CELLS - 1, Math.max(0, Math.floor(value)));
+  const filled = new Uint8Array(CELLS * CELLS), sections = new Int16Array(Math.floor(count / 3));
+  for (let t = 0; t < sections.length; t++) {
+    let left = Infinity, right = -Infinity, back = Infinity, front = -Infinity;
+    for (let i = t * 3; i < t * 3 + 3; i++) {
+      const v = index ? index.getX(i) : i;
+      const x = (vertices.getX(v) - min.x) * wide, z = (vertices.getZ(v) - min.z) * long;
+      left = Math.min(left, x); right = Math.max(right, x);
+      back = Math.min(back, z); front = Math.max(front, z);
+    }
+    for (let z = cell(back); z <= cell(front); z++) for (let x = cell(left); x <= cell(right); x++) filled[z * CELLS + x] = 1;
+    sections[t] = cell((back + front) / 2) * CELLS + cell((left + right) / 2);
+  }
+  return filled.reduce((sum, one) => sum + one, 0) < CELLS * CELLS * 0.65 ? sections : null;
 }
 function probesOf(geometry: THREE.BufferGeometry) {
   let points = probeCache.get(geometry);
   if (points) return points;
-  const vertices = geometry.getAttribute('position');
+  const vertices = geometry.getAttribute('position'), corners = geometry.getIndex();
   const count = DIRECTIONS;
   const dots = new Float64Array(count/2);
-  const section = sections.get(geometry);
+  const sections = sectionsOf(geometry);
   const groups: { best: Float64Array; candidate: Int32Array }[] = [];
-  for (let i = 0; i < vertices.count; i++) {
+  for (let k = 0; k < (sections ? sections.length * 3 : vertices.count); k++) {
+    const i = sections && corners ? corners.getX(k) : k;
     const x = vertices.getX(i), y = vertices.getY(i), z = vertices.getZ(i);
-    const index = section ? section(x, y, z) : 0;
+    const index = sections ? sections[Math.floor(k / 3)] : 0;
     const { best, candidate } = groups[index] ??= { best: new Float64Array(count).fill(-Infinity), candidate: new Int32Array(count) };
     // The second half of {-1,0,1}³ excluding zero is the negated first
     // half in reverse order. Keep the same indices and first-vertex ties.
@@ -80,7 +106,7 @@ function probesOf(geometry: THREE.BufferGeometry) {
       if (-dot > best[reverse]) { best[reverse] = -dot; candidate[reverse] = i; }
     }
   }
-  points = groups.map(({ candidate }) => [...new Set(candidate)].map(i => new THREE.Vector3().fromBufferAttribute(vertices, i)));
+  points = groups.filter(Boolean).map(({ candidate }) => [...new Set(candidate)].map(i => new THREE.Vector3().fromBufferAttribute(vertices, i)));
   probeCache.set(geometry, points);
   return points;
 }
@@ -148,10 +174,10 @@ export class LizardShadow {
   private readonly basis = new THREE.Matrix4();
 
   /**
-   * `animated`: the body moves its parts (legs, a neck): repaint at PAINT_INTERVAL as well. A rigid
-   * car repaints only when its plane, light or receiver changes (a parked car never again).
+   * `repaint`: the body moves its parts (legs, a neck): painted anew this often (ms) as well. At
+   * Infinity only when its plane, light or receiver changes (a parked car never again).
    */
-  constructor(private model: THREE.Group, private readonly animated = true) {
+  constructor(private model: THREE.Group, public repaint = PAINT_INTERVAL) {
     this.canvas.width = this.canvas.height = TEXTURE_SIZE;
     this.texture = new THREE.CanvasTexture(this.canvas);
     this.texture.minFilter = THREE.LinearFilter;
@@ -173,21 +199,21 @@ export class LizardShadow {
   }
 
   draw(mesh: THREE.Mesh, owner: { position: Position; altitude: number; heading: number }, receiver: ShadowReceiver,
-    light: [number, number, number], offset: THREE.Vector3, yaw: number) {
+    light: [number, number, number], offset: THREE.Vector3, yaw: number, opacity = 0.42) {
     this.sin = Math.sin(owner.heading);
     this.cos = Math.cos(owner.heading);
     this.at(owner, receiver.point, receiver.altitude, this.plane);
     this.place(receiver.normal[0], receiver.normal[1], receiver.normal[2], this.n).normalize();
     this.place(light[0], light[1], -light[2], this.sun);
     const alignment = this.n.dot(this.sun);
-    if (alignment < 0.14) { mesh.visible = false; this.lastPaint = null; return; }
-    if (Math.abs(this.n.y) > 0.95) this.axisX.set(1, 0, 0);
+    if (alignment < GRAZING) { mesh.visible = false; this.lastPaint = null; return; }
+    if (Math.abs(this.n.y) > 0.95) this.axisX.set(1, 0, 0).addScaledVector(this.n, -this.n.x).normalize();
     else this.axisX.set(0, 1, 0).cross(this.n).normalize();
     this.axisZ.copy(this.axisX).cross(this.n).normalize();
     const now = performance.now();
     const bounded = Boolean(receiver.shadowBoundary?.length);
     const previous = this.lastPaint;
-    if (!previous || (this.animated && now - previous.at >= PAINT_INTERVAL) || bounded !== previous.bounded
+    if (!previous || now - previous.at >= this.repaint || bounded !== previous.bounded
       || this.plane.distanceToSquared(previous.plane) > 0.18 || this.n.distanceToSquared(previous.normal) > 0.005
       || this.sun.distanceToSquared(previous.sun) > 0.015 || bounded && metersBetween(owner.position, previous.position) > 0.85) {
       const paint = this.paint(alignment, receiver.shadowBoundary, offset, yaw,
@@ -221,7 +247,7 @@ export class LizardShadow {
     mesh.scale.set(paint.width, 1, paint.height);
     const material = mesh.material as THREE.MeshBasicMaterial;
     material.alphaMap = this.texture;
-    material.opacity = 0.33 * Math.min(1, alignment * 2.6);
+    material.opacity = opacity * Math.min(1, (alignment - GRAZING) / 0.05);
     mesh.visible = true;
   }
 

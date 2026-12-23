@@ -13,7 +13,7 @@ import { rollWheels } from '@/rendering/vehicleLayer/wheel/carWheels';
 import { SERVICE_IDS, type Car } from '@/config/vehicle.config';
 import { t } from '@/i18n';
 import { useLang } from '@/i18n/react';
-import { cardFrame, cardStage, castShadows, frameCamera, measureCar, renderCard, setCardStage, viewOf, type CarFit, type View } from './cardScene';
+import { cardFrame, cardSceneReady, cardStage, castShadows, frameCamera, measureCar, renderCard, setCardStage, viewOf, type CarFit, type View } from './cardScene';
 import { cardControls, cardPose, type CardPose } from './cardControls';
 import { HEIGHT, WIDTH, savePreview, savedSticker, stickerKey } from './album/stickerCache';
 import { lotPicture, sticker } from './album/stickerShots';
@@ -118,6 +118,7 @@ function LivePreview({ car, sold, onTools, seed, owned }: PreviewProps) {
     let pose: CardPose;
 
     let model: THREE.Object3D | undefined;
+    let linked = false;
     let fit: CarFit | undefined;
     let ride = 0;
     let view: View | undefined;
@@ -176,7 +177,7 @@ function LivePreview({ car, sold, onTools, seed, owned }: PreviewProps) {
     });
     // Keep an edited starter in memory until purchase. A dealer's own pose stays temporary.
     const photograph = () => {
-      if (seed !== undefined || !model || !fit || context.isContextLost()) return;
+      if (seed !== undefined || !model || !fit || !linked || context.isContextLost()) return;
       const key = stickerKey(car.id);
       if (original === key) return;
       const final = viewOf(fit, pose.turn, pose.elevation, loadCarStance(car.id).ride);
@@ -214,7 +215,12 @@ function LivePreview({ car, sold, onTools, seed, owned }: PreviewProps) {
       setCardStage(stage, fit, pivot, car.id);
       posed();
       original = stickerKey(car.id);
-      setLoading(false);
+      // the picture stays up until the driver has the shaders: the page does not stop for them
+      void cardSceneReady(stage, renderer, scene, camera, () => disposed).then(() => {
+        if (disposed) return;
+        linked = true;
+        setLoading(false);
+      });
     };
     void loadCar(car).then(current => {
       if (disposed) return disposeObject(current);
@@ -244,7 +250,7 @@ function LivePreview({ car, sold, onTools, seed, owned }: PreviewProps) {
     let lastFrame = 0;
     const draw = (now: number) => {
       frame = requestAnimationFrame(draw);
-      if (!model || !fit || document.hidden || !visibleSize) {
+      if (!model || !fit || !linked || document.hidden || !visibleSize) {
         lastFrame = 0;
         return;
       }

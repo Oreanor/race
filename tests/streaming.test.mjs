@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as THREE from 'three';
 import { PbfWriter } from 'pbf';
-const { WorldTiles, defaultWorldOptions } = await import('../src/world3d/map/WorldTiles.ts');
+const { WorldTiles, NEAR_DETAIL_M, defaultWorldOptions } = await import('../src/world3d/map/WorldTiles.ts');
 const { Destruction } = await import('../src/world3d/map/destruction.ts');
 const { WreckFire } = await import('../src/rendering/effects/WreckFire.ts');
 const { buildWorldTile } = await import('../src/world3d/tiles/worldTile.ts');
@@ -2366,7 +2366,7 @@ test('a laser hit lowers the spider HP and flashes its armour before restoring i
     layer = vehicleLayer(mech, new VehicleController(here, 0), () => 0, () => 0, () => 0, () => {});
     layer.fuse();
     layer.onAdd({
-      groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', triggerRepaint() {}, prepareObject() {}, shadowSun: () => null, castMovingShadow: () => false, sightRange: () => 2000, world: { roofAt: () => null, scorchTrees() {}, raycastBuildings: () => null },
+      groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', triggerRepaint() {}, prepareObject() {}, shadowSun: () => ({ dir: [0, 1, 0], share: 0 }), castMovingShadow: () => 0, sightRange: () => 2000, world: { roofAt: () => null, scorchTrees() {}, raycastBuildings: () => null },
       getCenter: () => ({ lng: 0, lat: 0 }), getPitch: () => 40, getBearing: () => 0, getZoom: () => 19,
       viewSize: () => ({ height: 800 }),
     });
@@ -2426,7 +2426,7 @@ test('a hit flash lets go of the walker after the night finish swaps in', (t) =>
     layer = vehicleLayer(mech, new VehicleController(here, 0), () => 0, () => 0, () => 0, () => {});
     layer.fuse();
     layer.onAdd({
-      groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', triggerRepaint() {}, prepareObject() {}, shadowSun: () => null, castMovingShadow: () => false, sightRange: () => 2000, world: { roofAt: () => null, scorchTrees() {}, raycastBuildings: () => null },
+      groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', triggerRepaint() {}, prepareObject() {}, shadowSun: () => ({ dir: [0, 1, 0], share: 0 }), castMovingShadow: () => 0, sightRange: () => 2000, world: { roofAt: () => null, scorchTrees() {}, raycastBuildings: () => null },
       getCenter: () => ({ lng: 0, lat: 0 }), getPitch: () => 40, getBearing: () => 0, getZoom: () => 19,
       viewSize: () => ({ height: 800 }),
     });
@@ -2475,7 +2475,7 @@ test('a fire engine keeps spraying water and only extinguishes the window once t
     layer.fuse();
     layer.onAdd({
       groundAt: () => 0, waterLevelAt: () => null, wetAt: () => false, surfaceAt: () => 'paved', triggerRepaint() {}, prepareObject() {}, setFirePanes() {},
-      shadowSun: () => null, castMovingShadow: () => false, sightRange: () => 2000, world: { roofAt: () => null, scorchTrees() {}, raycastBuildings: () => null },
+      shadowSun: () => ({ dir: [0, 1, 0], share: 0 }), castMovingShadow: () => 0, sightRange: () => 2000, world: { roofAt: () => null, scorchTrees() {}, raycastBuildings: () => null },
       fireFacadesNear: () => ({ middle: position, crest: 20, top: 28, panes: [pane] }),
       raycastBuildings: (from, _fromAltitude, to) => blocked && from[1] < barrier[1] && to[1] >= barrier[1]
         ? { point: barrier, altitude: 4 } : null,
@@ -2518,7 +2518,7 @@ test('the worm loses its ground shadow while burrowed and regains it on the surf
     const car = cars.find(car => car.id === MECH_ID), worm = cars.find(car => car.id === WORM_ID);
     layer = vehicleLayer(car, new VehicleController(here, 0), () => 0, () => 0, () => 0, () => {});
     layer.fuse();
-    layer.onAdd({ groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', wetAt: () => false, triggerRepaint() {}, prepareObject() {}, shadowSun: () => null, castMovingShadow: () => false, sightRange: () => 2000,
+    layer.onAdd({ groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', wetAt: () => false, triggerRepaint() {}, prepareObject() {}, shadowSun: () => ({ dir: [0, 1, 0], share: 0 }), castMovingShadow: () => 0, sightRange: () => 2000,
       world: { raycastBuildings: () => null } });
     const sceneObjects = new Set(layer.scene.children);
     const setWorm = (under, seq) => layer.setExtraTargets([{ id: 'enemy-worm', position, heading: 0, car: worm, driver: 'Worm',
@@ -2558,7 +2558,7 @@ test('an enemy worm crater opens on the ground where its body breaks through, on
     const car = cars.find(car => car.id === MECH_ID), worm = cars.find(car => car.id === WORM_ID);
     layer = vehicleLayer(car, new VehicleController(here, 0), () => 50, () => 0, () => 0, () => {});
     layer.fuse();
-    layer.onAdd({ isDeckAt: () => false, groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'dirt', wetAt: () => false, triggerRepaint() {}, prepareObject() {}, shadowSun: () => null, castMovingShadow: () => false,
+    layer.onAdd({ isDeckAt: () => false, groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'dirt', wetAt: () => false, triggerRepaint() {}, prepareObject() {}, shadowSun: () => ({ dir: [0, 1, 0], share: 0 }), castMovingShadow: () => 0,
       sightRange: () => 2000, world: { raycastBuildings: () => null } });
     const render = () => layer.render(null, { defaultProjectionData: { mainMatrix: new THREE.Matrix4().toArray() } });
     const setWorm = (under, seq) => layer.setExtraTargets([{ id: 'enemy-worm', position, heading: 0, car: worm, driver: 'Worm',
@@ -2615,7 +2615,7 @@ test('a destroyed dinosaur stays on its roof after the fight, and the invasion s
     const vehicle = new VehicleController(here, 0);
     layer = vehicleLayer(mech, vehicle, () => carAltitude, () => 0, () => 0, () => {});
     layer.fuse();
-    layer.onAdd({ groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', triggerRepaint() {}, prepareObject() {}, shadowSun: () => null, castMovingShadow: () => false, sightRange: () => 2000, world: { raycastBuildings: () => null } });
+    layer.onAdd({ groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', triggerRepaint() {}, prepareObject() {}, shadowSun: () => ({ dir: [0, 1, 0], share: 0 }), castMovingShadow: () => 0, sightRange: () => 2000, world: { raycastBuildings: () => null } });
     const render = () => layer.render(null, { defaultProjectionData: { mainMatrix: new THREE.Matrix4().toArray() } });
     // in the game the layer's scene sits inside the map's, lifted to the car's height: the wreck
     // must still lie on its roof, not that far below it
@@ -2717,10 +2717,10 @@ function fallScene(t, prepareObject = () => {}, map = {}, player = {}) {
     player.resolveShot, undefined, player.resolveTrain, player.spiderMotion, ...Array(6), player.hunterMotion);
   t.after(() => layer.onRemove());
   layer.fuse();
-  layer.onAdd({ groundAt: () => 0, waterLevelAt: () => null, pavedAt: () => true, surfaceAt: () => 'paved', triggerRepaint() {}, prepareObject, prepareTrafficBuffers() {}, ...map, shadowSun: () => null,
+  layer.onAdd({ groundAt: () => 0, waterLevelAt: () => null, pavedAt: () => true, surfaceAt: () => 'paved', triggerRepaint() {}, prepareObject, prepareTrafficBuffers() {}, ...map, shadowSun: () => ({ dir: [0, 1, 0], share: 0 }),
     getCenter: () => ({ lng: 0, lat: 0 }), getPitch: () => 40, getBearing: () => 0, getZoom: () => 19,
     project: map.project ?? (() => ({ x: -1, y: -1 })), viewSize: () => ({ width: 800, height: 600 }),
-    castMovingShadow: () => false, sightRange: () => 2000, world: { raycastBuildings: () => null, roofAt: () => null, scorchTrees() {}, ...map.world } });
+    castMovingShadow: () => 0, sightRange: () => 2000, world: { raycastBuildings: () => null, roofAt: () => null, scorchTrees() {}, ...map.world } });
   const render = (ms = 0) => {
     now += ms;
     layer.render(null, { defaultProjectionData: { mainMatrix: new THREE.Matrix4().toArray() } });
@@ -4796,7 +4796,7 @@ test('indexed crowns keep their silhouette and vertex budget in the existing ins
   for (const geometry of [...flora, ...floraClose, ...floraFar, ...floraDistant]) geometry?.dispose();
 });
 
-test('the menu puts the current car pin on visible map beside the centre card', () => {
+test('the landing map opens with the car pin in its middle', () => {
   const position = [-8.42922, 40.20805];
   for (const [width, height] of [[1280, 800], [375, 740]]) {
     const camera = new MapCamera();
@@ -4813,9 +4813,7 @@ test('the menu puts the current car pin on visible map beside the centre card', 
     assert.deepEqual(markers, [position]);
     camera.update();
     const pin = camera.project(...position, 20);
-    assert.ok(pin.x < width - 18 && pin.x > width / 2);
-    if (width > 510) assert.ok(pin.x > width / 2 + 185, 'outside the desktop card');
-    else assert.ok(pin.y > 32 && pin.y < 95, 'above the narrow card');
+    assert.ok(Math.abs(pin.x - width / 2) < 1 && Math.abs(pin.y - height / 2) < 1);
   }
 });
 
@@ -4840,7 +4838,7 @@ test('while the loader covers the map, the nearest full tiles are built and the 
   const nearby = tilesAround(focus, reach.full, defaultWorldOptions.zoom);
   const world = Object.assign(Object.create(WorldTiles.prototype), {
     template: 'tiles', options: defaultWorldOptions, tiles: new Map(), pending: new Map(),
-    jobs: new Map(), workers: [{}, {}, {}, {}], failures: new Map(),
+    jobs: new Map(), workers: [{}, {}, {}, {}], failures: new Map(), startFullRadius: Infinity,
     requests: [],
     request(key, tile, lite) { this.requests.push({ key, lite }); this.pending.set(key, { key, tile }); },
     setMaterialSide() {},
@@ -4869,6 +4867,62 @@ test('while the loader covers the map, the nearest full tiles are built and the 
     if (document === undefined) delete globalThis.document;
     else globalThis.document = document;
   }
+});
+
+test('before a landing map only the tile underfoot is full; on it the full ring comes up round the picked spot', () => {
+  const focus = [-8.8, 40.15], picked = offsetPosition(focus, 3500, 0), zoom = defaultWorldOptions.zoom;
+  const reach = bootReach(0, 1920, 1080, focus[1]);
+  const world = Object.assign(Object.create(WorldTiles.prototype), {
+    disposed: false, template: 'tiles', options: { ...defaultWorldOptions, maxInFlight: 99 }, mapWorkers: 99, tiles: new Map(), pending: new Map(),
+    jobs: new Map(), workers: Array(33).fill({}), failures: new Map(), ringKeys: new Set(), streamPlan: null,
+    speed: 0, hazeCut: 0, reachMore: 0, densityMore: 0, moveAt: 0, moveFrom: null, lastFadeMs: 0, detailAnchors: [], uploadBacklog: 0,
+    bootFullRadius: reach.full, bootLiteRadius: reach.lite, startFullRadius: 0, asked: new Map(),
+    request(key, tile, lite) { this.asked.set(key, lite); }, cancel() {}, unload() {}, pump() {}, freeDoomed() {}, mapCrew() {},
+  });
+  const share = (at, full) => world.loadShare(at, full, full, () => false);
+  world.update(focus, 0, true, undefined, false, undefined, undefined, 0, true);
+  assert.deepEqual([...world.asked].filter(([, lite]) => !lite).map(([key]) => key), [tilesAround(focus, 0, zoom)[0].key]);
+  assert.equal(world.asked.size, tilesAround(focus, reach.lite, zoom).length);
+  for (const { key, tile } of tilesAround(focus, reach.lite, zoom)) {
+    world.tiles.set(key, { key, tile, waiting: [], deferred: null, fade: 1, bytes: 0, base: 0, data: { lite: world.asked.get(key) }, group: new THREE.Group() });
+  }
+  assert.equal(world.loadShare(focus, reach.lite, 0, () => false), 1, 'the map may open');
+  assert.ok(share(picked, NEAR_DETAIL_M) < 1, 'the drive may not begin');
+  assert.ok(world.carRing() >= NEAR_DETAIL_M, 'the map builds all the drive waits for');
+  world.asked.clear();
+  const sw = offsetPosition(focus, -1300, -700), ne = offsetPosition(focus, 1300, 700);
+  world.update(focus, 0, false, { west: sw[0], south: sw[1], east: ne[0], north: ne[1] }, false, picked);
+  const ring = tilesAround(picked, world.carRing(), zoom).map(t => t.key);
+  const full = [...world.asked].filter(([, lite]) => !lite).map(([key]) => key);
+  assert.ok(full.length > 1 && full.every(key => ring.includes(key)));
+  assert.ok(ring.every(key => full.includes(key) || world.tiles.get(key)?.data.lite === false));
+});
+
+test('the landing map opens on what it shows and goes on building the rest; a start without it waits for all', () => {
+  const focus = [-8.8, 40.15], zoom = defaultWorldOptions.zoom, reach = bootReach(4000, 1920, 1080, focus[1]);
+  const world = Object.assign(Object.create(WorldTiles.prototype), {
+    disposed: false, template: 'tiles', options: { ...defaultWorldOptions, maxInFlight: 999 }, mapWorkers: 999, tiles: new Map(), pending: new Map(),
+    jobs: new Map(), workers: Array(333).fill({}), failures: new Map(), ringKeys: new Set(), streamPlan: null,
+    speed: 0, hazeCut: 0, reachMore: 0, densityMore: 0, moveAt: 0, moveFrom: null, lastFadeMs: 0, detailAnchors: [], uploadBacklog: 0,
+    bootFullRadius: reach.full, bootLiteRadius: reach.lite, bootMapRadius: reach.map, startFullRadius: 0, asked: new Map(),
+    request(key, tile, lite) { this.asked.set(key, lite); }, cancel() {}, unload() {}, pump() {}, freeDoomed() {}, mapCrew() {},
+  });
+  const map = Object.assign(Object.create(ThreeMap.prototype), { world, meshWarming: () => false });
+  const put = ({ key, tile }, lite) =>
+    world.tiles.set(key, { key, tile, waiting: [], deferred: null, fade: 1, bytes: 0, base: 0, data: { lite }, group: new THREE.Group() });
+  world.bootHold = focus;
+  const shown = tilesAround(focus, reach.map, zoom), rest = tilesAround(focus, reach.lite, zoom).slice(shown.length);
+  assert.ok(rest.length);
+  for (const entry of shown) put(entry, entry.distance > 0);
+  assert.equal(map.startupShare(focus), 1);
+  const sw = offsetPosition(focus, -1300, -700), ne = offsetPosition(focus, 1300, 700);
+  world.update(focus, 0, false, { west: sw[0], south: sw[1], east: ne[0], north: ne[1] }, false, focus);
+  assert.ok(rest.every(({ key }) => world.asked.has(key)));
+  // a ticket or the purgatory drives off at once: the whole disc, its look in full
+  world.startFullRadius = Infinity;
+  assert.ok(map.startupShare(focus) < 1);
+  for (const entry of [...shown, ...rest]) put(entry, entry.distance > reach.full);
+  assert.equal(map.startupShare(focus), 1);
 });
 
 test('startup shader readiness polls the outstanding programs without resubmitting them', () => {
@@ -7722,7 +7776,7 @@ test('a spider web visibly tethers a fighter and a stalled ground impact wrecks 
     fighter.airborne = true;
     vehicle.speed = 90;
     const map = {
-      groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', shadowSun: () => null, castMovingShadow: () => false, sightRange: () => 2000,
+      groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', shadowSun: () => ({ dir: [0, 1, 0], share: 0 }), castMovingShadow: () => 0, sightRange: () => 2000,
       getCenter: () => ({ lng: 0, lat: 0 }), getPitch: () => 40, getBearing: () => 0, getZoom: () => 19,
       viewSize: () => ({ width: 800, height: 600 }), triggerRepaint() {}, prepareObject() {},
       raycastBuildings: () => null, setFlightStream() {}, setMinimumViewDistance() {},
@@ -7779,8 +7833,8 @@ test('coin instances follow camera changes, retain rim intersections and upload 
     layer = vehicleLayer(car, new VehicleController(here, 0), () => 0, () => 0, () => 0, () => {});
     layer.fuse();
     layer.onAdd({
-      groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', shadowSun: () => null,
-      castMovingShadow: () => false, sightRange: () => 2000, triggerRepaint() {}, prepareObject() {},
+      groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', shadowSun: () => ({ dir: [0, 1, 0], share: 0 }),
+      castMovingShadow: () => 0, sightRange: () => 2000, triggerRepaint() {}, prepareObject() {},
       getCenter: () => ({ lng: here[0], lat: here[1] }), getPitch: () => 40, getBearing: () => 0, getZoom: () => 19,
       viewSize: () => ({ width: 800, height: 600 }), world: { roofAt: () => null, raycastBuildings: () => null },
     });
@@ -7865,7 +7919,7 @@ test('fighter rocket lock reacquires visible enemies and Tab can hold a neutral'
     layer = vehicleLayer(car, new VehicleController(here, 0), () => altitude, () => 0, () => 0, () => {});
     layer.fuse();
     layer.onAdd({
-      groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', shadowSun: () => null, castMovingShadow: () => false, sightRange: () => 2000,
+      groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', shadowSun: () => ({ dir: [0, 1, 0], share: 0 }), castMovingShadow: () => 0, sightRange: () => 2000,
       getCenter: () => ({ lng: 0, lat: 0 }), getPitch: () => 40, getBearing: () => 0, getZoom: () => 19,
       viewSize: () => ({ width: 800, height: 600 }), triggerRepaint() {}, prepareObject() {}, prepareTrafficBuffers() {}, project,
       world: { roofAt: () => null, raycastBuildings: (_from, _altitude, to) => screenX(to) === blocked ? {} : null },
@@ -7931,7 +7985,7 @@ test('fighter rockets lock a dragon only once it is in the fight', async (t) => 
     layer = vehicleLayer(car, new VehicleController(here, 0), () => altitude, () => 0, () => 0, () => {});
     layer.fuse();
     layer.onAdd({
-      groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', shadowSun: () => null, castMovingShadow: () => false, sightRange: () => 2000,
+      groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', shadowSun: () => ({ dir: [0, 1, 0], share: 0 }), castMovingShadow: () => 0, sightRange: () => 2000,
       getCenter: () => ({ lng: 0, lat: 0 }), getPitch: () => 40, getBearing: () => 0, getZoom: () => 19,
       viewSize: () => ({ width: 800, height: 600 }), triggerRepaint() {}, prepareObject() {},
       project: position => ({ x: eastNorth(here, position).north > 0 ? screenX(position) : NaN, y: 240 }),
@@ -7982,8 +8036,8 @@ test('a rocket lock frames a large body around its middle, not its feet', async 
     layer = vehicleLayer(jet, new VehicleController(here, 0), () => altitude, () => 0, () => 0, () => {});
     layer.fuse();
     layer.onAdd({
-      groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', shadowSun: () => null,
-      castMovingShadow: () => false, sightRange: () => 2000, exaggeration: 1,
+      groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', shadowSun: () => ({ dir: [0, 1, 0], share: 0 }),
+      castMovingShadow: () => 0, sightRange: () => 2000, exaggeration: 1,
       getCenter: () => ({ lng: 0, lat: 0 }), getPitch: () => 40, getBearing: () => 0, getZoom: () => 19,
       viewSize: () => ({ width: 800, height: 600 }), triggerRepaint() {}, prepareObject() {}, project,
       fireFacadesNear: () => null,
@@ -8391,7 +8445,7 @@ test('jet rockets make a visible explosion and emit its sound on glass, roofs an
         layer.fuse();
         layer.onAdd({ groundAt: () => 0, waterLevelAt: () => water, drawnGroundAt: () => 0, isDeckAt: () => false, wetAt: () => water != null,
           world: { raycastBuildings: () => null },
-          surfaceAt: () => 'paved', triggerRepaint() {}, prepareObject() {}, shadowSun: () => null, castMovingShadow: () => false, sightRange: () => 2000, fireFacadesNear: () => null });
+          surfaceAt: () => 'paved', triggerRepaint() {}, prepareObject() {}, shadowSun: () => ({ dir: [0, 1, 0], share: 0 }), castMovingShadow: () => 0, sightRange: () => 2000, fireFacadesNear: () => null });
         layer.onShot = (kind, point) => { if (kind === (water != null ? 'splash' : 'impact')) sounds.push(point); };
         layer.setAim({ screen: [0, 0], ground: target, altitude: 0 });
         assert.ok(layer.fireRockets(true));
@@ -8729,7 +8783,7 @@ test('ball lightning shocks every nearby hull once, freezes robots only and leav
     layer = vehicleLayer(mech, new VehicleController(here, 0), () => 0, () => 0, () => 0, () => {});
     layer.fuse();
     layer.onAdd({ groundAt: () => 0, waterLevelAt: () => null, surfaceAt: () => 'paved', triggerRepaint() {},
-      prepareObject() {}, shadowSun: () => null, castMovingShadow: () => false, sightRange: () => 2000,
+      prepareObject() {}, shadowSun: () => ({ dir: [0, 1, 0], share: 0 }), castMovingShadow: () => 0, sightRange: () => 2000,
       project: () => ({ x: -1, y: -1 }), viewSize: () => ({ width: 1440, height: 900 }),
       world: { raycastBuildings: () => null } });
     const battle = { team: 'red', altitude: 0, aim: null };

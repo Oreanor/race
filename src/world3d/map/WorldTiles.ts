@@ -114,7 +114,7 @@ const FAST_REACH = 900;
  * FLORA_SMALL_HIDE, 900 m at most) — over a third of a tile's meshes, each an upload and a
  * first draw. Nothing looks different: they go up, from the same data, as the car comes near.
  */
-const NEAR_DETAIL_M = 1250;
+export const NEAR_DETAIL_M = 1250;
 /** Keep waiting jobs on the page so their source buffers stay shared. */
 const WORKER_QUEUE = 1;
 /** While the loader is hidden, leave cores free for the foreground tab. */
@@ -365,6 +365,16 @@ export class WorldTiles {
    */
   bootFullRadius = 1600;
   bootLiteRadius = 3200;
+  /** What the landing map shows of it, moved a tile any way: all that this map waits for. */
+  bootMapRadius = Infinity;
+  /**
+   * How far the loader itself builds full tiles. 0 (the tile underfoot alone) when a landing map
+   * follows: seen from above the rest need no detail yet, and where the car will stand is not
+   * known. The ring of bootFullRadius then comes up round the chosen spot while the map is open.
+   */
+  startFullRadius = Infinity;
+  /** On the open map: how far round the car the tiles are full. */
+  carRing() { return Math.min(this.options.loadRadius, Math.max(NEAR_DETAIL_M, this.bootFullRadius || 1600)); }
   /** Spawn the loader warmed. Kept while the overhead map is still near it, so a pan does not evict the margin. */
   bootHold: LngLat | null = null;
   private mapBuild = false;
@@ -746,7 +756,7 @@ export class WorldTiles {
       Math.round(heading / 0.08), screen ? `${screen.west},${screen.south},${screen.east},${screen.north}` : '',
       player ? `${Math.round(player[0] * 2000)},${Math.round(player[1] * 2000)}` : '',
       destination ? `${destination.at}:${destination.radius}:${Boolean(destination.visualOnly)}` : '',
-      (starting || this.bootHold) ? `${this.bootFullRadius}:${this.bootLiteRadius}:${this.bootHold ? 1 : 0}` : ''].join(':');
+      (starting || this.bootHold) ? `${this.bootFullRadius}:${this.bootLiteRadius}:${this.startFullRadius}:${this.bootHold ? 1 : 0}` : ''].join(':');
     let wanted: PlannedTile[];
     let keep: Set<string>;
     let arrival: Set<string>;
@@ -765,7 +775,7 @@ export class WorldTiles {
       const dLat = pad / METERS_PER_DEGREE;
       // Preserve collision detail around the car without upgrading the entire
       // boot panorama from lite to full just because the user opened M.
-      const ring = player ? tilesAround(player, Math.min(o.loadRadius, Math.max(NEAR_DETAIL_M, this.bootFullRadius || 1600)), o.zoom) : [];
+      const ring = player ? tilesAround(player, this.carRing(), o.zoom) : [];
       const inRing = new Set(ring.map((t) => t.key));
       // sort the view rectangle nearest the camera centre so panned-in tiles appear first
       const rect = tilesCovering(
@@ -794,8 +804,9 @@ export class WorldTiles {
       // The picture is still covered. Full detail only as far as a look around the
       // car; the rest of the disc is lite, so a pan of the map or a takeoff does
       // not build furniture for tiles the player will cross in a few seconds.
-      const fullR = this.bootFullRadius || STARTUP_TILE_RADIUS;
-      const liteR = Math.max(fullR, this.bootLiteRadius || fullR);
+      const lookR = this.bootFullRadius || STARTUP_TILE_RADIUS;
+      const fullR = Math.min(lookR, this.startFullRadius);
+      const liteR = Math.max(lookR, this.bootLiteRadius || lookR);
       wanted = tilesAround(focus, liteR, o.zoom);
       this.bootHold = [focus[0], focus[1]];
       this.ringKeys = new Set<string>();
@@ -903,7 +914,7 @@ export class WorldTiles {
     const fmx = mercatorX(focus[0]), fmy = mercatorY(focus[1]);
     // ~12 s of travel for a full build to come in (500 km/h: ~2.7 km), the rest of the circle lite
     const fullNear = FULL_NEAR_M + Math.min(1700, this.speed * 12) * (1 - 0.72 * flightDetail);
-    const fullLimit = starting ? (this.bootFullRadius || STARTUP_TILE_RADIUS) : fullNear;
+    const fullLimit = starting ? Math.min(this.bootFullRadius || STARTUP_TILE_RADIUS, this.startFullRadius) : fullNear;
     // Fill gaps before rebuilding a present tile with detail, especially on
     // a plane or a zoom-out. Transfers still need their full tiles first.
     const gapsFirst = destination?.visualOnly && !arrival.size;

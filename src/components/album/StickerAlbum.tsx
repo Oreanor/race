@@ -6,7 +6,8 @@ import { formatNumber, t } from '@/i18n';
 import { useLang } from '@/i18n/react';
 import { BrandWheel } from '../BrandWheel';
 import { closeStudio, interactiveSticker, sticker } from './stickerShots';
-import { savedSticker, warmPictures } from './stickerCache';
+import { inLanes } from './lanes';
+import { savedSticker } from './stickerCache';
 import { AlbumBook, useBook } from './AlbumBook';
 import styles from './StickerAlbum.module.css';
 
@@ -33,10 +34,12 @@ const pages = cardSeries.flatMap(({ title, ids }) =>
   })));
 const album = pages.flatMap(page => page.cards);
 const VIEWS = 1 + Math.ceil(pages.length / 2);
+/** Where it was closed, and opens again: 0 the cover, 1… a spread. */
+let bookmark = 0;
 
-export default function StickerAlbum({ owned, onClose, open = 0 }: {
+export default function StickerAlbum({ owned, onClose, open = bookmark }: {
   owned: readonly string[]; onClose: () => void;
-  /** what it opens on: 0 the cover, 1… a spread */
+  /** what it opens on */
   open?: number;
 }) {
   useLang();
@@ -44,17 +47,17 @@ export default function StickerAlbum({ owned, onClose, open = 0 }: {
   const found = album.filter(car => have.has(car.id)).length;
   const book = useBook(open, VIEWS - 1);
   const { view, flip, go } = book;
+  useEffect(() => { bookmark = view; }, [view]);
   const pictures = useStickers();
   const { update } = pictures;
   const spread = flip?.to ?? view;
   const reads = useRef(new Map<string, Promise<string | undefined>>());
   const [restoring, setRestoring] = useState<{ done: number; total: number }>();
   useEffect(() => {
+    // A spread is made ready when it is first turned to, never the whole album ahead of the
+    // reader; after that its pictures come from the cache at once.
     setRestoring(undefined);
-    if (!spread) {
-      if (!flip) return warmPictures(album.filter(car => have.has(car.id)), sticker, closeStudio);
-      return;
-    }
+    if (!spread) return;
     let live = true;
     const start = (spread - 1) * 2;
     const shown = pages.slice(start, start + 2).flatMap(page => page.cards).filter(car => have.has(car.id));
@@ -76,20 +79,20 @@ export default function StickerAlbum({ owned, onClose, open = 0 }: {
       // hidden page's remaining pictures or stall a page turn to build another model.
       if (!live || flip || !missing.length) return;
       const total = missing.length;
-      setRestoring({ done: 0, total });
-      for (let i = 0; i < total; i++) {
+      let done = 0;
+      setRestoring({ done, total });
+      await inLanes(missing, async car => {
         await new Promise(resolve => requestAnimationFrame(resolve));
-        if (!live) return;
-        const car = missing[i];
+        if (!live) return false;
         try {
           const url = await sticker(car);
           if (live) update(car.id, url);
         } catch (error) {
           console.warn('Album picture', car.id, error);
         }
-        if (!live) return;
-        setRestoring(i + 1 < total ? { done: i + 1, total } : undefined);
-      }
+        if (!live) return false;
+        setRestoring(++done < total ? { done, total } : undefined);
+      });
     })();
     return () => { live = false; };
   }, [have, spread, flip, update]);

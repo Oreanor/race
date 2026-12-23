@@ -8,7 +8,7 @@ const { TrafficRoadNetwork } = await import('../src/game/TrafficBots.ts');
 const { WorldTiles } = await import('../src/world3d/map/WorldTiles.ts');
 const { packLayer } = await import('../src/world3d/tiles/packedLayer.ts');
 const { metersBetween, offsetPosition } = await import('../src/game/VehicleController.ts');
-const { holdStartup, startupAssetsReady } = await import('../src/rendering/startupAssets.ts');
+const { holdStartup, startupAssetsReady, startupAssetsShare } = await import('../src/rendering/startupAssets.ts');
 
 test('an empty garage still warms the full shop and releasing a city drops only its own hold', async () => {
   const { cars, compareFleet, isShopCar } = await import('../src/config/vehicle.config.ts');
@@ -55,7 +55,7 @@ test('startup prepares the selected vehicle, whole garage and remaining shop exa
   }
 });
 
-test('boot waits for stable terrain, streets, collisions, shaders, models and the last covered draw', async () => {
+test('boot waits for stable terrain, streets, collisions, shader samples and the last covered draw, not for vehicles', async () => {
   const events = [], progress = [];
   let height = null, streets = 0, linked = false, drawReady = false;
   const game = {
@@ -90,13 +90,17 @@ test('boot waits for stable terrain, streets, collisions, shaders, models and th
   frames(6);
   height = 20;
   frames(6);
-  assert.deepEqual(events, ['models']);
+  assert.deepEqual(events, []);
   frames(10);
-  assert.equal(events[1], 'burst');
-  assert.deepEqual(events[2].center, [1, 2]);
-  assert.equal(events[2].elevation, 20);
+  assert.equal(events[0], 'burst');
+  assert.deepEqual(events[1].center, [1, 2]);
+  assert.equal(events[1].elevation, 20);
+  streets = 0.9;
+  frames(5);
+  assert.equal(events.length, 2, 'the vehicles leave the processor to the streets');
   streets = 1;
-  frames();
+  frames(2);
+  assert.deepEqual(events.slice(2), ['models'], 'and begin, once, when these stand');
   assert.equal(game.collisionDirty, true);
   game.syncedAt = [1, 2];
   frames(30);
@@ -104,13 +108,15 @@ test('boot waits for stable terrain, streets, collisions, shaders, models and th
   game.collisionDirty = false;
   frames(30);
   assert.equal(events.length, 3);
-  const model = Promise.withResolvers();
-  holdStartup(model.promise, { required: true });
+  const sample = Promise.withResolvers(), vehicles = Promise.withResolvers();
+  holdStartup(sample.promise);
+  let share = 0.25;
+  holdStartup(vehicles.promise, { required: true, share: () => share });
   game.bootAt -= 80000;
   linked = true;
   frames(2);
   assert.equal(events.length, 3);
-  model.resolve();
+  sample.resolve();
   await new Promise(resolve => setImmediate(resolve));
   frames(10);
   assert.equal(events.length, 3, 'pending local uploads stay covered after the street timeout');
@@ -127,11 +133,19 @@ test('boot waits for stable terrain, streets, collisions, shaders, models and th
   drawReady = true;
   frames(3);
   assert.deepEqual(events.slice(9), ['overhead', 'visible']);
+  assert.equal(startupAssetsReady(true), false, 'the drive still waits for the vehicles');
+  assert.equal(startupAssetsShare(), 0.25);
+  share = 0.5;
+  assert.equal(startupAssetsShare(), 0.5);
+  vehicles.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(startupAssetsReady(true), true);
+  assert.equal(startupAssetsShare(), 1);
   assert.equal(progress.at(-1), 1);
   assert.ok(progress.every((p, i) => !i || p > progress[i - 1]));
 });
 
-test('a hidden tab consumes neither the terrain timeout nor the final wait for the garage', t => {
+test('a hidden tab consumes neither the terrain timeout nor the final wait for the shader samples', t => {
   let now = 0, ground = false, covered = false;
   t.mock.method(performance, 'now', () => now);
   globalThis.document = Object.assign(new EventTarget(), { hidden: true });
@@ -164,10 +178,10 @@ test('a hidden tab consumes neither the terrain timeout nor the final wait for t
   assert.deepEqual(changes, [true, false, 'retry']);
   ground = true;
   feed.settleFrames = 24;
-  const release = holdStartup(new Promise(() => {}), { required: true });
+  const release = holdStartup(new Promise(() => {}));
   t.after(release);
   feed.settleBoot();
-  now += 29_500;
+  now += 1_500;
   hide(true);
   now += 60_000;
   hide(false);
@@ -226,7 +240,7 @@ test('boot timeout without roads or dry land still initializes the saved run at 
   const targets = [], pins = [];
   const game = {
     ready: true, bootAt: performance.now() - 13000, vehicle: { position: [1, 2], heading: 1 },
-    say() {}, onLoadProgress() {}, setTargetVehicles(p, h) { targets.push([p, h]); },
+    say() {}, preloadStartupModels() {}, onLoadProgress() {}, setTargetVehicles(p, h) { targets.push([p, h]); },
     spawn: { findFreeRoad: () => null, dryLand: () => null, placeSpawnMarker(p) { pins.push(p); } },
     map: { features: () => [] },
   };
@@ -491,4 +505,43 @@ test('replacing a tile preserves a shared reversed line and pruning releases its
   net.prune([1, 0], 200);
   assert.equal(net.lines.size, 0);
   assert.equal(net.tileRoads.size, 0);
+});
+
+test('vehicles asked for before the run is read in take the garage from the save', () => {
+  let ids, needed;
+  const game = { garage: new Set(), runReady: false, car: { id: '09' }, carry: { garage: ['09', '15'] },
+    combatLayer: { async warmCars(near, far, count) { ids = near.map(c => c.id); needed = count; } } };
+  GameEngine.prototype.preloadStartupModels.call(game);
+  game.releaseStartupCars();
+  assert.deepEqual(ids.slice(0, 2), ['09', '15']);
+  assert.equal(needed, 2);
+});
+
+test('an arrival by ticket drives off at once, so its loader waits for the vehicles, half a minute at most', t => {
+  let now = 80000;
+  t.mock.method(performance, 'now', () => now);
+  let covered = false, streets = 0.5, asked = 0;
+  const said = [];
+  const game = {
+    ready: true, bootAt: 80000, bootChaseWarmed: true, arriving: true, settings: { terrain: false },
+    vehicle: { position: [1, 2] }, spawn: { spawnResolved: true }, syncedAt: [1, 2],
+    say(text) { said.push(text); }, preloadStartupModels() { asked++; }, onLoadProgress() {},
+    map: { startupShare: () => streets, startupProgramsReady: () => true, startupUploadsPending: () => false,
+      finishStartup() { covered = true; } },
+  };
+  const feed = new WorldFeed(game);
+  feed.settleFrames = 24;
+  t.after(holdStartup(new Promise(() => {}), { required: true, share: () => 0.4 }));
+  feed.settleBoot();
+  assert.equal(asked, 1, 'they come in beside its streets');
+  streets = 1;
+  feed.settleBoot();
+  assert.equal(covered, false);
+  assert.match(said.at(-1), /40/);
+  now += 29_999;
+  feed.settleBoot();
+  assert.equal(covered, false);
+  now++;
+  feed.settleBoot();
+  assert.equal(covered, true);
 });

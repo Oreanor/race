@@ -293,6 +293,14 @@ try {
     }
     return {...s,...m};
   };
+  // The menu comes up without a city. A new profile must pay for its starter before "Let's go"
+  // sends for one; what is timed is the way from the page to the landing map.
+  await until(() => evaluate(`(() => {
+    const go = document.querySelector('.intro .drive');
+    if (go && !go.disabled) { go.click(); return true; }
+    document.querySelector('.intro .car-buy button:first-child:not(:disabled)')?.click();
+    return false;
+  })()`), 60000);
   const menu = await until(async()=>{const s=await sampleBoot(); return s.ready && s;},240000);
   if(costs){
     const report=await evaluate('linkReport()');
@@ -301,6 +309,8 @@ try {
       throw Error('Shader probe did not affect any material');
   }
   let garageCars;
+  // over the landing map the streets' detail and the vehicles are still coming in; the drive waits for them
+  await until(() => evaluate('window.__cityRider.driveReady()'), 60000);
   if(process.argv.includes('--garage-check')){
     await import('../tests/register-game.mjs');
     const {cars,isWheeledCar}=await import('../src/config/vehicle.config.ts');
@@ -309,7 +319,7 @@ try {
     const files=await evaluate("performance.getEntriesByType('resource').filter(r=>r.name.endsWith('.glb')&&r.decodedBodySize>0).map(r=>new URL(r.name).pathname)");
     const missing=paths.flatMap(p=>[p,p.replace('/models/','/models/lod/')]).filter(p=>!files.includes(p));
     console.log('garageMenu',JSON.stringify({road:paths.length,missing}));
-    if(missing.length)throw Error('Missing road assets before menu');
+    if(missing.length)throw Error('Missing road assets before the drive');
   }
   if (retryCheck) {
     const probe = await evaluate('retryProbe');
@@ -346,14 +356,6 @@ try {
   if(indexCheck)console.log('indexCheck',JSON.stringify(await evaluate('checkChunkInstall()')));
   if(surfaceCheck)console.log('surfaceCheck',JSON.stringify(await evaluate('reportSurfaces(true)')));
   const key=type=>send('Input.dispatchKeyEvent',{type,code:'KeyW',key:'w',windowsVirtualKeyCode:87});
-  // A new profile must pay for its starter before W can leave the showroom.
-  await until(() => evaluate(`(() => {
-    const g = window.__cityRider;
-    if (g?.garage?.has(g.car.id)) return true;
-    const buy = document.querySelector('.intro .car-buy button:first-child:not(:disabled)');
-    if (g?.runStarted && buy) buy.click();
-    return false;
-  })()`), 30000);
   if (destructionProbe) {
     await import('../tests/register-game.mjs');
     const { cars } = await import('../src/config/vehicle.config.ts');

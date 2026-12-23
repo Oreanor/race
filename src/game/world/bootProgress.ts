@@ -9,7 +9,7 @@ export type BootStage =
   | 'blocks'
   | 'settle'
   | 'programs'
-  | 'models'
+  | 'samples'
   | 'ready';
 
 const clamp = (n: number) => Math.max(0, Math.min(1, n));
@@ -26,12 +26,12 @@ export function bootProgress(stage: BootStage, fraction = 0): number {
     case 'placing': return 0.10;
     case 'terrain': return 0.14 + 0.08 * t;
     case 'chase': return 0.24;
-    case 'streets': return 0.26 + 0.48 * t;
-    case 'block': return 0.78;
-    case 'blocks': return 0.84;
-    case 'settle': return 0.88 + 0.05 * t;
-    case 'programs': return 0.94;
-    case 'models': return 0.97;
+    case 'streets': return 0.26 + 0.58 * t;
+    case 'block': return 0.86;
+    case 'blocks': return 0.88;
+    case 'settle': return 0.90 + 0.03 * t;
+    case 'programs': return 0.95;
+    case 'samples': return 0.97;
     case 'ready': return 1;
   }
 }

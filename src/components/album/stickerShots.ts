@@ -8,7 +8,7 @@ import { carStance } from '@/rendering/vehicleLayer/carStance';
 import { loadCarDecals, loadCarInsignia, loadCarPaint, loadCarStance, writeCarPose } from '@/game/save';
 import { cardControls, cardPose, type CardPose } from '../cardControls.ts';
 import { SERVICE_IDS, type Car } from '@/config/vehicle.config.ts';
-import { cardFrame, cardStage, castShadows, frameCamera, measureCar, renderCard, setCardStage, viewOf, type CardStage } from '../cardScene.ts';
+import { cardFrame, cardPrograms, cardSceneReady, cardStage, castShadows, frameCamera, measureCar, renderCard, setCardStage, viewOf, type CardStage } from '../cardScene.ts';
 import { encodeSticker, HEIGHT, keepPicture, picture, WIDTH } from './stickerCache.ts';
 
 // Only a newly acquired vehicle, an old save without a photograph, or an active drag
@@ -16,6 +16,8 @@ import { encodeSticker, HEIGHT, keepPicture, picture, WIDTH } from './stickerCac
 interface Studio {
   renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera;
   stage: CardStage;
+  /** programs held for the next car, see keepPrograms */
+  kept: Set<{ usedTimes: number }>;
 }
 
 let studio: Studio | null = null;
@@ -34,8 +36,20 @@ function stage(): Studio {
   const scene = new THREE.Scene();
   renderer.toneMappingExposure = 1.05;
   const camera = new THREE.PerspectiveCamera();
-  studio = { renderer, scene, camera, stage: cardStage(scene, renderer) };
+  studio = { renderer, scene, camera, stage: cardStage(scene, renderer), kept: new Set() };
   return studio;
+}
+
+/**
+ * three.js drops a program with the last material that uses it, and every car leaves with its
+ * materials: the next one linked the same shaders again. Held until the studio closes.
+ */
+function keepPrograms({ renderer, kept }: Studio) {
+  for (const program of renderer.info.programs ?? []) {
+    if (kept.has(program)) continue;
+    kept.add(program);
+    program.usedTimes++;
+  }
 }
 
 /** Let the WebGL context go (the stickers already taken stay). */
@@ -51,7 +65,15 @@ export function closeStudio() {
 }
 
 function enqueue(car: Car, pose: CardPose, edit?: Edit, lot?: LotLook) {
-  const shot = queue.then(() => shoot(car, pose, edit, lot));
+  // the models of a spread come in side by side, and their shaders link side by side too: most
+  // cars bring some of their own. Only the pictures are taken in turn
+  const model = loadCar(car).then(loaded => {
+    const { renderer, scene, camera } = stage();
+    cardPrograms(renderer, loaded, scene, camera);
+    return loaded;
+  });
+  model.catch(() => {}); // reported by the shot
+  const shot = queue.then(() => shoot(car, model, pose, edit, lot));
   queue = shot.catch(() => undefined);
   return shot;
 }
@@ -122,8 +144,8 @@ export function interactiveSticker(card: HTMLElement, el: HTMLElement, car: Car,
 }
 
 /** Taken as the menu's card shows it (CarPreview): the same frame, place, light and shadow. */
-async function shoot(car: Car, pose: CardPose, edit?: Edit, lot?: LotLook): Promise<Blob> {
-  const model = await loadCar(car);
+async function shoot(car: Car, loading: Promise<THREE.Object3D>, pose: CardPose, edit?: Edit, lot?: LotLook): Promise<Blob> {
+  const model = await loading;
   try {
     const st = stage();
     const { renderer, scene, camera } = st;
@@ -147,6 +169,8 @@ async function shoot(car: Car, pose: CardPose, edit?: Edit, lot?: LotLook): Prom
     try {
       const ride = range ? stance.ride : 0;
       setCardStage(st.stage, fit, pivot, car.id);
+      await cardSceneReady(st.stage, renderer, scene, camera);
+      keepPrograms(st);
       if (edit && !edit.done) {
         renderer.domElement.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none';
         edit.host.appendChild(renderer.domElement);
@@ -160,6 +184,7 @@ async function shoot(car: Car, pose: CardPose, edit?: Edit, lot?: LotLook): Prom
         return view;
       };
       let view = draw();
+      keepPrograms(st); // the shadow's own too
       if (edit) {
         let frame = 0;
         edit.draw = () => {

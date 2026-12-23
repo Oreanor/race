@@ -17,6 +17,12 @@ import { fadesByInstance, visiblePropCount } from './propCulling.ts';
 
 /** world meshes that cast the sun's shadow are on this layer too (WorldTiles marks them) */
 export const SHADOW_LAYER = 5;
+/**
+ * Parts of what moves that are drawn into the moving map alone (the camera draws something else in
+ * their place). Not SHADOW_LAYER: the still maps would keep a copy of a robot where it stood when
+ * they were last drawn, a second shadow it walked away from.
+ */
+export const MOVING_SHADOW_LAYER = 6;
 
 /** off; one filtered read (hard edge, medium quality); four (soft edge, high quality) */
 export type ShadowMode = 'off' | 'hard' | 'soft';
@@ -409,6 +415,7 @@ export class SunShadow {
   private live = 0;
   private readonly movingRoots: THREE.Object3D[] = [];
   private readonly hiddenParts: THREE.Object3D[] = [];
+  private readonly raisedRoots: THREE.Object3D[] = [];
   private readonly movingMeshes: THREE.Mesh[] = [];
   private readonly originalMaterials: (THREE.Material | THREE.Material[])[] = [];
   private readonly staticMeshes: THREE.Mesh[] = [];
@@ -436,23 +443,33 @@ export class SunShadow {
     if (turned) this.sun.copy(sun).normalize();
     if (moved || turned) this.aim();
     const roots = this.movingRoots;
-    for (const root of casters) if (shown(root)) roots.push(root);
+    // (a stand-in cast for a car's own model is itself hidden, the car is not)
+    for (const root of casters) if (root.parent && shown(root.parent) && (root.visible || root.userData.standIn)) roots.push(root);
     if (!roots.length) { params.x = 0; return false; }
     this.drawRoots(renderer, roots, matricesReady);
     params.x = 1;
     return true;
   }
 
+  /** How far down the sun's rays a shadow `lift` metres under its caster lands; null: past what this map sees. */
+  shadowDistance(lift: number, sun = this.sun) {
+    if (sun.y < 0.03) return null;
+    const along = Math.max(0, lift) / sun.y;
+    return along > this.kind.reach * 0.8 ? null : along;
+  }
+
   /**
-   * Whether the moving map, as last placed, shades in full where a body at `point` (scene metres)
-   * casts, `lift` metres over its ground (a jet's shadow lands far down the sun's rays).
+   * How much of the sun's shadow the moving map, as last placed, draws where a body at `point`
+   * (scene metres) casts, `lift` metres over its ground (a jet's lands far down the sun's rays):
+   * the sun's own strength, less toward the map's edge as the shader fades it there; 0: none.
    */
   castsAt(point: THREE.Vector3, lift: number) {
-    if (this.live < 0.01 || !this.placed || this.sun.y < 0.03) return false;
-    const along = Math.max(0, lift) / this.sun.y;
-    if (along > this.kind.reach * 0.8) return false;
+    if (this.live < 0.01 || !this.placed) return 0;
+    const along = this.shadowDistance(lift);
+    if (along == null) return 0;
     const area = this.uniforms.uShadowArea.value;
-    return Math.hypot(point.x - this.sun.x * along - area.x, point.z - this.sun.z * along - area.y) < area.z;
+    const away = Math.hypot(point.x - this.sun.x * along - area.x, point.z - this.sun.z * along - area.y);
+    return this.live * (1 - THREE.MathUtils.smoothstep(away, area.z, area.w));
   }
 
   /** Each root's solid parts, as they stand this frame: glass, lamps, sprites and small bits left out. */
@@ -461,13 +478,18 @@ export class SunShadow {
     const previous = renderer.getRenderTarget();
     const autoClear = renderer.autoClear;
     const swapped = this.movingMeshes, materials = this.originalMaterials;
-    const hidden = this.hiddenParts;
+    const hidden = this.hiddenParts, raised = this.raisedRoots;
     const hide = (object: THREE.Object3D) => { object.visible = false; hidden.push(object); };
     try {
       renderer.setRenderTarget(target);
       renderer.clear(false, true, false);
       renderer.autoClear = false;
       for (const root of roots) {
+        if (!root.visible) {
+          root.updateWorldMatrix(false, true);
+          root.visible = true;
+          raised.push(root);
+        }
         // ThreeMap has already updated the scene. Standalone callers can
         // still pass a freshly posed root: traverseVisible visits parents first.
         root.traverseVisible((object) => {
@@ -523,7 +545,8 @@ export class SunShadow {
       roots.length = 0;
       for (let i = swapped.length - 1; i >= 0; i--) swapped[i].material = materials[i];
       for (const object of hidden) object.visible = true;
-      swapped.length = materials.length = hidden.length = 0;
+      for (const root of raised) root.visible = false;
+      swapped.length = materials.length = hidden.length = raised.length = 0;
       renderer.autoClear = autoClear;
       renderer.setRenderTarget(previous);
     }

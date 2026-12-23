@@ -480,6 +480,10 @@
 @media(max-width:800px){.map-label-filters{bottom:12px;max-width:calc(100vw - 12px);gap:4px}.map-label-row{gap:3px}.map-label-chip{padding:3px 7px;font-size:10px}}
 .map-hint{position:absolute;z-index:30;left:50%;bottom:24px;transform:translateX(-50%);display:flex;align-items:center;gap:10px;max-width:calc(100vw - 32px);padding:8px 14px;border-radius:999px;background:var(--ui-bg);color:var(--ui-ink);box-shadow:var(--ui-shadow);font:13px var(--ui-font);white-space:nowrap}
 .map-hint-action{display:inline!important;width:auto!important;height:auto!important;margin:0!important;padding:0!important;border:0;background:none!important;color:var(--ui-accent)!important;font:600 13px var(--ui-font)!important;text-decoration:none!important;cursor:pointer}
+/* the landing map: what to press, at the foot of it */
+.landing-hint{gap:16px;padding:11px 20px;font-size:15px;font-weight:600;pointer-events:none;animation:brand-intro-in .45s ease}
+.landing-hint kbd{display:inline-block;min-width:24px;margin:0 1px;padding:3px 7px;border:1px solid var(--ui-line);border-radius:6px;background:var(--ui-soft);color:var(--ui-ink);font:700 14px/1.2 var(--ui-font);text-align:center}
+.landing-hint small{color:var(--ui-muted);font-size:12px;font-weight:500}
 @media (max-width:720px){.map-hint{bottom:12px;white-space:normal;border-radius:14px}}
 
 /* the car carousel (menu and showroom), laid out as a collector's card: the car turning on a
@@ -777,6 +781,8 @@
 .loading-screen-img.is-shown{opacity:1;transform:scale(1)}
 .loading-screen:not(.is-out) .loading-screen-img{will-change:transform,opacity}
 .loading-screen-caption{position:absolute;left:0;right:0;bottom:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:56px 20px 30px;background:linear-gradient(transparent,#000c);color:#fff7e0;font:800 22px/1.2 var(--ui-font,Arial,sans-serif);letter-spacing:.6px;text-shadow:0 2px 6px #000}
+.loading-screen-caption{transition:opacity .4s ease}
+.loading-screen.is-still .loading-screen-caption{opacity:0}
 .loading-screen-caption > span{text-align:center}
 .loading-screen-caption .ui-btn{width:auto!important;min-width:min(120px,100%);max-width:100%}
 .loading-screen-bar{width:234px;max-width:calc(100vw - 48px);height:3px;border-radius:2px;background:#fff7e04d;overflow:hidden}

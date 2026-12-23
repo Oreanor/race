@@ -12,7 +12,7 @@ import { buildingTexturesLoaded, retryBuildingTextures, setBuildingAnisotropy } 
 import { BASE_REACH, type GraphicsLook } from '../../game/graphicsQuality.ts';
 import * as THREE from 'three';
 import { MapCamera, latFrom01, lngFrom01, mercatorPerMeter, mercatorX01, mercatorY01 } from './camera.ts';
-import { WorldTiles, defaultWorldOptions, type BuildingHit } from './WorldTiles.ts';
+import { NEAR_DETAIL_M, WorldTiles, defaultWorldOptions, type BuildingHit } from './WorldTiles.ts';
 import { WarmBatch, WARM_BATCH_SIZE } from './WarmBatch.ts';
 import { FIRE_SOOT_S, baseUniforms, flatFromFirstVertex, setGroundDetailOrigin, setGroundMapping, useGroundTexture, type BaseUniforms } from './materials.ts';
 import type { GeoFeature } from '../tiles/worldTile.ts';
@@ -946,11 +946,25 @@ export class ThreeMap {
     return !warming;
   }
 
-  /** 0…1: how much of the boot disc (look, short flight, map pan) is built and on the GPU. */
+  /**
+   * 0…1: how much of the boot disc (look, short flight, map pan) is built and on the GPU.
+   * Before a landing map only the part it shows counts: the rest goes on behind it.
+   */
   startupShare(at: [number, number]) {
     const full = this.world.bootFullRadius || 1600;
     const lite = Math.max(full, this.world.bootLiteRadius || full);
-    return this.world.loadShare(at, lite, full, mesh => this.meshWarming(mesh));
+    const landing = this.world.startFullRadius < full;
+    return this.world.loadShare(at, landing ? Math.min(lite, this.world.bootMapRadius) : lite,
+      Math.min(full, this.world.startFullRadius), mesh => this.meshWarming(mesh));
+  }
+
+  /**
+   * 0…1: the streets round a spot in full detail as far as driving keeps them so, at any quality.
+   * The rest of the map's ring goes on building behind the haze.
+   */
+  detailShare(at: [number, number]) {
+    const full = NEAR_DETAIL_M;
+    return this.world.loadShare(at, full, full, mesh => this.meshWarming(mesh));
   }
 
   /** The loader can show the city: the boot disc is built and its buffers are on the GPU. */
@@ -1073,9 +1087,10 @@ export class ThreeMap {
   }
   /** how dark it is now: 0 day … 1 night */
   nightLevel() { return this.lighting?.night ?? 0; }
-  shadowSun() {
+  /** Toward the sun, and how much of its light (and so of every shadow) reaches the streets: 0 by night. */
+  shadowSun(): { dir: [number, number, number]; share: number } {
     const sun = this.lighting?.sunPos;
-    return sun && sun.altitude > 0.06 ? skyDirection(sun) : null;
+    return sun ? { dir: skyDirection(sun), share: sunReach(sun.altitude) } : { dir: [0, 1, 0], share: 0 };
   }
   isDark() { return this.nightLevel() >= 0.45; }
   /** metres from the camera to the point it looks at (the car while driving): where we 'hear' from */
@@ -1330,7 +1345,11 @@ export class ThreeMap {
   /** Where the player car is; buildings between it and the camera become see-through. Null turns it off. */
   setFocusCar(at: [number, number] | null, altitude = 0, heading = 0) {
     this.focusCar = at ? { at: [...at], altitude, heading } : null;
+    if (at) this.landingAt = null;
   }
+
+  /** The spot picked on the map before the drive: its streets come up in full detail meanwhile. */
+  landingAt: [number, number] | null = null;
 
   private placeHeadlights(lamps: FocusLamps | FocusLamps[]) {
     const u = this.uniforms;
@@ -1869,15 +1888,19 @@ export class ThreeMap {
 
   /**
    * A body that moves casts the sun's shadow this frame, as a house or a post does, if the map of
-   * what moves covers where it falls (`lift`: its height over the ground, m). True: it is drawn
-   * there, and wants no shadow of its own; false: out of reach (or shadows off), its own it is.
-   * Asked during the layers' update, from where the map stood the frame before.
+   * what moves covers where it falls (`lift`: its height over the ground, m). Returns how strong it
+   * falls there (0..1: the low sun's is weak, by night, out of reach or with shadows off there is
+   * none); the rest is for the soft contact under the body. Asked during the layers' update, from
+   * where the map stood the frame before. `lighter`: a simpler model of it to cast instead.
    */
-  castMovingShadow(root: THREE.Object3D, lift = 0) {
-    if (!this.movingShadow.castsAt(root.getWorldPosition(this.casterAt), lift)) return false;
-    this.movingCasters.add(root);
-    return true;
+  castMovingShadow(root: THREE.Object3D, lift = 0, lighter: THREE.Object3D | null = null) {
+    const share = this.movingShadow.castsAt(root.getWorldPosition(this.casterAt), lift);
+    if (share > 0) this.movingCasters.add(lighter && root.visible ? lighter : root);
+    return share;
   }
+
+  /** The sun's shadow maps are in use (not on Low, where a body near us draws its own). */
+  get shadowMaps() { return this.movingShadow.enabled; }
 
   setShadows(mode: ShadowMode) {
     this.sunShadow.setMode(mode);
@@ -2376,7 +2399,7 @@ export class ThreeMap {
       this.streamBurst && !this.streamingCalm(),
       this.pendingZoom?.bounds ?? screen ?? undefined,
       this.streamingCalm(),
-      this.focusCar?.at,
+      this.focusCar?.at ?? this.landingAt ?? undefined,
       this.streamDestination ?? this.flightStream ?? undefined,
       flightDetail,
       this.starting || this.coveredDraws,
@@ -2704,16 +2727,17 @@ export class ThreeMap {
       const ground = this.groundAt(this.focusCar.at, null);
       if (ground != null) height = this.focusCar.altitude - ground;
     }
-    const wideDrawn = this.sunShadow.update(this.renderer, this.world.root, focus, ahead, this.uniforms.uSun.value, strength, undefined, height);
+    // (both of the whole scene: a landmark's or a station canopy's shadow stopped with the sharp map)
+    const wideDrawn = this.sunShadow.update(this.renderer, this.scene, focus, ahead, this.uniforms.uSun.value, strength, undefined, height);
     // the sharp one on the street only: from 25-60 m up its 90 m square is under the nose and
-    // the wide map does. Include landmark layers alongside the world tiles.
+    // the wide map does.
     const near = strength * (1 - THREE.MathUtils.smoothstep(height, 25, 60));
     this.nearShadow.update(this.renderer, this.scene, focus, ahead, this.uniforms.uSun.value, near, undefined, 0, wideDrawn);
     // what moves, round where our own shadow falls (in flight, down the sun's rays from us)
     const sun = this.uniforms.uSun.value;
-    const along = sun.y > 0.03 ? height / sun.y : Infinity;
+    const along = height > 0.5 ? this.movingShadow.shadowDistance(height, sun) : null;
     this.movingFocus.copy(focus);
-    if (height > 0.5 && along < 400) this.movingFocus.addScaledVector(sun, -along);
+    if (along != null) this.movingFocus.addScaledVector(sun, -along);
     const startMoving = this.perfMonitor ? performance.now() : 0;
     this.movingShadow.drawMoving(this.renderer, this.movingCasters, this.movingFocus, ahead, sun, strength, true);
     this.perfMonitor?.reportStages({ 'perf.stage.movingShadows': performance.now() - startMoving });
@@ -2899,10 +2923,11 @@ export class ThreeMap {
   }
 
   private updateBootReach() {
-    const { width, height } = this.camera.state;
-    const reach = bootReach(this.extraReach ?? 0, width || 1, height || 1);
+    const { width, height, center } = this.camera.state;
+    const reach = bootReach(this.extraReach ?? 0, width || 1, height || 1, center?.[1]);
     this.world.bootFullRadius = reach.full;
     this.world.bootLiteRadius = reach.lite;
+    this.world.bootMapRadius = reach.map;
   }
 
   // Hidden tabs may get no animation frames. Keep fetching and building

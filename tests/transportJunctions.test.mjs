@@ -8,7 +8,7 @@ const { buildWorldTile } = await import('../src/world3d/tiles/worldTile.ts');
 const { buildRoadSurface, deckHeight, fitBank, roadPavement, surfaceHeight } = await import('../src/world3d/tiles/roadSurface.ts');
 const { joinRoadForks } = await import('../src/world3d/tiles/roadForks.ts');
 const { tileSpan, lngFromMercator, latFromMercator, mercatorX, mercatorY } = await import('../src/world3d/mercator.ts');
-const { streetKerbs } = await import('../src/world3d/tiles/streetKerbs.ts');
+const { streetWalks } = await import('../src/world3d/tiles/streetKerbs.ts');
 const { offsetPosition } = await import('../src/game/VehicleController.ts');
 const { driver: vehicleOnTile } = await import('./transportDriver.mjs');
 const { followRoad } = await import('../src/game/TrafficBots.ts');
@@ -162,10 +162,11 @@ test('the wheel update and landing agree with the bumper on a low shoreline deck
 
 test('a short sidewalk stays at street level at both ends without a triangular hump', () => {
   const mesh = { positions: [], colors: [], index: [], ground: [], grid: 4, cell: 32, groundAt: () => 0 };
-  streetKerbs(mesh, [{ x: 10, y: 15 }, { x: 14, y: 15 }], 1, 1, 3.1, 0.13, 'minor', () => true, () => false);
+  // Between two bridges, so that nothing closes round its ends.
+  streetWalks(mesh, [{ ax: 10, az: 15, bx: 16, bz: 15, half: 3.1, lift: 0.13, material: 255, openA: true, openB: true }], 1, { footing: () => 'paved' });
   const top = mesh.positions.filter((_, i) => i % 12 === 4);
   assert.ok(top.length >= 4);
-  assert.ok(Math.max(...top) - Math.min(...top) <= 0.03);
+  assert.ok(Math.max(...top) - Math.min(...top) <= 0.03 + 1e-6);
   assert.ok(top.every(y => Math.abs(y - 0.13) < 0.035));
 });
 
