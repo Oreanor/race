@@ -9,6 +9,26 @@ export const BASE_REACH = 1000;
 export type ShadowMapLook = { size: number; half: number; steps: number; reach: number };
 export type ShadowLook = { wide: ShadowMapLook; near: ShadowMapLook; moving: ShadowMapLook; taps: 1 | 4 | 8 };
 
+/** What High and Ultra draw that Medium does not have at all (0 or false: not compiled, no memory held). */
+export type RichGraphics = {
+  /** steps of a reflected ray over wet streets, water and car bodies */
+  mirrorSteps: 0 | 12 | 20;
+  /** reads round a pixel for ambient occlusion */
+  occlusion: 0 | 8 | 16;
+  /** the sun's shafts past roofs and crowns */
+  shafts: boolean;
+  /** how many times the glow is halved (0: Medium's single blur) */
+  glowLevels: number;
+  /** fires and blasts lighting the ground and walls at once */
+  worldGlows: number;
+  /** how far grass, flowers, stones and leaves stand round the eye (m), and how thick */
+  groundCover: { radius: number; density: number };
+  /** sills, flower boxes, pipes and vents on the houses within `reach` metres of the eye, `parts` at most */
+  trim: { reach: number; parts: number };
+  /** 0 the plain blast; 1 and 2: rolling smoke, embers that bounce, burning pieces, the air's shock */
+  blast: 0 | 1 | 2;
+};
+
 export type GraphicsLook = {
   pixelRatio: number;
   bloom: boolean;
@@ -29,8 +49,15 @@ export type GraphicsLook = {
   residentMb: number;
   nearDetail: number;
   bloomDivisor: number;
+  /** drawn whole however slow the frame is: the player picked this look and lowers it by hand */
+  whole: boolean;
   shadow: ShadowLook;
+  rich: RichGraphics;
 };
+
+const PLAIN: RichGraphics = { mirrorSteps: 0, occlusion: 0, shafts: false, glowLevels: 0, worldGlows: 4, groundCover: { radius: 0, density: 0 }, trim: { reach: 0, parts: 0 }, blast: 0 };
+const RICH_HIGH: RichGraphics = { mirrorSteps: 12, occlusion: 8, shafts: true, glowLevels: 5, worldGlows: 6, groundCover: { radius: 48, density: 0.5 }, trim: { reach: 90, parts: 9000 }, blast: 1 };
+const RICH_ULTRA: RichGraphics = { mirrorSteps: 20, occlusion: 16, shafts: true, glowLevels: 6, worldGlows: 8, groundCover: { radius: 85, density: 1 }, trim: { reach: 170, parts: 24000 }, blast: 2 };
 
 const SHADOW_MEDIUM: ShadowLook = {
   wide: { size: 3072, half: 340, steps: 6, reach: 1200 },
@@ -63,8 +90,9 @@ export function graphicsQuality(quality: Quality, dpr: number): GraphicsLook {
   const low = quality === 'low', high = quality === 'high', ultra = quality === 'ultra';
   const rich = high || ultra;
   return {
-    // At 1x, High and Ultra render a larger canvas for the browser to downsample.
-    pixelRatio: low ? 0.85 : ultra ? Math.min(3, Math.max(2.5, dpr)) : high ? Math.min(1.75, Math.max(1.5, dpr)) : Math.min(dpr, 1.25),
+    // At 1x, High and Ultra render a somewhat larger canvas for the browser to downsample. Not
+    // more: at 2.5x the pixels alone took all of Ultra's budget, and the frame looked like Medium's.
+    pixelRatio: low ? 0.85 : ultra ? Math.min(2, Math.max(1.5, dpr)) : high ? Math.min(1.5, Math.max(1.25, dpr)) : Math.min(dpr, 1.25),
     bloom: !low,
     precise: !low,
     shadows: low ? 'off' : 'soft',
@@ -80,7 +108,9 @@ export function graphicsQuality(quality: Quality, dpr: number): GraphicsLook {
     carLodScale: ultra ? 3.25 : high ? 2 : 1,
     residentMb: ultra ? 1024 : high ? 576 : 384,
     nearDetail: ultra ? 3200 : high ? 1800 : 1250,
-    bloomDivisor: ultra ? 1 : 4,
+    bloomDivisor: rich ? 2 : 4,
+    whole: rich,
     shadow: low || !rich ? SHADOW_MEDIUM : ultra ? SHADOW_ULTRA : SHADOW_HIGH,
+    rich: ultra ? RICH_ULTRA : high ? RICH_HIGH : PLAIN,
   };
 }

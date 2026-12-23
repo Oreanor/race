@@ -26,7 +26,7 @@ function eastNorth(origin: Position, point: Position) {
 /** World offset relative to the car, meters. */
 export type Enu = { e: number; n: number; u: number };
 
-type Kind = 'flash' | 'flame' | 'spark' | 'chipspark' | 'clod' | 'fire' | 'smoke' | 'jetSmoke' | 'dust' | 'slideDust' | 'ring' | 'ember' | 'tracer' | 'tiresmoke' | 'grit' | 'water' | 'mist' | 'drop' | 'ripple' | 'swell' | 'bubble' | 'wash';
+type Kind = 'flash' | 'flame' | 'spark' | 'chipspark' | 'clod' | 'fire' | 'smoke' | 'jetSmoke' | 'dust' | 'slideDust' | 'ring' | 'ember' | 'tracer' | 'tiresmoke' | 'grit' | 'water' | 'mist' | 'drop' | 'ripple' | 'swell' | 'bubble' | 'wash' | 'shock' | 'soot';
 
 /** What the rear wheels are on: asphalt and pavements smoke, the rest throws dust and grit. */
 export type Surface = 'paved' | 'dirt' | 'grass' | 'sand';
@@ -63,8 +63,10 @@ type Particle = {
   e0: number; n0: number; u0: number;
 };
 
-const SHAPE: Record<Kind, number> = { flash: 0, flame: 0, spark: 0, chipspark: 0, clod: 4, ember: 0, fire: 0, smoke: 2, jetSmoke: 2.25, dust: 2, slideDust: 2, ring: 1, tracer: 0, tiresmoke: 2, grit: 0, water: 3, mist: 2, drop: 5, ripple: 6, swell: 7, bubble: 8, wash: 9 };
-const ADDITIVE: Record<Kind, boolean> = { flash: true, flame: true, spark: true, chipspark: true, clod: false, ember: true, fire: true, smoke: false, jetSmoke: false, dust: false, slideDust: false, ring: true, tracer: true, tiresmoke: false, grit: false, water: false, mist: false, drop: false, ripple: false, swell: false, bubble: false, wash: false };
+const SHAPE: Record<Kind, number> = { flash: 0, flame: 0, spark: 0, chipspark: 0, clod: 4, ember: 0, fire: 0, smoke: 2, jetSmoke: 2.25, dust: 2, slideDust: 2, ring: 1, tracer: 0, tiresmoke: 2, grit: 0, water: 3, mist: 2, drop: 5, ripple: 6, swell: 7, bubble: 8, wash: 9, shock: 10, soot: 11 };
+const ADDITIVE: Record<Kind, boolean> = { flash: true, flame: true, spark: true, chipspark: true, clod: false, ember: true, fire: true, smoke: false, jetSmoke: false, dust: false, slideDust: false, ring: true, tracer: true, tiresmoke: false, grit: false, water: false, mist: false, drop: false, ripple: false, swell: false, bubble: false, wash: false, shock: false, soot: false };
+/** what a denser look has more of: loose bits. A flash, a tracer or a puff twice over is only brighter. */
+const SCATTERED: Partial<Record<Kind, true>> = { spark: true, chipspark: true, clod: true, ember: true, grit: true, drop: true };
 
 /** dust cloud, grit and tyre-smoke colours per surface (linear) */
 const SURFACE_FX: Record<Surface, { dust: [number, number, number]; grit: [number, number, number] }> = {
@@ -115,7 +117,7 @@ function shade(p: Particle, t: number): [number, number, number, number] {
         : t < 0.55 ? lerp3([3, 1.7, 0.45], [1.8, 0.45, 0.08], (t - 0.2) / 0.35)
           : lerp3([1.8, 0.45, 0.08], [0.25, 0.06, 0.02], (t - 0.55) / 0.45);
       const fade = p.fadeIn == null ? t * 12 : t * p.life / p.fadeIn;
-      return [c[0], c[1], c[2], (1 - t) * Math.min(1, fade)];
+      return [c[0], c[1], c[2], (p.opacity ?? 1) * (1 - t) * Math.min(1, fade)];
     }
     case 'jetSmoke': {
       const c = p.tint ?? [0.91, 0.91, 0.9];
@@ -130,6 +132,14 @@ function shade(p: Particle, t: number): [number, number, number, number] {
       const c = lerp3([0.05, 0.045, 0.04], [0.22, 0.21, 0.2], t);
       return [c[0], c[1], c[2], 0.62 * Math.min(1, t * 6) * (1 - t)];
     }
+    case 'soot': {
+      // a blast's own smoke: lit from inside by the fire at first, then black, then thin and grey
+      const base = p.tint ?? [0.05, 0.045, 0.04];
+      const hot = Math.max(0, 1 - t / 0.24);
+      const c = lerp3(base, [base[0] * 3.4, base[1] * 3.4, base[2] * 3.5], t);
+      return [c[0] + 1.7 * hot * hot, c[1] + 0.5 * hot * hot, c[2] + 0.08 * hot * hot, (p.opacity ?? 0.8) * Math.min(1, t * 14) * (1 - t) ** 1.25];
+    }
+    case 'shock': return [0, 0, 0, (1 - t) * (1 - t)];
     case 'dust': {
       const c = p.tint ?? [0.42, 0.38, 0.32];
       // billows in, then thins out slowly
@@ -192,7 +202,7 @@ const VERTEX = /* glsl */ `
     vColor = iColor;
     vMeta = iMeta.yz;
     // rings lie flat on the ground: a shockwave's (1) and a ripple's (6), a wave's (7)
-    bool lying = (iMeta.y > 0.5 && iMeta.y < 1.5) || (iMeta.y > 5.5 && iMeta.y < 7.5) || iMeta.y > 8.5;
+    bool lying = (iMeta.y > 0.5 && iMeta.y < 1.5) || (iMeta.y > 5.5 && iMeta.y < 7.5) || (iMeta.y > 8.5 && iMeta.y < 9.5);
     if (dot(iAxis, iAxis) > 1e-6 && !lying) {
       // streak: a band between its two ends (centre -/+ half the axis), each end in its own
       // perspective and the width across the band as seen from there. A camera-facing quad
@@ -239,7 +249,23 @@ const FRAGMENT = /* glsl */ `
     float r = length(vUv);
     float a;
     vec3 rgb = vColor.rgb;
-    if (vMeta.x > 8.5) {
+    if (vMeta.x > 10.5) {
+      // a billow: lumps upon lumps, each lighter on top and dark in the folds between
+      float seed = vMeta.y * 61.0;
+      float edge = 1.0, fold = 0.0, size = 1.0;
+      vec2 q = vUv * 2.1 + seed;
+      for (int i = 0; i < 3; i++) {
+        vec2 cell = floor(q), f = fract(q) - 0.5;
+        float h = fract(sin(dot(cell, vec2(127.1, 311.7))) * 43758.5453);
+        fold += size * (length(f + 0.28 * vec2(cos(h * 6.28), sin(h * 6.28))) - 0.38);
+        size *= 0.55;
+        q = mat2(1.6, 1.2, -1.2, 1.6) * q;
+      }
+      a = 1.0 - smoothstep(0.3, 0.98, r + 0.42 * fold);
+      rgb *= 1.0 - 0.55 * clamp(fold, -0.4, 0.8);
+    } else if (vMeta.x > 9.5) {
+      discard;
+    } else if (vMeta.x > 8.5) {
       // Rotor wash breaks into short, overlapping wavelets across the footprint.
       float seed = vMeta.y * 6.28;
       float chop = sin(dot(vUv, vec2(17., 11.)) + seed) + sin(dot(vUv, vec2(-9., 21.)) - seed);
@@ -333,14 +359,14 @@ class Batch {
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = additive ? 14 : 13;
     // the rings on the water bend the picture under them (only the soft batch has them)
-    if (!additive) addRefractor(this.mesh, ringRefraction(), () => this.hasRings);
+    if (!additive) addRefractor(this.mesh, ringRefraction(eye), () => this.hasRings);
   }
 
   begin() { this.count = 0; this.hasRings = false; }
 
   push(x: number, y: number, z: number, ax: number, ay: number, az: number, c: [number, number, number, number], size: number, shape: number, seed: number) {
     if (this.count >= this.capacity) return;
-    if (shape === SHAPE.swell || shape === SHAPE.ripple) this.hasRings = true;
+    if (shape === SHAPE.swell || shape === SHAPE.ripple || shape === SHAPE.shock) this.hasRings = true;
     const i = this.count++, j = i*3, k = i*4;
     this.pos[j]=x; this.pos[j+1]=y; this.pos[j+2]=z;
     this.axis[j]=ax; this.axis[j+1]=ay; this.axis[j+2]=az;
@@ -376,6 +402,12 @@ export class WorldParticles {
   private glow: Batch;
   private soft: Batch;
   private density = 1;
+  /** 0 the plain blast, 1 and 2 High's and Ultra's (setBlast) */
+  private blastLook: 0 | 1 | 2 = 0;
+  /** burning pieces thrown out by a blast: they bounce, trail fire and smoke, and burn out where they lie */
+  private brands: { place: Position; e: number; n: number; u: number; ve: number; vn: number; vu: number; floor: number | null; size: number; born: number; life: number; puffAt: number; seed: number }[] = [];
+  /** where a blast was: it smoulders on */
+  private embersLeft: { place: Position; e: number; n: number; u: number; size: number; born: number; life: number; puffAt: number }[] = [];
   private streams = new WaterStreams();
   private waveGeometry?: THREE.SphereGeometry;
   private waves: { mesh: THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial>; position: Position; altitude: number;
@@ -407,6 +439,15 @@ export class WorldParticles {
     this.scene.add(this.soft.mesh, this.glow.mesh);
   }
 
+  /**
+   * How much of a blast is shown. Only looks: everything here is loose in the air on this computer
+   * alone, nothing of it touches a car or goes to the other players.
+   */
+  setBlast(level: 0 | 1 | 2) {
+    this.blastLook = level;
+    if (!level) this.brands.length = this.embersLeft.length = 0;
+  }
+
   /** Clear the particle pool before rebuilding a shot at a different time. */
   clearParticles() { this.particles.length = 0; }
 
@@ -420,7 +461,7 @@ export class WorldParticles {
     const o = this.fromAnchor(here);
     const e = o.east + at.e, n = o.north + at.n, u = this.altitude + at.u;
     this.particles.push({ ...p, e, n, u, e0: e, n0: n, u0: u, born: now, seed: p.seed ?? Math.random() });
-    if (this.density > 1) {
+    if (this.density > 1 && SCATTERED[p.kind]) {
       const extra = this.density - 1;
       const copies = Math.floor(extra) + (Math.random() < extra - Math.floor(extra) ? 1 : 0);
       for (let i = 0; i < copies; i++) {
@@ -1040,6 +1081,126 @@ export class WorldParticles {
         life: rand(2200, 3800), size0: rand(1.0, 1.6) * size, size1: rand(3.6, 5.2) * size, drag: 0.9, gravity: -0.4, stretch: 0,
       }, now + rand(80, 260));
     }
+    if (this.blastLook) this.richBlast(here, at, size, now, major, ring, ringUp, smoke, fire);
+  }
+
+  /**
+   * What High and Ultra add to a blast: the air squeezed by its shock, a second roll of fire that
+   * turns to smoke, smoke in three layers (a skirt along the ground, black billows, a pale cap),
+   * embers that bounce about the street, burning pieces trailing fire, and a place that smoulders on.
+   */
+  private richBlast(here: Position, at: Enu, size: number, now: number, major: boolean, ring: boolean, ringUp: number, smoke: boolean, fire: boolean) {
+    const much = this.blastLook === 2 ? 1 : 0.5;
+    const many = (n: number) => Math.round(n * much * (major ? 1 : 0.4) * Math.min(1.7, Math.max(0.5, size)));
+    const reach = Math.min(6, size);
+    const around = () => Math.random() * Math.PI * 2;
+    if (major) {
+      this.add(here, { e: at.e, n: at.n, u: at.u + 0.4 }, { kind: 'shock', ve: 0, vn: 0, vu: 0, life: 380 + 90 * reach, size0: 1.5 * reach, size1: 17 * reach, growth: 0.7, drag: 0, gravity: 0, stretch: 0 }, now);
+    }
+    if (fire) {
+      for (let i = many(9); i > 0; i--) {
+        const a = around(), out = rand(1.5, 5) * reach;
+        this.add(here, { e: at.e + Math.cos(a) * 0.5 * reach, n: at.n + Math.sin(a) * 0.5 * reach, u: at.u + rand(0, 0.8) * reach }, {
+          kind: 'fire', ve: Math.cos(a) * out, vn: Math.sin(a) * out, vu: rand(1, 6) * reach,
+          life: rand(700, 1350), size0: rand(0.4, 0.8) * reach, size1: rand(1.3, 2.3) * reach, drag: 2.6, gravity: -2.2, stretch: 0,
+        }, now + rand(0, 170));
+      }
+    }
+    if (smoke) {
+      // black billows climbing one after another out of the fire
+      for (let i = many(17); i > 0; i--) {
+        const a = around(), out = rand(0.3, 2.6) * reach, late = rand(0, 1);
+        this.add(here, { e: at.e + Math.cos(a) * rand(0, 0.9) * reach, n: at.n + Math.sin(a) * rand(0, 0.9) * reach, u: at.u + rand(0.2, 1.3) * reach }, {
+          kind: 'soot', tint: [0.034, 0.031, 0.029], opacity: 0.82, ve: Math.cos(a) * out, vn: Math.sin(a) * out, vu: rand(2.4, 6.2) * Math.sqrt(reach),
+          life: rand(3600, 6800), size0: rand(0.9, 1.5) * reach, size1: rand(3.4, 5.6) * reach, growth: 0.62, drag: 1.15, gravity: -0.55, stretch: 0,
+        }, now + 60 + late * late * 900);
+      }
+      // the pale cap that is left hanging
+      for (let i = many(6); i > 0; i--) {
+        const a = around();
+        this.add(here, { e: at.e + Math.cos(a) * rand(0, 1.6) * reach, n: at.n + Math.sin(a) * rand(0, 1.6) * reach, u: at.u + rand(1.4, 3.2) * reach }, {
+          kind: 'smoke', tint: [0.16, 0.155, 0.15], opacity: 0.3, ve: rand(-0.5, 0.5), vn: rand(-0.5, 0.5), vu: rand(1, 1.9),
+          life: rand(7000, 11000), size0: rand(2, 3) * reach, size1: rand(6, 9) * reach, drag: 0.35, gravity: -0.12, stretch: 0,
+        }, now + rand(700, 1700));
+      }
+      // a skirt of dust thrown out low over the ground
+      if (ring) for (let i = many(20); i > 0; i--) {
+        const a = around(), out = rand(9, 17) * Math.sqrt(reach);
+        this.add(here, { e: at.e + Math.cos(a) * reach, n: at.n + Math.sin(a) * reach, u: ringUp + rand(0.15, 0.5) * reach }, {
+          kind: 'dust', tint: [0.3, 0.27, 0.24], ve: Math.cos(a) * out, vn: Math.sin(a) * out, vu: rand(0.2, 1.1),
+          life: rand(1500, 2900), size0: rand(0.6, 1.1) * reach, size1: rand(2.4, 4) * reach, drag: 2.7, gravity: -0.1, stretch: 0,
+        }, now + rand(0, 90));
+      }
+    }
+    // hot grains: a fast bright spray, and slower ones that bounce and go red on the street
+    for (let i = many(26); i > 0; i--) {
+      const a = around(), up = Math.random(), speed = rand(12, 30) * Math.min(1.5, Math.sqrt(reach));
+      this.add(here, at, {
+        kind: 'spark', ve: Math.cos(a) * speed * (1 - 0.6 * up), vn: Math.sin(a) * speed * (1 - 0.6 * up), vu: speed * up * 0.8,
+        life: rand(300, 800), size0: rand(0.05, 0.1), size1: 0.02, drag: 1.7, gravity: 9.8, stretch: 0.04,
+      }, now);
+    }
+    if (major) for (let i = many(24); i > 0; i--) {
+      const a = around(), speed = rand(3, 13);
+      this.add(here, at, {
+        kind: 'ember', ve: Math.cos(a) * speed, vn: Math.sin(a) * speed, vu: rand(4, 13),
+        life: rand(1700, 4200), size0: rand(0.06, 0.12), size1: 0.03, drag: 0.35, gravity: 9.8, stretch: 0.018,
+      }, now);
+    }
+    if (!major) return;
+    const place = [...here] as Position;
+    const base = this.altitude + at.u;
+    for (let i = Math.min(16, many(8)); i > 0 && this.brands.length < 48; i--) {
+      const a = around(), speed = rand(5, 14) * Math.min(1.4, Math.sqrt(reach));
+      this.brands.push({ place, e: at.e, n: at.n, u: base + 0.4, ve: Math.cos(a) * speed, vn: Math.sin(a) * speed, vu: rand(6, 14),
+        floor: ring ? this.altitude + ringUp : null, size: rand(0.14, 0.34) * Math.min(1.6, Math.sqrt(reach)), born: now, life: ring ? rand(3500, 8500) : rand(1600, 2600), puffAt: now, seed: Math.random() });
+    }
+    if (ring && smoke) {
+      if (this.embersLeft.length >= 10) this.embersLeft.shift();
+      this.embersLeft.push({ place, e: at.e, n: at.n, u: this.altitude + ringUp, size: Math.min(3, reach), born: now, life: this.blastLook === 2 ? 26000 : 13000, puffAt: now + 900 });
+    }
+  }
+
+  /** Burning pieces in flight and on the ground, and places that smoulder: moved here, drawn as ordinary particles. */
+  private stepBurning(now: number, dt: number, here: Position, heading: number) {
+    if (!this.brands.length && !this.embersLeft.length) return;
+    const sin = Math.sin(heading), cos = Math.cos(heading);
+    this.brands = this.brands.filter((b) => {
+      const t = (now - b.born) / b.life;
+      if (t >= 1) return false;
+      b.vu -= 9.8 * dt;
+      b.e += b.ve * dt; b.n += b.vn * dt; b.u += b.vu * dt;
+      if (b.floor !== null && b.u < b.floor + b.size * 0.4) {
+        b.u = b.floor + b.size * 0.4;
+        b.vu = b.vu < -2 ? -b.vu * 0.34 : 0;
+        b.ve *= 0.62; b.vn *= 0.62;
+      }
+      const o = eastNorth(here, b.place);
+      const at = { e: o.east + b.e, n: o.north + b.n, u: b.u - this.altitude };
+      const strength = 1 - t * t;
+      glowLights.add(at.n * sin - at.e * cos, at.u + 0.2, at.n * cos + at.e * sin, JUDGMENT_DAY.fire.color, 0.3 * strength, 7);
+      if (now < b.puffAt) return true;
+      const flying = Math.hypot(b.ve, b.vn, b.vu) > 2.5;
+      b.puffAt = now + (flying ? 34 : 85);
+      // the piece itself, a black lump in its flame
+      this.add(here, at, { kind: 'clod', tint: [0.03, 0.022, 0.018], ve: b.ve, vn: b.vn, vu: b.vu, life: flying ? 60 : 120, size0: b.size, size1: b.size, drag: 0, gravity: 0, stretch: 0, seed: b.seed }, now);
+      this.add(here, at, { kind: 'fire', ve: b.ve * 0.2 + rand(-0.2, 0.2), vn: b.vn * 0.2 + rand(-0.2, 0.2), vu: rand(0.5, 1.5), life: rand(260, 560), opacity: 0.3 * strength, size0: b.size * 1.9, size1: b.size * 3.4, drag: 2, gravity: -1.5, stretch: 0 }, now);
+      if (Math.random() < 0.6) this.add(here, at, { kind: 'soot', tint: [0.05, 0.047, 0.044], opacity: 0.5, ve: rand(-0.2, 0.2), vn: rand(-0.2, 0.2), vu: rand(0.6, 1.3), life: rand(1100, 2400), size0: b.size * 1.8, size1: b.size * rand(5, 8), drag: 0.8, gravity: -0.3, stretch: 0 }, now);
+      return true;
+    });
+    this.embersLeft = this.embersLeft.filter((s) => {
+      const t = (now - s.born) / s.life;
+      if (t >= 1) return false;
+      if (now < s.puffAt) return true;
+      const left = 1 - t;
+      s.puffAt = now + rand(70, 150);
+      const o = eastNorth(here, s.place), a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * 1.5 * s.size;
+      const at = { e: o.east + s.e + Math.cos(a) * r, n: o.north + s.n + Math.sin(a) * r, u: s.u - this.altitude + 0.1 };
+      if (Math.random() < 0.75 * left) this.add(here, at, { kind: 'fire', ve: 0, vn: 0, vu: rand(0.5, 1.4), life: rand(300, 620), size0: rand(0.2, 0.4) * s.size, size1: rand(0.5, 0.9) * s.size * left, drag: 1.5, gravity: -1, stretch: 0 }, now);
+      this.add(here, at, { kind: 'soot', tint: [0.07, 0.066, 0.062], opacity: 0.34 * (0.3 + 0.7 * left), ve: rand(-0.2, 0.2), vn: rand(-0.2, 0.2), vu: rand(0.9, 1.8), life: rand(2600, 4600), size0: 0.5 * s.size, size1: rand(2, 3.4) * s.size, drag: 0.4, gravity: -0.2, stretch: 0 }, now);
+      if (Math.random() < 0.25 * left) this.add(here, at, { kind: 'ember', ve: rand(-1, 1), vn: rand(-1, 1), vu: rand(1.5, 4), life: rand(700, 1500), size0: 0.05, size1: 0.02, drag: 0.5, gravity: 1.5, stretch: 0.02 }, now);
+      return true;
+    });
   }
 
   sphericalShockwave(position: Position, altitude: number, radius: number, now: number) {
@@ -1417,6 +1578,7 @@ export class WorldParticles {
         return true;
       });
     }
+    this.stepBurning(now, dt, here, heading);
     if (!this.anchor) { this.glow.end(); this.soft.end(); return; }
     const o = eastNorth(this.anchor, here);
     this.streams.update(now, o.east, o.north, this.altitude, sin, cos, eye, this.light);

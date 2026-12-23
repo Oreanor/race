@@ -22,7 +22,9 @@ type WindowChunk = FacadeChunk & Pick<ChunkData, 'center'>;
  * the wall); nx, nz: the wall's outward unit normal (x east, z south); hw, hh: the glass's half
  * width and half height (m).
  */
-export type FacadeWindow = { x: number; z: number; y: number; nx: number; nz: number; hw: number; hh: number };
+export type FacadeWindow = { x: number; z: number; y: number; nx: number; nz: number; hw: number; hh: number;
+  /** the wall's style, the shader's number: 0 original, 1 modern, 2 futuristic, 3 victorian */
+  style: number };
 
 const fract = (value: number) => value - Math.floor(value);
 /** the shader's skin numbers — not WindowKind ('eu'|'narrow'|'wide') in BuildingStyles */
@@ -465,7 +467,7 @@ export function facadeGlassAt(chunk: FacadeChunk, x: number, z: number, altitude
 
 /** the quad eachFacadeWindow is on, and the window it hands out (one object, refilled) */
 const quad = { ax: 0, az: 0, dx: 0, dz: 0, uA: 0, uB: 0, vA: 0, vB: 0, vT: 0, footA: 0, footB: 0, top: 0, stretch: 1 };
-const found: FacadeWindow = { x: 0, z: 0, y: 0, nx: 0, nz: 0, hw: 0, hh: 0 };
+const found: FacadeWindow = { style: 0, x: 0, z: 0, y: 0, nx: 0, nz: 0, hw: 0, hh: 0 };
 
 /** A pane of half size (hw, hh) m with its middle at (u, v) of the quad, if that is on the quad. */
 function place(u: number, v: number, hw: number, hh: number, visit: (window: FacadeWindow) => void) {
@@ -490,13 +492,13 @@ function place(u: number, v: number, hw: number, hh: number, visit: (window: Fac
  * buildTile: its outer ring's centroid) is within `tolerance` of (cx, cz) on each axis: one pass
  * over the chunk's wall quads, nothing allocated. `visit` gets one FacadeWindow refilled for each
  * (copy what is kept); `keep`, if given, sees each wall quad first (its ends and outward unit
- * normal, tile units) and drops it by returning false. Neither may call back into this module.
+ * normal, tile units; its lower foot and its top, scene metres) and drops it by returning false. Neither may call back into this module.
  * Futuristic walls have no cells: one pane per glass panel over the window grid's extent (with
  * the pictures on, the panes of the curtain wall's and the ribbon's pictures).
  */
 export function eachFacadeWindow(chunk: WindowChunk, cx: number, cz: number, tolerance: number, exaggeration: number,
   metersScale: number, skin: SkinId, textured: boolean, visit: (window: FacadeWindow) => void,
-  keep?: (ax: number, az: number, bx: number, bz: number, nx: number, nz: number) => boolean) {
+  keep?: (ax: number, az: number, bx: number, bz: number, nx: number, nz: number, foot: number, top: number) => boolean) {
   const { positions, normals, facade, ground, center } = chunk;
   const quads = griddedQuads(chunk);
   for (let q = 0; q < quads.length; q++) {
@@ -510,7 +512,7 @@ export function eachFacadeWindow(chunk: WindowChunk, cx: number, cz: number, tol
     const top = positions[d + 1] + ground[first + 3] * exaggeration;
     if (length === 0 || nl === 0 || uA === uB || vT <= Math.max(vA, vB) || top <= Math.max(footA, footB)) continue;
     const nx = normals[a] / nl, nz = normals[a + 2] / nl;
-    if (keep && !keep(ax, az, ax + dx, az + dz, nx, nz)) continue;
+    if (keep && !keep(ax, az, ax + dx, az + dz, nx, nz, Math.min(footA, footB), top)) continue;
     readWall(chunk, first, exaggeration, skin, textured, true);
     const { cols, rows, cellW, cellH } = wall;
     quad.ax = ax; quad.az = az; quad.dx = dx; quad.dz = dz;
@@ -518,7 +520,7 @@ export function eachFacadeWindow(chunk: WindowChunk, cx: number, cz: number, tol
     quad.footA = footA; quad.footB = footB; quad.top = top;
     // u is affine along the wall, a column cellW wide: the pane's width as the quad's true length draws it
     quad.stretch = length * metersScale / (Math.abs(uB - uA) * cellW);
-    found.nx = nx; found.nz = nz;
+    found.nx = nx; found.nz = nz; found.style = wall.style;
     // Half-open intervals assign each pane to one tile, even if a cut
     // passes through its centre. Both tiles draw their share of the glass.
     const lo = Math.max(Math.min(uA, uB), 0) - 1e-6, hi = Math.min(Math.max(uA, uB), cols) - 1e-6;

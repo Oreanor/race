@@ -15,6 +15,7 @@ import { BEACH } from '../tiles/groundVector.ts';
 import { asset } from '../../config/basePath.ts';
 import { ATLAS, ATLAS_GLSL, buildingAtlas } from './buildingAtlas.ts';
 import { SURFACE_REPEAT, surfaceNoise } from './surfaceNoise.ts';
+import { mirrorUniforms, wetGlsl } from './screenMirror.ts';
 import { CONTACT_GLSL, contactUniforms, type GroundContact } from './groundContact.ts';
 
 export type { BaseUniforms } from './shaders/uniforms.ts';
@@ -74,6 +75,15 @@ export function setGroundDetailOrigin(x01: number, y01: number, metersPer01: num
     worldEpochSet = true;
   }
   groundDetail.uWorldShift.value.set(x - worldEpoch[0], y - worldEpoch[1]);
+  anchor.x = x;
+  anchor.y = y;
+}
+
+const anchor = { x: 0, y: 0, scale: 1 };
+/** The scene's origin in the session's fixed metres (whole, not folded), and those metres to one of the scene's. */
+export function groundAnchor() {
+  anchor.scale = groundDetail.uDetailScale.value;
+  return anchor;
 }
 
 /** where a new epoch of the world-anchored noise is put (a multiple of this, m) */
@@ -182,6 +192,7 @@ const GROUND_FRAGMENT = /* glsl */ `
   ${LAMP_FRAGMENT}
   ${DETAIL}
   ${AERIAL_DETAIL}
+  ${wetGlsl()}
   #ifdef BROKEN_STREETS
     uniform sampler2D uBrokenStreet;
   #endif
@@ -303,6 +314,10 @@ const GROUND_FRAGMENT = /* glsl */ `
       vec3 ash = vec3(0.018, 0.013, 0.011) * light * (0.8 + pattern.r * 0.5);
       groundLit = mix(groundLit, ash, smoothstep(0.01, 0.23, burn));
     #endif
+    #ifdef SCREEN_MIRROR
+      // paved squares and yards are as wet as the streets; lawns, sand and earth drink it
+      groundLit = wetGround(groundLit, vWorld, n, (vYard > 0.5 ? 0.85 : 0.7 * smoothstep(0.6, 1.0, paved)) * (1.0 - snowShare) * smoothstep(0.75, 0.95, n.y), vec4(pattern.gb, pattern.ra) * 0.5);
+    #endif
     // Break up straight outlines with both broad and tuft-sized variations.
     // Their influence vanishes at each end, including the bare beach.
     float solid = 1.0 - vEdge;
@@ -317,7 +332,7 @@ const SOLID_GROUND = { color: [1, 1, 1] as [number, number, number], uv: [0, 0] 
 /** Terrain: vertex-coloured ground (bank colour next to water). */
 export function groundMaterial(u: BaseUniforms, contact?: GroundContact) {
   return new THREE.ShaderMaterial({
-    uniforms: { ...u, ...lampMapUniform(), ...contactUniforms(contact), uSeason: seasonWeights, uSnow: snowCover, uMown: { value: 0 }, uSurface: { value: surfaceNoise() }, uYard: yardTexture, uPaving: pavingTexture, ...groundDetail },
+    uniforms: { ...u, ...lampMapUniform(), ...contactUniforms(contact), uSeason: seasonWeights, uSnow: snowCover, uMown: { value: 0 }, uSurface: { value: surfaceNoise() }, uYard: yardTexture, uPaving: pavingTexture, ...groundDetail, ...mirrorUniforms },
     vertexShader: GROUND_VERTEX, fragmentShader: GROUND_FRAGMENT, defaultAttributeValues: SOLID_GROUND,
   });
 }
@@ -328,7 +343,7 @@ export function groundMaterial(u: BaseUniforms, contact?: GroundContact) {
  */
 export function overlayMaterial(u: BaseUniforms, contact?: GroundContact) {
   return new THREE.ShaderMaterial({
-    uniforms: { ...u, ...lampMapUniform(), ...contactUniforms(contact), uSeason: seasonWeights, uSnow: snowCover, uMown: { value: 1 }, uSurface: { value: surfaceNoise() }, uYard: yardTexture, uPaving: pavingTexture, ...groundDetail },
+    uniforms: { ...u, ...lampMapUniform(), ...contactUniforms(contact), uSeason: seasonWeights, uSnow: snowCover, uMown: { value: 1 }, uSurface: { value: surfaceNoise() }, uYard: yardTexture, uPaving: pavingTexture, ...groundDetail, ...mirrorUniforms },
     vertexShader: GROUND_VERTEX, fragmentShader: GROUND_FRAGMENT, defaultAttributeValues: SOLID_GROUND,
     // overlapping land-use polygons lie in the same plane: no depth writes, so they never
     // fight each other; the draw order (renderOrder per layer) decides which is on top
@@ -350,7 +365,7 @@ export function overlayMaterial(u: BaseUniforms, contact?: GroundContact) {
  */
 export function waterMaterial(u: BaseUniforms) {
   return new THREE.ShaderMaterial({
-    uniforms: { ...u, ...groundDetail, ...lampMapUniform(), uSand: { value: hex(BEACH) } },
+    uniforms: { ...u, ...groundDetail, ...lampMapUniform(), ...mirrorUniforms, uSand: { value: hex(BEACH) } },
     vertexShader: /* glsl */ `
       ${LAMP_VERTEX}
       uniform float uExag;
@@ -378,6 +393,7 @@ export function waterMaterial(u: BaseUniforms) {
       ${LAMP_FRAGMENT}
       ${DETAIL}
       ${AERIAL_DETAIL}
+      ${wetGlsl()}
       uniform vec3 uSand;
       varying float vShore;
       varying float vPool;
@@ -471,6 +487,16 @@ export function waterMaterial(u: BaseUniforms) {
         float tilt = dot(slope, away) / max(rough, 0.02);
         float edgeW = clamp(fwidth(tilt), 0.02, 0.6);
         float strokes = smoothstep(0.02, 0.07, rough);
+        #ifdef SCREEN_MIRROR
+        // the banks, bridges and lights themselves, broken up by the waves
+        if (dist < 1500.0) {
+          vec3 facet = normalize(vec3(-slope.x * 0.55, 1.0, -slope.y * 0.55));
+          vec3 ray = reflect(-toEye, facet);
+          ray.y = max(ray.y, 0.02);
+          vec4 seen = screenMirror(vWorld + vec3(0.0, 0.05, 0.0), normalize(ray), clamp(0.6 + 22.0 * lost, 0.6, 3.0));
+          color = mix(color, seen.rgb * vec3(0.86, 0.93, 0.98), seen.a * (0.14 + 0.66 * fresnel) * (1.0 - smoothstep(900.0, 1500.0, dist)));
+        }
+        #endif
         color = mix(color, sky, 0.3 * strokes * smoothstep(1.0 - edgeW, 1.0 + edgeW, -tilt));
         color *= 1.0 - 0.16 * strokes * smoothstep(1.15 - edgeW, 1.15 + edgeW, tilt);
 
@@ -626,7 +652,7 @@ export function roadMaterial(u: BaseUniforms, track = false, contact?: GroundCon
   const asphaltRGB = new THREE.Color().setStyle(ASPHALT, THREE.NoColorSpace).toArray().join(', ');
   return new THREE.ShaderMaterial({
     uniforms: {
-      ...u, ...lampMapUniform(), ...contactUniforms(contact), ...groundDetail, ...buildingAtlas(),
+      ...u, ...lampMapUniform(), ...contactUniforms(contact), ...groundDetail, ...buildingAtlas(), ...mirrorUniforms,
       ...(track ? { uTrack: { value: trackMap() } } : { uSurface: { value: surfaceNoise() }, uPaving: pavingTexture }),
     },
     defines: track ? { TRACK: 1 } : {},
@@ -697,6 +723,10 @@ export function roadMaterial(u: BaseUniforms, track = false, contact?: GroundCon
       #endif
       varying vec3 vWorld;
       ${AERIAL_DETAIL}
+      ${wetGlsl()}
+      // how much of the water stays on this part of the street, and the stones it lies between
+      float roadWet = 0.0;
+      vec4 roadGrain = vec4(0.0);
       /**
        * Raised sidewalks have their own paving. Mapped paths and bridge
        * walls keep the stone and concrete from the building atlases.
@@ -788,6 +818,13 @@ export function roadMaterial(u: BaseUniforms, track = false, contact?: GroundCon
       vec3 coal = vec3(0.0);
       float charAmount = 0.0;
       vec4 roadPixel(vec3 color) {
+        #ifdef SCREEN_MIRROR
+          if (roadWet > 0.0) {
+            vec3 up = normalize(cross(dFdx(vWorld), dFdy(vWorld)));
+            if (up.y < 0.0) up = -up;
+            color = wetGround(color, vWorld, up, roadWet * smoothstep(0.75, 0.95, up.y), roadGrain);
+          }
+        #endif
         return linearToOutputTexel(vec4(fogged(mix(color, coal, charAmount), vWorld), 1.0));
       }
       void main() {
@@ -818,6 +855,7 @@ export function roadMaterial(u: BaseUniforms, track = false, contact?: GroundCon
         float dist = distance(vWorld, uCameraPos);
         if (vAcross < -1.5) {
           vec3 patchColor = vAcross < -3.5 ? garden(vColor, dist) : ironwork(vColor.rg, dist);
+          roadWet = vAcross < -3.5 ? 0.0 : 0.8;
           gl_FragColor = roadPixel(toLinear(patchColor) * light);
           return;
         }
@@ -829,6 +867,7 @@ export function roadMaterial(u: BaseUniforms, track = false, contact?: GroundCon
         if (vAcross > 1.5) {
           float surface = pavedSurface(0.0, 0.0, 0.78, aerial);
           surface *= wallShade(groundContact(vWorld).r);
+          roadWet = 0.75;
           gl_FragColor = roadPixel(toLinear(vColor) * mix(surface, 0.98, aerial) * light);
           return;
         }
@@ -845,6 +884,8 @@ export function roadMaterial(u: BaseUniforms, track = false, contact?: GroundCon
         // and grass on the lawn strips under hedges
         float green = smoothstep(0.02, 0.1, vColor.g - max(vColor.r, vColor.b));
         vec4 grain = groundGrain(vWorld);
+        roadWet = 1.0 - green;
+        roadGrain = grain;
         float detail = 1.0 + grain.a * asphalt * 0.7 + grain.r * green * 0.6;
         if (vAcross > -0.5 && vAcross < 1.5) {
           // A pair of soft wheel paths per lane. Fade before the two paths

@@ -5,6 +5,7 @@ import { FACADE_ARRAYS, facadeArrays, type BaseUniforms } from './shaders/unifor
 import { AERIAL_DETAIL, COMMON, FIRE_SOOT_S, LAMP_FRAGMENT, LAMP_VERTEX, MAX_FIRES, MAX_SHOTS, hex, lampMapUniform } from './shaders/common.ts';
 import { OPENINGS, OPENING_ATLAS } from './buildingOpenings.ts';
 import { RELIEF_SURFACE } from './reliefShader.ts';
+import { richWalls } from './screenMirror.ts';
 import { BALCONY_DOOR } from '../tiles/facadeRelief.ts';
 import { DISPLAY, DOOR_HEADROOM, GARAGE_PITCH, GRADE_SCALE, HUMP_STEPS, OPENING_PLAN, SHOP_DOOR_HEIGHT, SIGN_HEADROOM, SIGNED_ENTRY, STEP_RISE, STEP_ROWS, WIDE_BAY } from '../tiles/doorSteps.ts';
 import { businessSigns } from './businessSigns.ts';
@@ -254,6 +255,7 @@ export function farBuildingMaterial(u: BaseUniforms) {
       uGlass2: { value: hex(portuguesePastel.windowColors[2]) },
       uGlass3: { value: hex(portuguesePastel.windowColors[3]) },
       uFrame: { value: hex(portuguesePastel.frameColor) },
+      uRichWalls: richWalls,
     },
     vertexShader: /* glsl */ `
       precision highp float;
@@ -458,6 +460,7 @@ export function farBuildingMaterial(u: BaseUniforms) {
       uniform sampler2D uOpenings;
       uniform sampler2D uSigns;
       uniform float uTexOn;
+      uniform float uRichWalls;
       uniform vec3 uGlass0;
       uniform vec3 uGlass1;
       uniform vec3 uGlass2;
@@ -1786,6 +1789,22 @@ export function farBuildingMaterial(u: BaseUniforms) {
           mirror *= 1.0 - max(fireHole, fireSoot);
           futureLit *= 1.0 - fireHole;
         }
+        // close by the picture's own light and shade is taken as its relief: mortar lies back,
+        // frames and mouldings stand out, and the light finds their edges
+        float carved = 0.0;
+        if (uRichWalls > 0.5 && fogDist < 70.0) {
+          float h = sqrt(dot(albedo, vec3(0.3, 0.6, 0.1)));
+          vec3 px = dFdx(vWorld), py = dFdy(vWorld);
+          vec3 r1 = cross(py, n), r2 = cross(n, px);
+          float det = dot(px, r1);
+          vec3 slope = sign(det) * (clamp(dFdx(h), -0.12, 0.12) * r1 + clamp(dFdy(h), -0.12, 0.12) * r2) / max(abs(det), 1e-7);
+          float steep = length(slope);
+          slope *= 0.045 * (1.0 - smoothstep(18.0, 70.0, fogDist));
+          slope *= min(1.0, 0.7 / max(length(slope), 1e-4));
+          vec3 worn = normalize(n - slope);
+          carved = worn.y - n.y;
+          n = worn;
+        }
         // comic-like light, but sunlit walls stand clearly apart from the shaded ones
         float d = max(dot(n, uSun), 0.0);
         if (d > 0.0) d *= sunLight(vWorld, n);
@@ -1794,6 +1813,8 @@ export function farBuildingMaterial(u: BaseUniforms) {
           : (uAmbient + uSunColor * 0.5 * d) / 0.84;
         // the foot of a wall gets less sky (the street and the ground hem it in): darker low down
         if (n.y < 0.5) light *= mix(0.62, 1.0, smoothstep(0.0, 2.2, vHeight));
+        // what is turned up takes more of the sky, what hangs over takes less
+        light *= 1.0 + 0.55 * carved;
         // street light reaches the lower floors of the walls, not the roofs
         vec3 color = moonSurface(albedo) * light
           + albedo * (headlight(vWorld, n) + lampLight() * (n.y > 0.5 ? 0.0 : 1.0 - smoothstep(1.5, 9.0, vHeight)));
@@ -1803,6 +1824,23 @@ export function farBuildingMaterial(u: BaseUniforms) {
           float facing = 0.35 + 0.4 * max(0.0, 1.0 - abs(n.y));
           color = mix(color, sky * 1.15, mirror * facing);
           color += uSunColor * (0.35 * mirror * d);
+        }
+        // the panes close by mirror the sky and the fronts across the street, each a little askew
+        if (uRichWalls > 0.5 && fogDist < 160.0 && !roofFace && !relief && vWin.x > 0.5) {
+          bool curtain2 = skin > 1.5 && skin < 2.5;
+          float pane2 = curtain2 ? smoothstep(0.02, 0.05, mirror) : windowAboveTerrain ? litPane * paneVisible * (1.0 - farN) : 0.0;
+          pane2 *= (1.0 - broken) * (1.0 - fireHole) * (1.0 - smoothstep(110.0, 160.0, fogDist));
+          if (pane2 > 0.02) {
+            vec3 look = (vWorld - uCameraPos) / fogDist, flat2 = normalize(vNormal);
+            float askew = windowSeed(floor(vFacade.xy));
+            vec3 ray = reflect(look, normalize(flat2 + vec3(askew - 0.5, fract(askew * 7.0) - 0.5, fract(askew * 13.0) - 0.5) * 0.05));
+            float glancing = 1.0 - abs(dot(look, flat2));
+            float share = 0.09 + 0.62 * glancing * glancing * glancing;
+            // fronts across the street up to about the roofs, the sky over them
+            vec3 seen = mix((uAmbient * 0.36 + uSunColor * 0.1) * (0.8 + 0.4 * vnoise(ray.xz * 9.0 + vWorld.xz * 0.12)), skyLight(ray), smoothstep(0.12, 0.42, ray.y + 0.16 * (askew - 0.5)));
+            seen += uSunColor * 5.0 * pow(max(dot(ray, uSun), 0.0), 500.0) * step(0.001, d);
+            color = mix(color, seen, share * pane2);
+          }
         }
         color += futureLit * (relief ? 0.86 + 0.4 * uNight : 1.1 * uNight);
         color += fireEmit;

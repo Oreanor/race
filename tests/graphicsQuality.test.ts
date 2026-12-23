@@ -30,8 +30,8 @@ test('High extends the desktop view with extra sampling, while Medium retains th
   assert.equal(graphicsQuality('low', 1).pixelRatio, 0.85);
   assert.equal(graphicsQuality('low', 1).lodScale, 1);
   const high = graphicsQuality('high', 1);
-  assert.equal(high.pixelRatio, 1.5);
-  assert.equal(graphicsQuality('high', 2).pixelRatio, 1.75);
+  assert.equal(high.pixelRatio, 1.25);
+  assert.equal(graphicsQuality('high', 2).pixelRatio, 1.5);
   assert.equal(high.anisotropy, 16);
   assert.equal(high.reach, 2200);
   assert.equal(high.lodScale, 2);
@@ -42,15 +42,35 @@ test('Ultra is a heavier desktop preset and stays visual-only', () => {
   const ultra = graphicsQuality('ultra', 1);
   const high = graphicsQuality('high', 1);
   const medium = graphicsQuality('medium', 1);
-  assert.equal(ultra.pixelRatio, 2.5);
-  assert.equal(graphicsQuality('ultra', 2).pixelRatio, 2.5);
-  assert.equal(graphicsQuality('ultra', 3).pixelRatio, 3);
+  // the budget goes into effects: more pixels than this only pushed the frame down the ladder
+  assert.equal(ultra.pixelRatio, 1.5);
+  assert.equal(graphicsQuality('ultra', 2).pixelRatio, 2);
+  assert.equal(graphicsQuality('ultra', 3).pixelRatio, 2);
   assert.equal(ultra.reach, 4000);
   assert.equal(ultra.lodScale, 3.5);
-  assert.equal(ultra.bloomDivisor, 1);
+  assert.equal(ultra.bloomDivisor, 2);
   assert.equal(ultra.shadow.taps, 8);
   assert.equal(ultra.shadow.wide.size, 8192);
   assert.ok(ultra.reach > high.reach && high.reach > medium.reach);
   assert.ok(ultra.lodScale > high.lodScale && high.lodScale > medium.lodScale);
   assert.equal(bootReach(ultra.reach, 1920, 1080).full, 5600);
+});
+
+test('the rich effects are off on Low and Medium and grow from High to Ultra', () => {
+  for (const quality of ['low', 'medium'] as const) {
+    assert.deepEqual(graphicsQuality(quality, 1).rich, {
+      mirrorSteps: 0, occlusion: 0, shafts: false, glowLevels: 0, worldGlows: 4,
+      groundCover: { radius: 0, density: 0 }, trim: { reach: 0, parts: 0 }, blast: 0,
+    });
+  }
+  const high = graphicsQuality('high', 1).rich, ultra = graphicsQuality('ultra', 1).rich;
+  assert.ok(high.mirrorSteps > 0 && ultra.mirrorSteps > high.mirrorSteps);
+  assert.ok(high.occlusion > 0 && ultra.occlusion > high.occlusion);
+  assert.ok(high.groundCover.radius > 0 && ultra.groundCover.radius > high.groundCover.radius);
+  assert.ok(high.trim.reach > 0 && ultra.trim.reach > high.trim.reach);
+  assert.ok(high.blast === 1 && ultra.blast === 2);
+});
+
+test('High and Ultra are drawn whole; Low and Medium may thin a slow frame', () => {
+  assert.deepEqual((['low', 'medium', 'high', 'ultra'] as const).map(q => graphicsQuality(q, 1).whole), [false, false, true, true]);
 });

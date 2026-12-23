@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { JUDGMENT_DAY } from '../world3d/map/judgmentDay.ts';
+import { mirrorGlsl, mirrorSteps, mirrorUniforms } from '../world3d/map/screenMirror.ts';
 
 /** What keeps a part of a lacquered body matte (see metalSheen's `matte`). */
 export type SheenMatte = {
@@ -15,6 +16,17 @@ let snow: { value: number } = { value: 0 };
 /** The snow cover the reflected ground follows (the world's uniform). */
 export function bindSheenSnow(cover: { value: number }) {
   snow = cover;
+}
+
+/** every polished material made, to relink when the reflections of the street come or go */
+const polished = new Set<WeakRef<THREE.Material>>();
+/** High and Ultra switched on or off: what is polished takes the street's real picture, or loses it. */
+export function refreshSheen() {
+  for (const ref of polished) {
+    const material = ref.deref();
+    if (material) material.needsUpdate = true;
+    else polished.delete(ref);
+  }
 }
 
 /**
@@ -79,12 +91,16 @@ export function metalSheen<T extends THREE.Material>(material: T, amount: number
   material.userData.metalSheen = uniform;
   material.userData.metalMirror = mirrored;
   material.userData.metalCoat = coated;
+  polished.add(new WeakRef(material));
   const prior = material.onBeforeCompile;
   const priorKey = material.customProgramCacheKey.bind(material);
   material.onBeforeCompile = function (shader, renderer) {
     prior.call(this, shader, renderer);
     if (shader.vertexShader.includes('vSheenEye')) return;
     const clear = lacquerOnly();
+    // the street itself, from the last frame (High and Ultra; only where the city's haze gives the place)
+    const seen = mirrorSteps() > 0 && shader.fragmentShader.includes('vHazeWorld');
+    if (seen) Object.assign(shader.uniforms, mirrorUniforms);
     if (!clear) {
       shader.uniforms.uSheen = uniform;
       shader.uniforms.uSheenMirror = mirrored;
@@ -121,6 +137,7 @@ export function metalSheen<T extends THREE.Material>(material: T, amount: number
         uniform float uSheenSnow;
         ${matte ? 'varying float vSheenHeight;\nuniform float uSheenTop;' : ''}
         ${sunSide}
+        ${seen ? mirrorGlsl(12) : ''}
         ${clear ? lacquerSky : metalSky}`)
       // the lights' glints from where the eye is (see above)
       .replace('#include <lights_fragment_begin>', THREE.ShaderChunk.lights_fragment_begin
@@ -140,7 +157,10 @@ export function metalSheen<T extends THREE.Material>(material: T, amount: number
           #else
             vec3 sheenSun = vec3(0.0, 1.0, 0.0);
           #endif
-          ${clear ? '' : metalReflection(chrome)}
+          ${seen ? /* glsl */ `vec3 sheenOut = inverseTransformDirection(normal, viewMatrix);
+          vec4 sheenStreetSeen = screenMirror(vHazeWorld + sheenOut * 0.12, sheenR, 1.6);
+          sheenStreetSeen.a *= 0.85;` : ''}
+          ${clear ? '' : metalReflection(chrome, seen)}
           if (uSheenCoat > 0.0) {
             float sheenCoat = uSheenCoat * mix(${(clear ? CLEAR_FACE : COAT_FACE).toFixed(3)}, 1.0, grazing4);
             ${matte ? /* glsl */ `// rubber stays dull, and loses the lamps' glint as well
@@ -153,6 +173,7 @@ export function metalSheen<T extends THREE.Material>(material: T, amount: number
               sheenCoat *= smoothstep(0.15, 0.6, max(diffuse.r, max(diffuse.g, diffuse.b)));
             #endif
             vec3 sheenSeen = ${clear ? 'sheenLacquer(sheenR, sheenSun)' : 'sheenStreet(sheenAround, sheenR, sheenSun)'} * sheenDay;
+            ${seen ? 'sheenSeen = mix(sheenSeen, sheenStreetSeen.rgb, sheenStreetSeen.a);' : ''}
             #if NUM_DIR_LIGHTS > 0
               // the sun itself and the glare round it, where it is not behind a house
               float sheenToSun = max(dot(sheenR, sheenSun), 0.0);
@@ -163,7 +184,7 @@ export function metalSheen<T extends THREE.Material>(material: T, amount: number
         }
         #include <opaque_fragment>`);
   };
-  material.customProgramCacheKey = () => priorKey() + (lacquerOnly() ? '|lacquer' : '|sheen') + (matte ? '-matte' : '') + (chrome ? '-chrome' : '');
+  material.customProgramCacheKey = () => priorKey() + (mirrorSteps() ? '|street' : '') + (lacquerOnly() ? '|lacquer' : '|sheen') + (matte ? '-matte' : '') + (chrome ? '-chrome' : '');
   material.needsUpdate = true;
   return material;
 }
@@ -232,7 +253,7 @@ const metalSky = /* glsl */ `
   }
 `;
 
-const metalReflection = (chrome: boolean) => /* glsl */ `
+const metalReflection = (chrome: boolean, seen: boolean) => /* glsl */ `
   vec3 sheenAround = sheenCity(sheenR, sheenSun);
   ${chrome ? `// A vertical cylinder reflects a single elevation all the way around.
   // Give the street a few vertical walls and open gaps in the reflected azimuth.
@@ -245,7 +266,7 @@ const metalReflection = (chrome: boolean) => /* glsl */ `
   sheenAround = mix(sheenAround, blocks, 0.93 * (1.0 - smoothstep(0.67,0.95,abs(sheenR.y))));` : ''}
   outgoingLight -= (reflectedLight.directDiffuse + reflectedLight.indirectDiffuse) * uSheenMirror;
   vec3 sheenTint = mix(diffuseColor.rgb, vec3(1.0), grazing4 * grazing * 0.85);
-  outgoingLight = outgoingLight * (1.0 - 0.45 * uSheen) + sheenAround * sheenDay * sheenTint * uSheen;
+  outgoingLight = outgoingLight * (1.0 - 0.45 * uSheen) + ${seen ? 'mix(sheenAround * sheenDay, sheenStreetSeen.rgb, sheenStreetSeen.a)' : 'sheenAround * sheenDay'} * sheenTint * uSheen;
   #if NUM_POINT_LIGHTS > 0
   // fires near by (the point lights): seen in the polish as soft hot blots that slide over
   // the body as it turns, a sharper core inside a wide glow (no cube map: a lobe per light)

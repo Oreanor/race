@@ -7,7 +7,7 @@ const HEAD_COLOR = JUDGMENT_DAY.enabled
 
 export const MAX_HEADLIGHT_PAIRS = 3;
 /** fires and blasts lighting the ground and walls (see glowLights) */
-export const MAX_GLOWS = 4;
+export const MAX_GLOWS = 8;
 
 export type HeadlightUniforms = ReturnType<typeof headlightUniforms>;
 

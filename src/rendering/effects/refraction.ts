@@ -10,6 +10,8 @@ import * as THREE from 'three';
 
 /** metres between ripples, and how far one pushes the picture (m), at most that many pixels */
 const WAVE = 0.9, PUSH = 0.15, MAX_PIXELS = 8;
+/** a blast's shock (shape 10): the most it pushes the picture, pixels */
+const SHOCK_PIXELS = 26;
 
 /** What the last pass reads the offsets from: the twins, placed where their sources are this frame. */
 export const refractionScene = new THREE.Scene();
@@ -87,9 +89,12 @@ float swellBand(float r) {
 }
 `;
 
-/** For WorldParticles' batches: only the rings on the water (shapes 6, a ripple, and 7, a wave). */
-export function ringRefraction() {
-  return material(/* glsl */ `
+/**
+ * For WorldParticles' batches: the rings on the water (shapes 6, a ripple, and 7, a wave), and the
+ * squeezed air of a blast's shock (10), a round shell facing the eye. `eye` in the batch's frame.
+ */
+export function ringRefraction(eye?: { value: THREE.Vector3 }) {
+  const bend = material(/* glsl */ `
     attribute vec3 iPos;
     attribute vec4 iColor;
     attribute vec3 iMeta;     // size, shape, seed
@@ -97,8 +102,19 @@ export function ringRefraction() {
     varying float vSize;
     varying float vShape;
     varying float vStrength;
+    uniform vec3 uEye;
     void main() {
       float shape = iMeta.y;
+      if (shape > 9.5) {
+        vUv = position.xy * 2.0;
+        vSize = iMeta.x;
+        vShape = shape;
+        vStrength = iColor.a;
+        vec3 forward = normalize(uEye - iPos);
+        vec3 side = normalize(cross(vec3(0.0, 1.0, 0.0), forward));
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(iPos + (side * position.x + cross(forward, side) * position.y) * iMeta.x, 1.0);
+        return;
+      }
       if (shape < 5.5 || shape > 7.5) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
       vUv = position.xy * 2.0;
       vSize = iMeta.x;
@@ -119,6 +135,14 @@ export function ringRefraction() {
     void main() {
       float r = length(vUv);
       if (r >= 1.0) discard;
+      if (vShape > 9.5) {
+        // the shell is thickest along its rim; the hot air inside trembles
+        vec2 g = vec2(dFdx(r), dFdy(r));
+        float shell = smoothstep(0.62, 0.9, r) * (1.0 - smoothstep(0.93, 1.0, r));
+        float push = min(${SHOCK_PIXELS.toFixed(1)}, 0.12 / max(length(g), 1e-5)) * shell * vStrength;
+        gl_FragColor = vec4(-g / max(length(g), 1e-6) * push, 0.0, 1.0);
+        return;
+      }
       // the same band the ring is drawn in
       float band = vShape > 6.5
         ? swellBand(r)
@@ -126,6 +150,8 @@ export function ringRefraction() {
       gl_FragColor = vec4(ripplePush(r * vSize * 0.5, band * vStrength), 0.0, 1.0);
     }
   `);
+  bend.uniforms.uEye = eye ?? { value: new THREE.Vector3() };
+  return bend;
 }
 
 /** For WaterWake: across each wave (aAcross, metres from its crest), as strong as the wave shows. */

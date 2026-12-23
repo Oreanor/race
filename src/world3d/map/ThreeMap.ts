@@ -1,4 +1,8 @@
 import { PostFx, type Grade } from './postFx.ts';
+import { FacadeTrim } from './facadeTrim.ts';
+import { GroundCover } from './groundCover.ts';
+import { richWalls, clearMirror, mirrorUniforms, setMirrorSteps } from './screenMirror.ts';
+import { refreshSheen } from '../../rendering/metalSheen.ts';
 import { opaqueOrder } from './opaqueOrder.ts';
 import { PHOTO_WIDTH, PHOTO_HEIGHT } from '../../photos.ts';
 import { playerJetHaze } from '../../rendering/effects/JetFlame.ts';
@@ -405,6 +409,8 @@ export class ThreeMap {
   private lastScreenBounds: { west: number; south: number; east: number; north: number } | null = null;
   /** current architecture skin — fire window centres follow its façade rhythm */
   private skinId: SkinId = 'original';
+  /** the façades' window pictures are in: where the windows are drawn follows them */
+  private get facadesReady() { return (this.world.farMat.uniforms.uTexOn?.value ?? 0) > 0.5; }
   loaded = false;
 
   constructor(options: ThreeMapOptions) {
@@ -965,6 +971,8 @@ export class ThreeMap {
   private lastFlightBearing = NaN;
   private lastFlightPitch = NaN;
   private readonly flightResolution = new FlightResolution();
+  /** High and Ultra never give up smoothing, resolution or distance unasked (GraphicsLook.whole) */
+  private wholeLook = false;
   private pixelRatio = 1;
   private readonly resizeScratch = new THREE.Vector2();
   /** share of the canvas resolution the scene is drawn at (FlightResolution) */
@@ -1506,6 +1514,12 @@ export class ThreeMap {
     this.onDamage?.({ kind: 'surface', at, altitude, normal, scorch: size });
   }
 
+  /** Soot a blast leaves on the ground: a look of this computer's own, not told to the others. */
+  markBlastSoot(at: LngLat, altitude: number, size: number) {
+    if (this.scorches.some(s => Math.abs(s.altitude - altitude) < 1 && s.normal[1] > 0.85 && s.size > size * 0.6 && metersBetween(at, s.at) < size * 0.4)) return;
+    this.addScorch(at, altitude, [0, 1, 0], size);
+  }
+
   receiveDamage(changes: WorldDamage[]) {
     const now = performance.now();
     for (const change of changes) {
@@ -1788,6 +1802,8 @@ export class ThreeMap {
     this.setReach(look.reach);
     this.useGroundTexture(look.anisotropy);
     this.postFx.bloomDivisor = look.bloomDivisor;
+    this.applyRich(look.rich);
+    this.wholeLook = look.whole;
     this.uniforms.uMapReach.value = look.mappingScale;
     setGroundMapping(look.mappingScale);
     this.world.setLook(look);
@@ -1797,6 +1813,50 @@ export class ThreeMap {
     this.nearShadow.setLook(fitShadow(look.shadow.near), look.shadow.taps);
     this.movingShadow.setLook(fitShadow(look.shadow.moving), look.shadow.taps);
     this.triggerRepaint();
+  }
+
+  /**
+   * What High and Ultra have over Medium: reflections, occlusion, shafts, the wide glow. Also called
+   * before the city loads, so that its programs are linked once, as they will be drawn.
+   */
+  applyRich(rich: GraphicsLook['rich']) {
+    this.worldGlows = Math.min(MAX_GLOWS, rich.worldGlows);
+    const mirror = rich.mirrorSteps > 0;
+    const plain = !mirror && !rich.occlusion && !rich.shafts && !rich.glowLevels;
+    this.postFx.setRich(plain ? null : { mirror, occlusion: rich.occlusion, shafts: rich.shafts, glowLevels: rich.glowLevels });
+    const { radius, density } = rich.groundCover;
+    if ((this.cover?.radius ?? 0) !== radius) {
+      this.cover?.dispose();
+      this.cover = radius > 0 && this.renderer.extensions.has('EXT_color_buffer_float') ? new GroundCover(this.uniforms, radius, density) : null;
+      if (this.cover) this.scene.add(this.cover.root);
+    }
+    if ((this.trim?.reach ?? 0) !== rich.trim.reach) {
+      this.trim?.dispose();
+      this.trim = rich.trim.reach > 0 ? new FacadeTrim(this.uniforms, rich.trim.reach, rich.trim.parts) : null;
+      if (this.trim) this.scene.add(this.trim.mesh);
+    }
+    richWalls.value = rich.mirrorSteps > 0 ? 1 : 0;
+    if (setMirrorSteps(rich.mirrorSteps)) refreshSheen();
+    this.world.setMirror(mirror);
+    // the last frame was the old passes'
+    clearMirror();
+  }
+
+  /** grass, flowers and leaves round the eye (High and Ultra) */
+  private cover: GroundCover | null = null;
+  /** sills, flower boxes, pipes and vents on the houses round the eye (High and Ultra) */
+  private trim: FacadeTrim | null = null;
+  /** The frame just finished is what the next one reflects. */
+  private keepForMirror() {
+    const kept = this.postFx.kept;
+    if (!kept) return;
+    mirrorUniforms.uMirrorMap.value = kept;
+    mirrorUniforms.uMirrorClip.value.copy(this.sceneCamera.projectionMatrix);
+    mirrorUniforms.uMirrorEye.value.copy(this.uniforms.uCameraPos.value);
+    mirrorUniforms.uMirrorOn.value = 1;
+    // the streets are dry by day but for the hollows; at night a film of damp shines everywhere
+    const night = this.lighting?.night ?? 0;
+    mirrorUniforms.uWet.value.set(0.62 * night, night);
   }
 
   /**
@@ -1929,7 +1989,9 @@ export class ThreeMap {
         postFx.begin(renderer, 1, output);
         renderer.render(this.scene, camera);
         if (placeRefractors()) postFx.refract(renderer, refractionScene, camera);
+        postFx.setView(camera.projectionMatrix, this.uniforms.uCameraPos.value);
         postFx.finish(renderer, this.lighting.night, 0, output);
+        this.keepForMirror();
       } finally {
         // Restore the live view before yielding to the next animation frame.
         renderer.setRenderTarget(bound);
@@ -1974,9 +2036,9 @@ export class ThreeMap {
     // each step)
     const now = performance.now();
     this.resting = resting && !this.starting && !this.coveredDraws && !this.streamCalm && !this.streamDestination;
-    const level = this.resting && !this.screenStream
+    const level = this.resting && !this.screenStream && !this.wholeLook
       ? this.flightResolution.hold(now)
-      : this.flightResolution.update(now, !this.screenStream && !this.starting && !this.coveredDraws);
+      : this.flightResolution.update(now, !this.wholeLook && !this.screenStream && !this.starting && !this.coveredDraws);
     this.renderScale = level.scale;
     this.world.detailBoost = (this.world.lodScale ?? 1) > 1 && level.multisample && level.scale === 1;
     this.postFx.setMultisample(level.multisample);
@@ -2048,8 +2110,15 @@ export class ThreeMap {
       0, perMeter, 0, 0,
       0, 0, 0, 1,
     );
+    // the last frame's places, in the metres of the new origin
+    this.rebased.copy(this.mercatorToScene).multiply(this.sceneToMercator);
+    mirrorUniforms.uMirrorClip.value.multiply(this.rebased);
     this.mercatorToScene.copy(this.sceneToMercator).invert();
+    mirrorUniforms.uMirrorEye.value.applyMatrix4(this.rebased.invert());
+    this.cover?.invalidate();
+    this.trim?.invalidate();
   }
+  private rebased = new THREE.Matrix4();
 
   /**
    * Give the warm scene a light of each kind the scene has (same shadow flags and layers), so a
@@ -2445,6 +2514,17 @@ export class ThreeMap {
       matricesEnd = performance.now();
       this.updateShadow(above, mapView, flightDetail, perMeter);
       shadowEnd = performance.now();
+      if (this.cover) {
+        const at: LngLat = [lngFrom01(eye.x), latFrom01(eye.y)];
+        // from high up a lawn is a colour, not blades
+        const near = !mapView && !this.starting && above < 40;
+        this.cover.update(this.renderer, near, this.world.revision, () => this.world.coverSurfaces(at[0], at[1], this.cover!.radius + 16));
+      }
+      if (this.trim) {
+        const at: LngLat = [lngFrom01(eye.x), latFrom01(eye.y)], reach = this.trim.reach;
+        this.trim.update(!mapView && !this.starting && above < reach, `${this.skinId} ${this.exaggeration} ${this.facadesReady}`,
+          () => this.world.trimSites(at, reach, this.exaggeration, this.skinId));
+      }
       drawStart = shadowEnd;
       this.postFx.begin(this.renderer, this.renderScale);
       this.renderer.render(this.scene, this.sceneCamera);
@@ -2452,7 +2532,9 @@ export class ThreeMap {
       if (placeRefractors()) this.postFx.refract(this.renderer, refractionScene, this.sceneCamera);
       drawEnd = performance.now();
       postStart = drawEnd;
+      this.postFx.setView(this.sceneCamera.projectionMatrix, this.uniforms.uCameraPos.value);
       this.postFx.finish(this.renderer, this.lighting?.night ?? 0);
+      this.keepForMirror();
       postEnd = performance.now();
     } finally {
       this.perfMonitor?.endGpu();
@@ -2700,12 +2782,13 @@ export class ThreeMap {
   }
 
   private glowAt = new THREE.Vector3();
+  private worldGlows = Math.min(MAX_GLOWS, JUDGMENT_DAY.fire.worldLights);
   /** Fires and blasts (the car layer's glow pool) onto the ground and walls, in scene metres. */
   private placeGlows() {
     const u = this.uniforms, frame = glowLights.frame;
     u.uGlowCount.value = 0;
     if (!frame || !this.fused.some((layer) => layer.scene === frame)) return;
-    const picked = glowLights.pick(glowLights.eye, Math.min(MAX_GLOWS, JUDGMENT_DAY.fire.worldLights));
+    const picked = glowLights.pick(glowLights.eye, this.worldGlows);
     const gain = JUDGMENT_DAY.fire.worldGain;
     for (let i = 0; i < picked.length; i++) {
       const g = picked[i];
@@ -2786,6 +2869,7 @@ export class ThreeMap {
   // Three restores its own caches, but it doesn't know about our queues.
   private loseContext() {
     this.contextLost = true;
+    clearMirror();
     this.bootFence = this.gpuWarmFence = null;
     this.gpuWarmSubmitted.length = 0;
     this.startupPreparation = null;
@@ -2941,6 +3025,11 @@ export class ThreeMap {
     this.removed = true;
     this.cityGlow.dispose();
     this.postFx.dispose();
+    this.cover?.dispose();
+    this.cover = null;
+    this.trim?.dispose();
+    this.trim = null;
+    clearMirror();
     this.sunShadow.dispose();
     this.nearShadow.dispose();
     this.movingShadow.dispose();

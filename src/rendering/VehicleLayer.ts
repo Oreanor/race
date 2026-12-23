@@ -1124,7 +1124,16 @@ export function vehicleLayer(
     map?.blastFences?.(offsetPosition(here, at.e, at.n) as [number, number], fx.altitude + at.u, radius);
   };
   const plainExplosion = fx.explosion.bind(fx), plainStomp = fx.stomp.bind(fx);
-  fx.explosion = (here, at, size, ...rest) => { fenceBlast(here, at, Math.max(1.5, size * 2.2)); plainExplosion(here, at, size, ...rest); };
+  let blastLook: 0 | 1 | 2 = 0;
+  fx.explosion = (here, at, size, now, major = true, ring = major, ringUp = at.u - 0.6, ...rest) => {
+    fenceBlast(here, at, Math.max(1.5, size * 2.2));
+    plainExplosion(here, at, size, now, major, ring, ringUp, ...rest);
+    // High and Ultra: the ground under it is left black (this player's picture only)
+    if (blastLook && major && ring && map) {
+      const point = offsetPosition(here, at.e, at.n) as Position;
+      if (!map.wetAt(point)) map.markBlastSoot(point, fx.altitude + ringUp, Math.min(9, 2.6 * size));
+    }
+  };
   fx.stomp = (here, at, size, ...rest) => { fenceBlast(here, at, Math.max(1.2, size * 0.6)); plainStomp(here, at, size, ...rest); };
   const targetDamagePerShot = 15;
   let currentCar = car;
@@ -6889,8 +6898,10 @@ export function vehicleLayer(
       playerLights = player;
       fx.light = 1 - 0.75 * Math.min(1, level); // smoke and dust are not lit by the scene: dim them at night
     },
-    setGraphicsLook(carLodScale, particleScale, debrisScale) {
+    setGraphicsLook(carLodScale, particleScale, debrisScale, blast = 0) {
       setCarLodScale(carLodScale);
+      blastLook = blast;
+      fx.setBlast(blast);
       fx.setDensity(particleScale);
       jetDebris.setDensity(debrisScale);
       carDebris.setDensity(debrisScale);

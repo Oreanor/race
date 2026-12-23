@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { JUDGMENT_DAY } from './judgmentDay.ts';
 import { HAZE_GLSL, hazeUniforms, placeHaze } from './heatHaze.ts';
+import { RichFx, type RichLook } from './richFx.ts';
 import type { JetFlame } from '../../rendering/effects/JetFlame.ts';
 
 // The frame is drawn off screen, in linear light and with room above white, then comes
@@ -121,6 +122,11 @@ uniform sampler2D uRefract;  // how far to read off (pixels), where the water be
 uniform vec3 uRefractScale;  // a pixel in vUv (x, y); 0 or 1: whether there is any this frame
 uniform sampler2D uFrame;
 uniform sampler2D uBloom;
+#ifdef RICH
+uniform sampler2D uOcclusion;
+uniform sampler2D uShafts;
+uniform vec2 uRichOn;  // occlusion, shafts
+#endif
 uniform vec2 uDrawn;
 uniform vec2 uLimit;
 uniform float uExposure;
@@ -300,6 +306,14 @@ void main() {
   if (vSun > 0.) lin += sunFlare();
   #else
   vec3 lin = look(frameAt(min(seen * uDrawn, uLimit))) * uExposure;
+  #ifdef RICH
+  if (uRichOn.x > 0.0) {
+    // what shines by itself stays as bright in a corner; the shade is a little warmer than black
+    float shut = (1.0 - texture2D(uOcclusion, min(seen, vec2(1.0))).r) * uRichOn.x * (1.0 - smoothstep(0.7, 1.8, max(lin.r, max(lin.g, lin.b))));
+    lin *= 1.0 - shut * vec3(0.86, 0.9, 0.92);
+  }
+  if (uRichOn.y > 0.0) lin += texture2D(uShafts, vUv).rgb;
+  #endif
   #ifdef SUN_FLARE
   if (vFlare > 0.0) lin += sunFlare();
   #endif
@@ -432,6 +446,10 @@ export class PostFx {
   bloom = true;
   /** 4 keeps the current quarter-size glow; 2 is half size; 1 draws Ultra's bloom at full size. */
   bloomDivisor = 4;
+  /** High and Ultra's own passes (null: none of them made or drawn) */
+  private rich: RichFx | null = null;
+  private readonly toClip = new THREE.Matrix4();
+  private readonly eye = new THREE.Vector3();
   /** whether the glow's half-float targets can be drawn into (null: not asked yet) */
   private bloomDrawable: boolean | null = null;
   /** passes the last finish drew: 4 with bloom, 1 without */
@@ -479,6 +497,7 @@ export class PostFx {
     uFlare: { value: new THREE.Vector4() }, uFlareColor: { value: new THREE.Color(1, 1, 1) }, uFlareCut: { value: 4 },
     ...this.haze,
     uRefract: { value: null }, uRefractScale: { value: new THREE.Vector3() },
+    uOcclusion: { value: null }, uShafts: { value: null }, uRichOn: { value: new THREE.Vector2() },
   }, { SUN_FLARE: '' });
   /** the same pass with the edges smoothed in it, for a frame drawn without multisampling (the same uniforms) */
   private readonly finalSmooth = this.material(FINAL, this.final.uniforms, { SUN_FLARE: '', EDGE_SMOOTH: '' });
@@ -540,6 +559,30 @@ export class PostFx {
     this.final.uniforms.uRefract.value = target.texture;
     (this.final.uniforms.uRefractScale.value as THREE.Vector3).set(1 / (frame.width * this.drawn.x), 1 / (frame.height * this.drawn.y), 1);
   }
+
+  /** Ambient occlusion, the frame kept for reflections, shafts and the wide glow; null: Medium's passes alone. */
+  setRich(look: RichLook | null) {
+    const was = this.rich?.look;
+    if (!look ? !was : was && was.mirror === look.mirror && was.occlusion === look.occlusion && was.shafts === look.shafts && was.glowLevels === look.glowLevels) return;
+    this.rich?.dispose();
+    this.rich = look ? new RichFx(look) : null;
+    this.disposeBloom();
+    for (const material of [this.final, this.finalSmooth]) {
+      if ('RICH' in material.defines === !!look) continue;
+      if (look) material.defines.RICH = '';
+      else delete material.defines.RICH;
+      material.needsUpdate = true;
+    }
+  }
+
+  /** Where the scene is seen from this frame, for the passes that need places in it: before finish. */
+  setView(toClip: THREE.Matrix4, eye: THREE.Vector3) {
+    this.toClip.copy(toClip);
+    this.eye.copy(eye);
+  }
+
+  /** The last finished frame, small, with distances (null: not kept). */
+  get kept() { return this.rich?.look.mirror ? this.rich.picture : null; }
 
   private disposeOffsets() {
     if (!this.offsets) return;
@@ -617,6 +660,10 @@ export class PostFx {
   setSun(x: number, y: number, radius: number, strength: number, color?: THREE.Color) {
     this.final.uniforms.uFlare.value.set(x, y, radius, strength);
     if (color) this.final.uniforms.uFlareColor.value.copy(color);
+    if (this.rich) {
+      this.rich.sun.set(x, y, this.size.x / Math.max(1, this.size.y), strength * 0.34);
+      if (color) this.rich.sunTone.copy(color);
+    }
   }
 
   private material(fragmentShader: string, uniforms: Record<string, THREE.IUniform>, defines: Record<string, string> = {}) {
@@ -679,7 +726,8 @@ export class PostFx {
       this.disposeBloom();
       const opts = { depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, type: THREE.HalfFloatType };
       this.bloomA = new THREE.WebGLRenderTarget(qw, qh, opts);
-      this.bloomB = new THREE.WebGLRenderTarget(qw, qh, opts);
+      // the wide glow has its own chain
+      if (!this.rich?.look.glowLevels) this.bloomB = new THREE.WebGLRenderTarget(qw, qh, opts);
     }
   }
 
@@ -693,10 +741,8 @@ export class PostFx {
     const bound = renderer.getRenderTarget();
     try {
       renderer.initRenderTarget(this.target!);
-      if (this.bloomA && this.bloomB) {
-        renderer.initRenderTarget(this.bloomA);
-        renderer.initRenderTarget(this.bloomB);
-      }
+      if (this.bloomA) renderer.initRenderTarget(this.bloomA);
+      if (this.bloomB) renderer.initRenderTarget(this.bloomB);
       renderer.initTexture(this.black);
       // each pass against what it draws into: three keys the program on the target
       const passes = this.bloomA && this.bloomB
@@ -731,6 +777,8 @@ export class PostFx {
     renderer.setRenderTarget(target);
   }
 
+  private readonly richPass = (renderer: THREE.WebGLRenderer, material: THREE.ShaderMaterial, target: THREE.WebGLRenderTarget | null) => this.pass(renderer, material, target);
+
   private pass(renderer: THREE.WebGLRenderer, material: THREE.ShaderMaterial, target: THREE.WebGLRenderTarget | null) {
     this.passes++;
     this.quad.material = material;
@@ -746,13 +794,22 @@ export class PostFx {
     const autoClear = renderer.autoClear;
     renderer.autoClear = false;
     // the glow only with its targets made (bloom asked for and drawable); the frame goes on regardless
-    const glow = this.bloomActive && a !== null && b !== null;
+    const wide = this.rich?.look.glowLevels ? this.rich : null;
+    const glow = this.bloomActive && a !== null && (b !== null || wide !== null);
+    const pass = this.richPass;
+    const drawn = this.rich?.draw(renderer, pass, frame, this.drawn, this.limit, this.toClip, this.eye) ?? false;
+    this.final.uniforms.uOcclusion.value = this.rich?.occlusionMap ?? null;
+    this.final.uniforms.uShafts.value = this.rich?.shaftMap ?? null;
+    this.final.uniforms.uRichOn.value.set(drawn && this.rich?.occlusionMap ? 1 : 0, drawn && this.rich?.shaftMap ? 1 : 0);
     if (glow) {
       // bright parts, down to a quarter
       this.bright.uniforms.uFrame.value = frame.texture;
       (this.bright.uniforms.uTexel.value as THREE.Vector2).set(1 / frame.width, 1 / frame.height);
       this.bright.uniforms.uThreshold.value = 0.82 - night * JUDGMENT_DAY.grade.thresholdNight - .073 * anamorphic;
       this.pass(renderer, this.bright, a);
+    }
+    if (glow && wide) wide.spread(renderer, pass, a);
+    else if (glow && b) {
       // blur: across, then down
       this.blur.uniforms.uSource.value = a.texture;
       const glowStep = 4 / (this.bloomDivisor === 1 || this.bloomDivisor === 2 ? this.bloomDivisor : 4);
@@ -769,7 +826,7 @@ export class PostFx {
     this.final.uniforms.uFlareCut.value = this.chosen?.format === 'srgb8' ? 0.98 : 4;
     if (this.final.uniforms.uDepth) this.final.uniforms.uDepth.value = frame.depthTexture;
     this.final.uniforms.uBloom.value = glow ? a.texture : this.black;
-    this.final.uniforms.uBloomStrength.value = glow ? 0.22 + night * JUDGMENT_DAY.grade.bloomNight + .31 * anamorphic : 0;
+    this.final.uniforms.uBloomStrength.value = glow ? (0.22 + night * JUDGMENT_DAY.grade.bloomNight + .31 * anamorphic) * (wide ? 1.5 : 1) : 0;
     this.final.uniforms.uVignette.value = .06 + .145 * anamorphic;
     const look = JUDGMENT_DAY.grade, on = JUDGMENT_DAY.enabled ? 1 : 0;
     this.final.uniforms.uNight.value = night * on;
@@ -785,6 +842,8 @@ export class PostFx {
   }
 
   dispose() {
+    this.rich?.dispose();
+    this.rich = null;
     this.target?.dispose();
     this.spare?.dispose();
     this.target = this.spare = null;

@@ -90,7 +90,7 @@ export const JUDGMENT_DAY = {
   fire: {
     /** point lights in the car layer (robots, cars): fixed, so no shader recompiles */
     vehicleLights: 4,
-    /** lights the ground and walls get (≤ MAX_GLOWS in the world shaders) */
+    /** lights the ground and walls get on Medium (High and Ultra: rich.worldGlows, ≤ MAX_GLOWS in the world shaders) */
     worldLights: 4,
     /** a steady fire's colour (linear, its own brightness is the strength) */
     color: [1.0, 0.21, 0.035] as RGB,

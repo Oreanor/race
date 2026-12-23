@@ -650,6 +650,7 @@ export class GameEngine {
       dem: mapConfig.dem.tiles[0],
       region: city.country,
     });
+    this.map.applyRich(graphicsQuality(this.settings.quality, window.devicePixelRatio || 1).rich);
     // Both subscribe to global events. A refused WebGL context must leave no listeners.
     this.audio = new GameAudio();
     this.offLang = onLangChange(() => this.relabel());
@@ -1827,7 +1828,7 @@ export class GameEngine {
     this.map.setRelief(settings.terrain);
     const graphics = graphicsQuality(settings.quality, window.devicePixelRatio || 1);
     this.map.applyLook(graphics);
-    this.combatLayer?.setGraphicsLook?.(graphics.carLodScale, graphics.particleScale, graphics.debrisScale);
+    this.combatLayer?.setGraphicsLook?.(graphics.carLodScale, graphics.particleScale, graphics.debrisScale, graphics.rich.blast);
     if (terrainChanged || skinChanged) { this.collisionDirty = true; this.syncedAt = null; }
   }
 

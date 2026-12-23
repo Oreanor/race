@@ -42,6 +42,9 @@ import { trianglesPerKm2 } from './densityReach.ts';
 import type { BuildingSolid } from '@/game/BuildingCollisions';
 import type { WorldDamage } from '@/net/worldDamage';
 import { keySeed, seededRandom } from './sharedRandom.ts';
+import { defineMirror } from './screenMirror.ts';
+import type { CoverSurface } from './groundCover.ts';
+import type { TrimHouse, TrimSite } from './facadeTrim.ts';
 import { fromLandmarkFrame, landmarkGround, landmarkSolidTop, toLandmarkFrame, landmarkReach, landmarkSolidsAt, landmarkSolidsNear, landmarksNear, type Landmark } from '../landmarks/registry.ts';
 
 /**
@@ -419,6 +422,88 @@ export class WorldTiles {
   facadeSwap = 550;
   residentBudget = RESIDENT_BUDGET;
   nearDetail = NEAR_DETAIL_M;
+
+  /**
+   * The standing, undamaged houses within `reach` metres of a point, for the trim on their walls
+   * (facadeTrim.ts). Where each is in the scene now; its walls and windows are read only on build().
+   */
+  trimSites(at: LngLat, reach: number, exaggeration: number, skin: SkinId): TrimSite[] {
+    const sites: TrimSite[] = [];
+    const eyeX = mercatorX(at[0]), eyeY = mercatorY(at[1]);
+    this.eachFootprint(at, reach, (_rings, height, roof, crest, base, live, b) => {
+      if (height < 3 || base > 0.3) return;
+      const data = live.data.buildings, f = data.footprints;
+      const scars = this.destruction?.tiles.get(live.key)?.buildings;
+      if (scars?.size && scars.has(keyFor(f, b))) return;
+      const p0 = f.ringStart[f.buildingStart[b]], p1 = f.ringStart[f.buildingStart[b] + 1];
+      let hx = 0, hz = 0;
+      for (let p = p0; p < p1; p++) { hx += f.coords[p * 2]; hz += f.coords[p * 2 + 1]; }
+      hx /= p1 - p0;
+      hz /= p1 - p0;
+      const [west, north] = data.corner, scale = this.sceneScale;
+      sites.push({
+        key: `${live.key}/${b}`,
+        x: live.group.position.x + hx * scale, z: live.group.position.z + hz * scale,
+        distance: Math.hypot(west + hx - eyeX, north - hz - eyeY) * data.metersScale,
+        build: () => this.trimHouse(live, b, hx, hz, exaggeration, skin, roof.half === 0 && !roof.surface ? crest * exaggeration + roof.eaves : null),
+      });
+    }, undefined, exaggeration);
+    return sites;
+  }
+
+  private trimHouse(live: Live, b: number, hx: number, hz: number, exaggeration: number, skin: SkinId, deck: number | null): TrimHouse {
+    const data = live.data.buildings, f = data.footprints, scale = this.sceneScale;
+    const textured = (this.farMat.uniforms.uTexOn?.value ?? 0) > 0.5;
+    const house: TrimHouse = {
+      // the middle to a quarter of a metre: the same house has the same trim for everyone
+      seed: (Math.imul(Math.round((data.corner[0] + hx) * 4), 73856093) ^ Math.imul(Math.round((data.corner[1] - hz) * 4), 19349663)) | 0,
+      skin: skin === 'mixed' || skin === 'southern' ? 'original' : skin, walls: [], windows: [], roof: null,
+    };
+    const span = tileSpan(data.tile.z), qx = Math.min(span, Math.max(0, hx)), qz = Math.min(span, Math.max(0, hz));
+    for (const chunk of data.chunks) {
+      if (Math.abs(qx - chunk.cx) > chunk.radius + 0.5 || Math.abs(qz - chunk.cz) > chunk.radius + 0.5) continue;
+      eachFacadeWindow(chunk, hx, hz, 0.02, exaggeration, data.metersScale, skin, textured,
+        w => {
+          // a mixed city gives each house a style of its own, and castles and airports keep theirs
+          house.skin = (['original', 'modern', 'futuristic', 'victorian'] as const)[w.style];
+          house.windows.push({ x: (w.x - hx) * scale, y: w.y, z: (w.z - hz) * scale, nx: w.nx, nz: w.nz, hw: w.hw, hh: w.hh });
+        },
+        (ax, az, bx, bz, nx, nz, foot, top) => {
+          house.walls.push({ ax: (ax - hx) * scale, az: (az - hz) * scale, bx: (bx - hx) * scale, bz: (bz - hz) * scale, nx, nz, foot, top });
+          return true;
+        });
+    }
+    if (deck !== null) {
+      const ring: [number, number][] = [];
+      for (let p = f.ringStart[f.buildingStart[b]]; p < f.ringStart[f.buildingStart[b] + 1]; p++) ring.push([(f.coords[p * 2] - hx) * scale, (f.coords[p * 2 + 1] - hz) * scale]);
+      // a house with a yard inside keeps its roof bare: the yard is not in the outline
+      if (f.buildingStart[b + 1] - f.buildingStart[b] === 1) house.roof = { ring, y: deck };
+    }
+    return house;
+  }
+
+  /** The surfaces of the tiles within `reach` metres of a point, for the ground cover's map from above. */
+  coverSurfaces(lng: number, lat: number, reach: number): CoverSurface[] {
+    const found: CoverSurface[] = [], seen = new Set<Live>();
+    const dy = reach / METERS_PER_DEGREE, dx = dy / Math.cos(lat * Math.PI / 180);
+    for (const [ox, oy] of [[0, 0], [-dx, -dy], [dx, -dy], [-dx, dy], [dx, dy]]) {
+      const live = this.liveAt(lng + ox, lat + oy);
+      if (!live || seen.has(live)) continue;
+      seen.add(live);
+      for (const child of live.group.children) {
+        const mesh = child as THREE.Mesh, material = mesh.material;
+        const kind = material === this.groundMat ? 'ground' : material === this.roadMat || material === this.railMat ? 'road'
+          : material === this.waterMat ? 'water' : this.overlayMats.includes(material as THREE.ShaderMaterial) ? 'overlay' : null;
+        if (kind && mesh.isMesh) found.push({ mesh, kind, lamp: live.lampMap });
+      }
+    }
+    return found;
+  }
+
+  /** Reflections compiled into the ground, streets and water, or taken out of them. */
+  setMirror(on: boolean) {
+    defineMirror([this.roadMat, this.groundMat, ...this.overlayMats, this.waterMat], on);
+  }
 
   /** Visual LOD, façade relief and cache size. Tile contents and colliders stay the same. */
   setLook(look: { lodScale: number; facadeRelief: number; facadeKeep: number; facadeSwap: number; residentMb: number; nearDetail: number }) {
