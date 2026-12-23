@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { FOREST_VERTEX, type ForestUniforms } from './forest.ts';
 import { asset } from '../../config/basePath.ts';
 import { ATLAS_GLSL, ATLAS_TILE_M, buildingAtlas } from './buildingAtlas.ts';
 import { LIGHT_GLOW } from './shaders/common.ts';
@@ -429,11 +430,12 @@ export function simpleLit(color: THREE.ColorRepresentation, uniforms: SimpleLitU
 /**
  * `smallFade` (shrubs, grass, hedges): [from, to] metres from the camera over which each plant
  * shrinks into its foot, to nothing: their batches are hidden past that, and no thicket pops in.
+ * `forest`: the plants are drawn all at once from a table (forest.ts), not batch by batch.
  */
-export function floraLit(uniforms: SimpleLitUniforms, smallFade?: { value: THREE.Vector2 }) {
+export function floraLit(uniforms: SimpleLitUniforms, smallFade?: { value: THREE.Vector2 }, forest?: ForestUniforms) {
   return new THREE.ShaderMaterial({
-    uniforms: { ...uniforms, uTime: worldTime, uSeason: seasonWeights, uSnow: snowCover, ...leaves(), ...bark(), ...(smallFade ? { uSmallFade: smallFade } : {}) },
-    defines: smallFade ? { SMALL_FADE: '' } : {},
+    uniforms: { ...uniforms, uTime: worldTime, uSeason: seasonWeights, uSnow: snowCover, ...leaves(), ...bark(), ...(smallFade ? { uSmallFade: smallFade } : {}), ...forest },
+    defines: { ...(smallFade ? { SMALL_FADE: '' } : {}), ...(forest ? { FOREST: '' } : {}) },
     vertexShader: /* glsl */ `
       uniform float uExag;
       #ifdef SMALL_FADE
@@ -443,11 +445,16 @@ export function floraLit(uniforms: SimpleLitUniforms, smallFade?: { value: THREE
       uniform float uTime;
       uniform vec4 uSeason;
       uniform float uSnow;
-      attribute float iGround;
-      attribute vec3 iBark;
-      attribute vec4 iTraits;
-      attribute float iChar;
-      attribute float iBreak;
+      #ifdef FOREST
+        ${FOREST_VERTEX}
+      #else
+        attribute float iGround;
+        attribute vec3 iBark;
+        attribute vec4 iTraits;
+        attribute float iChar;
+        attribute float iBreak;
+        #define tileMatrix modelMatrix
+      #endif
       attribute float aPart;
       attribute float aJoin;
       attribute vec4 aCenter;
@@ -459,6 +466,9 @@ export function floraLit(uniforms: SimpleLitUniforms, smallFade?: { value: THREE
       varying float vClip;
       ${LEAF_VERTEX}
       void main() {
+        #ifdef FOREST
+          if (!pickPlant()) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+        #endif
         // iBreak > 0 keeps the stump (below the cut); < 0 is the piece that comes off
         vClip = (iBreak > 0.001 && aJoin >= iBreak) || (iBreak < -0.001 && aJoin < -iBreak) ? 1.0 : 0.0;
         float hash = dot(instanceMatrix[3].xz, vec2(0.1031, 0.11369)); hash = fract(hash * (hash + 33.33));
@@ -494,9 +504,14 @@ export function floraLit(uniforms: SimpleLitUniforms, smallFade?: { value: THREE
         vColor = aPart > 0.5 ? leaf : mix(iBark, vec3(0.014, 0.010, 0.008), iChar);
         vec3 local = position;
         // each foliage mass shrinks into its own centre (no sliding toward the trunk); at zero it is gone
+        #ifdef FOREST
+          // (on the way to another level of detail its limbs fold in with it)
+          leafy *= stage;
+          if (aPart < 0.5) local.xz *= stage;
+        #endif
         if (aPart > 0.5) local = mix(aCenter.xyz, local, leafy * (1.0 - iChar));
         #ifdef SMALL_FADE
-          vec4 foot = modelMatrix * vec4(instanceMatrix[3].xyz, 1.0);
+          vec4 foot = tileMatrix * vec4(instanceMatrix[3].xyz, 1.0);
           foot.y += iGround * uExag;
           float keep = 1.0 - smoothstep(uSmallFade.x, uSmallFade.y, distance(foot.xyz, uCameraPos));
           if (keep <= 0.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
@@ -515,10 +530,10 @@ export function floraLit(uniforms: SimpleLitUniforms, smallFade?: { value: THREE
         vec2 phase = instanceMatrix[3].xz * 0.37;
         p.x += sin(uTime * 1.25 + phase.x) * amp;
         p.z += cos(uTime * 0.95 + phase.y) * amp * 0.7;
-        vec4 world = modelMatrix * p;
+        vec4 world = tileMatrix * p;
         world.y += iGround * uExag;
         vWorld = world.xyz;
-        vNormal = normalize(mat3(modelMatrix) * n);
+        vNormal = normalize(mat3(tileMatrix) * n);
         gl_Position = projectionMatrix * viewMatrix * world;
       }
     `,
@@ -533,7 +548,12 @@ export function floraLit(uniforms: SimpleLitUniforms, smallFade?: { value: THREE
       ${SKY_LIGHT}
       uniform float uFogNear;
       uniform float uFogFar;
-      uniform float uTileFade;
+      #ifdef FOREST
+        varying float vTileFade;
+        #define uTileFade vTileFade
+      #else
+        uniform float uTileFade;
+      #endif
       varying vec3 vNormal;
       varying vec3 vWorld;
       varying vec3 vColor;

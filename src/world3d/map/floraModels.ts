@@ -9,10 +9,10 @@ import { FLORA_MODELS, type FloraModel } from '../tiles/flora.ts';
 // Species differ by colour and proportions per instance (tiles/flora).
 
 type V = THREE.Vector3;
-/** which shape of a tree: by the car, down the street, or its far stand-in */
-type Detail = 'film' | 'close' | 'normal' | 'far';
-/** (far) limbs thinner than this at their foot are left out (m) */
-const FAR_LIMB = 0.14;
+/** which shape of a tree: by the car, down the street, its far stand-in, or one round crown (past a kilometre, from the air) */
+type Detail = 'film' | 'close' | 'normal' | 'far' | 'distant';
+/** (far) limbs thinner than this at their foot are left out (m); in winter those left are the whole tree */
+const FAR_LIMB = 0.1;
 const v = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 const UP = v(0, 1, 0);
 
@@ -26,6 +26,8 @@ class Shape {
   private close: boolean;
   private film: boolean;
   private far: boolean;
+  /** (distant) the masses of foliage become a single one as big as all of them */
+  private crown?: THREE.Box3;
   /** (far) the first stem is the trunk: put up as a post in build(), reaching into the crown */
   private trunk?: { a: V; b: V; r: number };
   private limbsKept = 0;
@@ -33,7 +35,8 @@ class Shape {
     this.s = seed >>> 0 || 1;
     this.film = detail === 'film';
     this.close = this.film || detail === 'close';
-    this.far = detail === 'far';
+    this.far = detail === 'far' || detail === 'distant';
+    if (detail === 'distant') this.crown = new THREE.Box3();
     if (this.far) this.supple = false;
   }
   /** deterministic 0..1 */
@@ -167,6 +170,10 @@ class Shape {
     profile: number | readonly number[] = this.film ? 10 : this.close ? 5 : this.far ? 2 : 3) {
     const rings = typeof profile === 'number' ? profile : profile.length;
     const phase = this.rnd() * Math.PI * 2;
+    if (this.crown) {
+      this.crown.expandByPoint(v(c.x - rx, c.y - ry, c.z - rz)).expandByPoint(v(c.x + rx, c.y + ry, c.z + rz));
+      return;
+    }
     const positions: number[] = [], normals: number[] = [], index: number[] = [];
     const n = new THREE.Vector3(), radial = new THREE.Vector3();
     const vertex = (x: number, y: number, z: number, k: number) => {
@@ -303,6 +310,12 @@ class Shape {
 
   /** Merge, tag bark / leaves and the foliage height gradient. */
   build(): THREE.BufferGeometry {
+    if (this.crown) {
+      const c = this.crown.getCenter(new THREE.Vector3()), size = this.crown.getSize(new THREE.Vector3());
+      const any = !this.crown.isEmpty();
+      this.crown = undefined;
+      if (any) this.blob(c, size.x / 2, size.y / 2, size.z / 2, c, 0.12, 8, 2);
+    }
     if (this.trunk) {
       // the far trunk: one four-sided post; with no limbs kept it reaches up into the crown,
       // so no daylight shows between the post and the masses above it
@@ -461,6 +474,11 @@ const BUILD: Record<FloraModel, (detail?: Detail) => THREE.BufferGeometry> = {
   tree_spruce(detail) {
     const t = new Shape(53, detail);
     t.stem([v(0, 0, 0), v(0, 1.4, 0), v(0, 13, 0)], [0.3, 0.26, 0.05]);
+    if (detail === 'distant') {
+      // from the air: the same cone in three skirts
+      for (const [y, r, h] of [[1, 2.95, 5.6], [5, 2.05, 5.2], [9, 1.15, 5.8]]) t.tier(v(0, y, 0), r, h);
+      return t.build();
+    }
     const tiers = 6;
     for (let i = 0; i < tiers; i++) {
       const k = i / tiers;
@@ -729,8 +747,9 @@ export function createCloseTreeModels() {
  * foliage mass where it was, bare, on a straight post, so it keeps its outline when it
  * swaps (one lump filling the crown's bounds made every tree an egg on a stick, and the swap
  * plain to see). The small plants are a post and one lump filling their bounds: they are
- * planted by the thousand and are a few pixels by then. `thinned` false: the trees so too,
- * for the distance (about a kilometre on), where a wood is tens of thousands of them.
+ * planted by the thousand and are a few pixels by then. `thinned` false: the plainest trees,
+ * one round crown over the same limbs, for the distance (about a kilometre on), where a wood is
+ * tens of thousands of them, and for the look from the air (vegetation.ts: ALOFT).
  */
 export function createFarFloraModels(near: THREE.BufferGeometry[], thinned = true): THREE.BufferGeometry[] {
   return near.map((geometry, index) => {
@@ -771,7 +790,7 @@ export function createFarFloraModels(near: THREE.BufferGeometry[], thinned = tru
       t.fins(tris, true);
       return t.build();
     }
-    if (thinned && FLORA_MODELS[index].startsWith('tree_')) return BUILD[FLORA_MODELS[index]]('far');
+    if (FLORA_MODELS[index].startsWith('tree_')) return BUILD[FLORA_MODELS[index]](thinned ? 'far' : 'distant');
     if (!bark.isEmpty()) {
       const top = leaf.isEmpty() ? bark.max.y : Math.max(bark.min.y + 0.3, leaf.min.y + (leaf.max.y - leaf.min.y) * 0.3);
       const r = Math.min(0.5, Math.max(0.08, (bark.max.x - bark.min.x) * 0.12));

@@ -124,7 +124,7 @@ const WALL_COIN_KMH = 100;
 /** …when the wall takes at least this much of the speed (m/s, ~40 km/h): a hit, not a graze */
 const WALL_COIN_HIT = 11;
 /** never a race / arena rival: the police, the emergency and work vehicles, the robot, the monster truck */
-/** RMB held this long (ms) in the mech or the battle tank raises the shield (a click stays a click) */
+/** RMB held this long (ms) raises the mech's shield or cloaks the saucer (a click stays a click) */
 const SHIELD_HOLD_MS = 280;
 /** a click in the battle tank fires its roof gun this long (ms) */
 const ROOF_GUN_BURST_MS = 300;
@@ -364,7 +364,7 @@ export class GameEngine {
   hauler = new Hauler(this.ctx);
   /** the saucer's beam: takes the car under it up */
   tractor = new TractorBeam(this.ctx);
-  /** the saucer's cloak: Shift held burns the nitro bar and the saucer goes out of sight */
+  /** the saucer's cloak: RMB held burns the nitro bar and the saucer goes out of sight */
   saucerCloak = new Cloak();
   /** our saucer wholly out of sight: nobody aims at it */
   playerHidden() { return this.isSaucer() && this.saucerCloak.hidden(performance.now() / 1000); }
@@ -966,7 +966,7 @@ export class GameEngine {
       this.aimingFire = false;
       this.combatLayer?.setFiring(false);
       this.combatLayer?.dinoSecondaryUp(true);
-      this.shieldPressAt = null;
+      this.shieldPressAt = this.cloakPressAt = null;
       this.wormPressAt = null;
       this.stopRoofBurst();
       this.combatLayer?.setAim(null);
@@ -1036,7 +1036,8 @@ export class GameEngine {
         return;
       }
       if (this.isSaucer()) {
-        this.combatLayer?.fireLightning();
+        // the saucer: held, the cloak (stepHover); a click lets ball lightning go on release
+        this.cloakPressAt = performance.now();
         this.aimHud(x, y, true, this.aimingFire);
         return;
       }
@@ -1135,6 +1136,14 @@ export class GameEngine {
         if (this.driving && this.isWorm()) {
           if (tap) this.worm.bodySwipe();
           else if (this.worm.under && !this.wormCanSurface()) this.say(t('worm.blocked'));
+        }
+      }
+      if (e.button === 2 && this.cloakPressAt != null) {
+        const click = performance.now() - this.cloakPressAt < SHIELD_HOLD_MS;
+        this.cloakPressAt = null;
+        if (click && this.driving && !this.paused && this.isSaucer()) {
+          this.updateAim(1500);
+          this.combatLayer?.fireLightning();
         }
       }
       if (e.button === 2 && this.pendingTail != null) {
@@ -1595,6 +1604,8 @@ export class GameEngine {
   private shieldPressAt: number | null = null;
   /** the shield went up during the RMB press now held: its release fires nothing */
   private shieldRaisedThisPress = false;
+  /** when RMB went down in the saucer (null: not held) */
+  private cloakPressAt: number | null = null;
   /** the battle tank's shortest roof-gun burst (a click), running out on this timer */
   private roofBurst: number | null = null;
   /** RMB is held in the battle tank: its roof gun keeps firing past the burst */
@@ -2662,7 +2673,7 @@ export class GameEngine {
       this.aimingFire = false;
       this.combatLayer?.setFiring(false);
       this.combatLayer?.dinoSecondaryUp(true);
-      this.shieldPressAt = null;
+      this.shieldPressAt = this.cloakPressAt = null;
       this.wormPressAt = null;
       this.stopRoofBurst();
       this.combatLayer?.setAim(null);
@@ -3142,11 +3153,11 @@ export class GameEngine {
     const timeMachine = this.timeMachineFlight;
     const powered = !timeMachine || this.nitro.tick(dt, true, !this.fuel.empty, NITRO_BURN_S * 2, false);
     if (!timeMachine) {
-      // the saucer's Shift alone is its cloak, and burns the nitro bar; Shift+Space takes it down
-      // (cloaked already, it stays so going down while Shift is held)
+      // the saucer's RMB held past a click is its cloak, and burns the nitro bar;
+      // Shift+Space takes it down, Shift alone does nothing
       const shift = keys.has('ShiftLeft') || keys.has('ShiftRight');
       const down = shift && keys.has('Space');
-      const cloak = shift && (!down || this.saucerCloak.on);
+      const cloak = this.cloakPressAt != null && performance.now() - this.cloakPressAt >= SHIELD_HOLD_MS;
       this.saucerCloak.set(this.nitro.tick(dt, cloak && this.driving && !this.paused), performance.now() / 1000);
       if (shift && !down) keys = new Set([...keys].filter(key => key !== 'ShiftLeft' && key !== 'ShiftRight'));
     }

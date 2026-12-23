@@ -91,7 +91,7 @@ export class Saucer {
     motion: HoverMotion = SAUCER_MOTION, powered = true, terrain?: (position: Position) => number | null) {
     const forward = powered ? Number(keys.has('KeyW')) - Number(keys.has('KeyS')) : 0;
     const steer = powered ? Number(keys.has('KeyD')) - Number(keys.has('KeyA')) : 0;
-    // held Space climbs, held Shift (Shift+Space on the saucer, its Shift alone is the cloak) goes down; let go, it hovers
+    // held Space climbs, held Shift (Shift+Space on the saucer) goes down; let go, it hovers
     const space = keys.has('Space');
     // Releasing Space after takeoff arms the time machine's next hold for landing.
     if (motion === TIME_MACHINE_MOTION && !space && this.airborne) this.timeMachineReleased = true;
