@@ -4,6 +4,7 @@ import { SurfaceSelection } from './surfaceCulling.ts';
 import { GroundContact } from './groundContact.ts';
 import { DamagedTile, Destruction, Soot, keyFor, wallDistance, type BuildingRef, type Impact, type Scar, type Storeys } from './destruction.ts';
 import { FallingStoreys } from './FallingStoreys.ts';
+import { CrumblingWalls } from './CrumblingWalls.ts';
 import { tileBuildingOrder } from './drawOrder.ts';
 import { installFacadeIndex, selectFacadeSkin } from './facadeIndex.ts';
 import { insideFootprint, roofProfileOf } from './footprintQuery.ts';
@@ -391,6 +392,8 @@ export class WorldTiles {
   private roadMat: THREE.ShaderMaterial;
   destruction?: Destruction;
   private falls?: FallingStoreys;
+  /** panels of the walls coming down (High and Ultra) */
+  readonly walls = new CrumblingWalls();
   private rubbleMat?: THREE.ShaderMaterial;
   private standMat: THREE.ShaderMaterial;
   /** the railway beds: the road shader with the track texture */
@@ -1232,6 +1235,7 @@ export class WorldTiles {
       live.fade = 1;
       old.damage?.hideRubble();
       this.falls?.forget(old.group);
+      this.walls?.forget(old.group);
     }
   }
 
@@ -1561,6 +1565,7 @@ export class WorldTiles {
 
   private unload(key: string, live: Live) {
     this.falls?.forget(live.group);
+    this.walls?.forget(live.group);
     if (live.retire) { const old = live.retire; live.retire = undefined; this.unload(key, old); }
     for (const [id, f] of this.fallen) if (f.live === live) this.fallen.delete(id);
     for (const [id, g] of this.shattered) if (g.live === live) this.shattered.delete(id);
@@ -2534,7 +2539,7 @@ export class WorldTiles {
       }
       live.damage = new DamagedTile(live.data.buildings, saved, live.group, live.buildings, this.rubbleMat!,
         heights && ((x, z) => gridGround(heights, this.options.grid, x / span, z / span)), this.falls, deferRubble,
-        (weld, address, total) => run.loseSupport(weld,live.key+'/'+address,total));
+        (weld, address, total) => run.loseSupport(weld,live.key+'/'+address,total), this.walls);
       live.disposables.push(live.damage);
     }
     return live.damage;
@@ -2640,6 +2645,7 @@ export class WorldTiles {
    * Repack props and invalidate the shadow and collision caches once per batch. */
   updateDestruction(now: number) {
     this.falls?.update(now);
+    this.walls?.update(now);
     const run = this.destruction;
     if (!run || !run.pending.length && !this.impact && !run.fallingWelds.size) return;
     const until = performance.now() + 2;
@@ -3852,6 +3858,7 @@ export class WorldTiles {
 
   dispose() {
     this.disposed = true;
+    this.walls.dispose();
     this.rubbleMat?.dispose();
     this.destruction = undefined;
     for (const entry of this.fetching.values()) entry.controller.abort();

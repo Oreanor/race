@@ -1864,6 +1864,7 @@ export class ThreeMap {
     richWalls.value = rich.mirrorSteps > 0 ? 1 : 0;
     if (setMirrorSteps(rich.mirrorSteps)) refreshSheen();
     this.world.setMirror(mirror);
+    this.world.walls.look = rich.crumble;
     // the last frame was the old passes'
     clearMirror();
   }

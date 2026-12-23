@@ -9,6 +9,7 @@ const { DamagedTile, Destruction, wallDistance, StreetDamage, keyFor } = await i
 const { WindowFires } = await import('../src/rendering/WindowFires.ts');
 const { FallingPanels } = await import('../src/rendering/effects/FallingPanels.ts');
 const { FallingStoreys } = await import('../src/world3d/map/FallingStoreys.ts');
+const { CrumblingWalls } = await import('../src/world3d/map/CrumblingWalls.ts');
 const { GameEngine } = await import('../src/game/GameEngine.ts');
 const { BuildingCollisions } = await import('../src/game/BuildingCollisions.ts');
 const { Missions } = await import('../src/game/events/Missions.ts');
@@ -563,6 +564,48 @@ test('the upper wall falls vertically at constant window spacing and leaves no c
   drop(); falls.forget(group, 1);
   assert.equal(group.children.length, 0);
   drop(); falls.forget(group);
+  assert.equal(group.children.length, 0);
+});
+
+test('High and Ultra: the lost storeys come apart into window panels that fall outside the wall, lie on the street and go', () => {
+  const source = new THREE.BufferGeometry();
+  source.setIndex([0,2,1, 0,3,2]);
+  source.setAttribute('position', new THREE.Float32BufferAttribute([0,0,0, 12,0,0, 12,30,0, 0,30,0],3));
+  source.setAttribute('normal', new THREE.Int8BufferAttribute(Array(4).fill([0,0,127]).flat(),3,true));
+  source.setAttribute('aGround', new THREE.Float32BufferAttribute([10,10,10,10],1));
+  source.setAttribute('aFacade', new THREE.Float32BufferAttribute([0,0,0, 4,0,0, 4,10,0, 0,10,0],3));
+  source.setAttribute('aWin', new THREE.Float32BufferAttribute(Array(4).fill([4,10,3,3]).flat(),4));
+  const mesh = new THREE.Mesh(source), group = new THREE.Group(), walls = new CrumblingWalls();
+  const f = { heights:[30], bounds:[0,-10,12,0], roofs:[30,30,0,0,0,0,0,10], coords:[], ringStart:[0], buildingStart:[0,0] };
+  const shed = () => walls.shed(group, f, 0, 12, [mesh], [{chunk:0,start:0,end:4}], 1, () => 10);
+  walls.update(1000);
+  shed();
+  assert.equal(group.children.length, 0, 'nothing on Medium');
+  walls.look = { hit: 100, total: 110 };
+  shed();
+  const { position, aFacade, aWin } = group.children[0].geometry.attributes;
+  assert.equal(position.count, 4 * 6 * 24, 'every bay of the six storeys above the cut');
+  for (let k = 0; k < position.count; k += 24) {
+    assert.ok(position.getY(k) >= 12 && position.getY(k + 2) <= 30);
+    assert.ok(position.getZ(k) > 0, 'clear of the wall it came from');
+    // each shows the window it had
+    assert.ok(Math.abs(aFacade.getX(k + 1) - aFacade.getX(k) - 1) < 1e-6 && Math.abs(aFacade.getY(k) * 3 - position.getY(k)) < 0.05);
+    assert.equal(aWin.getX(k + 4), 0, 'no window on the back');
+  }
+  const heights = () => Array.from({ length: position.count }, (_, i) => position.getY(i));
+  for (let now = 1000; now < 6000; now += 50) {
+    walls.update(now);
+    assert.ok(heights().every(y => Number.isFinite(y) && y > -0.01), 'never under the street');
+  }
+  assert.ok(Math.max(...heights()) < 0.5, 'all lie flat');
+  shed();
+  assert.equal(group.children.length, 1, 'the panels on the ground make room for new ones');
+  shed();
+  assert.equal(group.children.length, 2);
+  walls.forget(group);
+  assert.equal(group.children.length, 0);
+  shed();
+  walls.update(6000 + 12_000);
   assert.equal(group.children.length, 0);
 });
 

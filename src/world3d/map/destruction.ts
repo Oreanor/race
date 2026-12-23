@@ -7,6 +7,7 @@ import { insideFootprint } from './footprintQuery.ts';
 import { towerSupports } from './towerSupport.ts';
 import { roofBatches } from './vegetation.ts';
 import type { FallingStoreys } from './FallingStoreys.ts';
+import type { CrumblingWalls } from './CrumblingWalls.ts';
 
 /** Damage survives tile eviction, but no meshes or tile data are retained by a run. */
 type Hit = { x: number; z: number; radius: number; power: number };
@@ -423,7 +424,7 @@ export class DamagedTile {
 
   constructor(private tile: TileData, private saved: Damage, private group: THREE.Group, private buildings: THREE.Mesh[],
     private material: THREE.Material, private terrain?: (x: number, z: number) => number, private falls?: FallingStoreys,
-    deferRubble = false, private supportLost?: (weld: string, key: string, total: number) => void) {
+    deferRubble = false, private supportLost?: (weld: string, key: string, total: number) => void, private walls?: CrumblingWalls) {
     if (saved.streets.length) {
       this.streets = new StreetDamage(tileSpan(tile.tile.z));
       for (const hit of saved.streets) this.streets.stamp(hit);
@@ -533,7 +534,7 @@ export class DamagedTile {
     if (area > 0 && area <= SMALL_HOUSE_AREA_M2) return key;
   }
 
-  private collapse(b: number, { heat, cut, ash, fellWithBase }: Scar, animate = false, defer = false) {
+  private collapse(b: number, { heat, cut, ash, fellWithBase }: Scar, animate = false, defer = false, crumble = false) {
     const runs = this.index()[b];
     if (!runs) return false;
     const f = this.f, o = b * ROOF_STRIDE;
@@ -541,6 +542,7 @@ export class DamagedTile {
     const left = heat >= 1 ? 0 : cut ?? Math.max(1.2, previousTop * 0.55);
     this.falls?.forget(this.group, b);
     if (animate) this.falls?.drop(this.group, b, left, f.heights[b], f.roofs[o + 7], this.buildings, runs);
+    if (crumble) this.walls?.shed(this.group, f, b, left, this.buildings, runs, this.tile.metersScale, this.terrain);
     for (const { chunk, start, end } of runs) {
       // On a partial cut the existing roof closes the surviving floors.
       const { positions: xyz, win, facade, style } = this.tile.chunks[chunk];
@@ -585,7 +587,7 @@ export class DamagedTile {
       }
       const scar: Scar = { heat: 1, fellWithBase: true };
       this.saved.buildings.set(keyFor(f,id), scar);
-      if (this.collapse(id, scar, animate, defer)) this.cascaded.push(id);
+      if (this.collapse(id, scar, animate, defer, crumble)) this.cascaded.push(id);
     }
     // Only the foundation lays down soot and broken wall ends. The upper
     // volume still falls and loses its collision, including after reload.
@@ -646,7 +648,7 @@ export class DamagedTile {
     if (scar.heat < 1) scar.cut ??= f.bases[b] + Math.max(1.2, (height - f.bases[b]) * 0.55);
     if (scar.cut != null && scar.cut >= height && !damaged) scar.heat = 1;
     const full = scar.heat >= 1;
-    if (!this.collapse(b, scar, !!direct)) return null;
+    if (!this.collapse(b, scar, !!direct, false, true)) return null;
     // Choose the closest facade so panels peel off the struck side of the house.
     let px = 0, pz = 0, width = 0, yaw = 0, best = Infinity;
     const r = f.buildingStart[b], end = f.ringStart[r + 1];
@@ -703,7 +705,7 @@ export class DamagedTile {
     const left = scar.heat >= 1 ? 0 : scar.cut;
     if (left == null || this.f.heights[b] <= left) return false;
     this.saved.buildings.set(keyFor(this.f,b), { ...scar });
-    return this.collapse(b,scar,!!scar.fellWithBase);
+    return this.collapse(b,scar,!!scar.fellWithBase,false,true);
   }
 
   hideRubble() {

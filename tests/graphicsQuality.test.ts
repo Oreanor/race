@@ -60,7 +60,7 @@ test('the rich effects are off on Low and Medium and grow from High to Ultra', (
   for (const quality of ['low', 'medium'] as const) {
     assert.deepEqual(graphicsQuality(quality, 1).rich, {
       mirrorSteps: 0, occlusion: 0, shafts: false, glowLevels: 0, worldGlows: 4,
-      groundCover: { radius: 0, density: 0 }, trim: { reach: 0, parts: 0 }, blast: 0,
+      groundCover: { radius: 0, density: 0 }, trim: { reach: 0, parts: 0 }, blast: 0, crumble: { hit: 0, total: 0 },
     });
   }
   const high = graphicsQuality('high', 1).rich, ultra = graphicsQuality('ultra', 1).rich;
@@ -69,6 +69,7 @@ test('the rich effects are off on Low and Medium and grow from High to Ultra', (
   assert.ok(high.groundCover.radius > 0 && ultra.groundCover.radius > high.groundCover.radius);
   assert.ok(high.trim.reach > 0 && ultra.trim.reach > high.trim.reach);
   assert.ok(high.blast === 1 && ultra.blast === 2);
+  assert.ok(high.crumble.hit > 0 && ultra.crumble.hit > high.crumble.hit && ultra.crumble.total > high.crumble.total);
 });
 
 test('High and Ultra are drawn whole; Low and Medium may thin a slow frame', () => {

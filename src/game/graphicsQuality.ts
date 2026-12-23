@@ -27,6 +27,8 @@ export type RichGraphics = {
   trim: { reach: number; parts: number };
   /** 0 the plain blast; 1 and 2: rolling smoke, embers that bounce, burning pieces, the air's shock */
   blast: 0 | 1 | 2;
+  /** Chaos in the City: how many panels of its own walls a breaking house throws, and how many lie about at once */
+  crumble: { hit: number; total: number };
 };
 
 export type GraphicsLook = {
@@ -55,9 +57,9 @@ export type GraphicsLook = {
   rich: RichGraphics;
 };
 
-const PLAIN: RichGraphics = { mirrorSteps: 0, occlusion: 0, shafts: false, glowLevels: 0, worldGlows: 4, groundCover: { radius: 0, density: 0 }, trim: { reach: 0, parts: 0 }, blast: 0 };
-const RICH_HIGH: RichGraphics = { mirrorSteps: 12, occlusion: 8, shafts: true, glowLevels: 5, worldGlows: 6, groundCover: { radius: 48, density: 0.5 }, trim: { reach: 90, parts: 9000 }, blast: 1 };
-const RICH_ULTRA: RichGraphics = { mirrorSteps: 20, occlusion: 16, shafts: true, glowLevels: 6, worldGlows: 8, groundCover: { radius: 85, density: 1 }, trim: { reach: 170, parts: 24000 }, blast: 2 };
+const PLAIN: RichGraphics = { mirrorSteps: 0, occlusion: 0, shafts: false, glowLevels: 0, worldGlows: 4, groundCover: { radius: 0, density: 0 }, trim: { reach: 0, parts: 0 }, blast: 0, crumble: { hit: 0, total: 0 } };
+const RICH_HIGH: RichGraphics = { mirrorSteps: 12, occlusion: 8, shafts: true, glowLevels: 5, worldGlows: 6, groundCover: { radius: 48, density: 0.5 }, trim: { reach: 90, parts: 9000 }, blast: 1, crumble: { hit: 70, total: 280 } };
+const RICH_ULTRA: RichGraphics = { mirrorSteps: 20, occlusion: 16, shafts: true, glowLevels: 6, worldGlows: 8, groundCover: { radius: 85, density: 1 }, trim: { reach: 170, parts: 24000 }, blast: 2, crumble: { hit: 160, total: 700 } };
 
 const SHADOW_MEDIUM: ShadowLook = {
   wide: { size: 3072, half: 340, steps: 6, reach: 1200 },
