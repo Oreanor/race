@@ -4,11 +4,11 @@ import { floraExtent } from './propCulling.ts';
 // Every plant of the loaded tiles in one draw call.
 //
 // A tile keeps its plants as before, a small InstancedMesh a kind and a 256 m cell: shots, cars
-// and fire change those by slot. But they are never drawn themselves. There were a hundred to
-// two hundred of them in a frame, each a program, buffers and uniforms to set on the main thread,
-// and that thread is what the frame waits for. Here the plants stand in a table (a texture), and
-// each frame names the ones in view, by shape and level of detail, in a list (another). The whole
-// list goes to the GPU as a single multi-draw.
+// and fire change those by slot. But they are never drawn themselves. There were fifty of them in
+// a frame on a Manhattan street and over a hundred by a park, each with buffers and uniforms to
+// set on the main thread, and that thread is what the frame waits for. Here the plants stand in a
+// table (a texture), and each frame names the ones in view, by shape and level of detail, in a
+// list (another). The whole list goes to the GPU as a single multi-draw.
 //
 // The level is each plant's own, by its own distance. Near a change of level both shapes are
 // drawn: the next one grows inside the old, then the old one's foliage shrinks away into it.
@@ -27,16 +27,16 @@ const FALLEN_REACH = 25;
 
 /** a tile's plants fade in with it */
 type Owner = { fade: number };
-type Plot = { group: THREE.Object3D; owner: Owner; index: number; groves: Set<Grove> };
+/** what plants cover: trunks x and z in the tile's frame, ground heights, a plant's own reach (m) */
+type Cover = { x0: number; z0: number; x1: number; z1: number; low: number; high: number; reach: number };
+type Plot = Cover & { group: THREE.Object3D; owner: Owner; index: number; groves: Set<Grove> };
 /** one of a tile's cells of one kind of plant */
-type Grove = {
+type Grove = Cover & {
   mesh: THREE.InstancedMesh; plot: Plot; kind: number;
   /** its place in the table */
   first: number; size: number; count: number;
   /** the attributes' versions when it was last copied there */
   matrices: number; chars: number; breaks: number;
-  /** what its plants cover: trunks x and z in the tile's frame, ground heights, a plant's own reach (m) */
-  x0: number; z0: number; x1: number; z1: number; low: number; high: number; reach: number;
 };
 
 /**
@@ -372,7 +372,10 @@ export class Forest extends THREE.BatchedMesh {
     if (!plot) {
       const index = this.freePlots.pop();
       if (index === undefined) return false;
-      this.plots.set(group, plot = { group, owner, index, groves: new Set() });
+      this.plots.set(group, plot = {
+        group, owner, index, groves: new Set(),
+        x0: Infinity, z0: Infinity, x1: -Infinity, z1: -Infinity, low: Infinity, high: -Infinity, reach: 0,
+      });
     }
     // the tile's own matrix: what asks where the batch is (the shadows, a fall) finds it there
     mesh.matrixWorld = group.matrixWorld;
@@ -469,6 +472,9 @@ export class Forest extends THREE.BatchedMesh {
     }
     grove.x0 = x0; grove.x1 = x1; grove.z0 = z0; grove.z1 = z1; grove.low = low; grove.high = high;
     grove.reach = this.reaches[grove.kind] * Math.sqrt(size) + 0.5 + (again ? FALLEN_REACH : 0);
+    const { plot } = grove;
+    plot.x0 = Math.min(plot.x0, x0); plot.x1 = Math.max(plot.x1, x1); plot.z0 = Math.min(plot.z0, z0); plot.z1 = Math.max(plot.z1, z1);
+    plot.low = Math.min(plot.low, low); plot.high = Math.max(plot.high, high); plot.reach = Math.max(plot.reach, grove.reach);
     this.table.change(grove.first * TEXELS, grove.count * TEXELS);
   }
 
@@ -500,6 +506,19 @@ export class Forest extends THREE.BatchedMesh {
   }
   castDone() { this.use(this.view); }
 
+  /** Whether any of it may be seen from the eye: 0 none, 1 perhaps, 2 all inside the frustum (none given: it is). */
+  private shows(cover: Cover, px: number, pz: number, s: number, relief: number, ex: number, ez: number, ey: number, reach: number, frustum: THREE.Frustum | null) {
+    const r = cover.reach, a = cover.low * relief, b = cover.high * relief;
+    const { min, max } = box;
+    min.x = px + cover.x0 * s; max.x = px + cover.x1 * s; min.z = pz + cover.z0 * s; max.z = pz + cover.z1 * s;
+    min.y = Math.min(a, b) - r; max.y = Math.max(a, b) + r;
+    const dx = Math.max(min.x - ex, 0, ex - max.x), dy = Math.max(min.y - ey, 0, ey - max.y), dz = Math.max(min.z - ez, 0, ez - max.z);
+    if (dx * dx + dy * dy + dz * dz > reach * reach) return 0;
+    if (!frustum) return 2;
+    min.x -= r; min.z -= r; max.x += r; max.z += r;
+    return within(frustum, box);
+  }
+
   private fill(picks: Picks, frustum: THREE.Frustum, fogFar: number, shadow: boolean) {
     const { bins, ranges, small } = this;
     for (const bin of bins) bin.count = 0;
@@ -514,16 +533,15 @@ export class Forest extends THREE.BatchedMesh {
     for (const plot of this.plots.values()) {
       if (!plot.group.visible) continue;
       const m = plot.group.matrixWorld.elements, px = m[12], pz = m[14], s = m[0];
+      // most tiles are behind the camera or past the fog with all they have
+      const whole = this.shows(plot, px, pz, s, relief, ex, ez, eyeY, reach, frustum);
+      if (!whole) continue;
       for (const grove of plot.groves) {
         const r = grove.reach;
         const x0 = px + grove.x0 * s, x1 = px + grove.x1 * s, z0 = pz + grove.z0 * s, z1 = pz + grove.z1 * s;
-        const y0 = Math.min(grove.low * relief, grove.high * relief) - r, y1 = Math.max(grove.low * relief, grove.high * relief) + r;
-        const near = Math.hypot(Math.max(x0 - ex, 0, ex - x1), Math.max(z0 - ez, 0, ez - z1));
-        if (Math.hypot(near, Math.max(y0 - eyeY, 0, eyeY - y1)) > reach) continue;
-        box.min.set(x0 - r, y0, z0 - r);
-        box.max.set(x1 + r, y1, z1 + r);
-        const inside = within(frustum, box);
+        const inside = this.shows(grove, px, pz, s, relief, ex, ez, eyeY, reach, whole === 2 ? null : frustum);
         if (!inside) continue;
+        const near = Math.hypot(Math.max(x0 - ex, 0, ex - x1), Math.max(z0 - ez, 0, ez - z1));
         const { mesh } = grove, { attributes } = mesh.geometry;
         if (mesh.instanceMatrix.version !== grove.matrices || mesh.count !== grove.count
           || (attributes.iChar as THREE.BufferAttribute).version !== grove.chars

@@ -4320,7 +4320,7 @@ test('building culling preserves shadows, terrain lift and pending uploads', asy
 
 test('tile retirement yields between prop batches and frees each resource once, even at shutdown', () => {
   const vegetation = Object.assign(Object.create(VegetationRenderer.prototype), {
-    lampMeshes: new Set(), statueLive: new Map(),
+    lampMeshes: new Set(), statueLive: new Map(), forests: [],
   });
   const world = Object.assign(Object.create(WorldTiles.prototype), {
     tiles: new Map(), fallen: new Map(), shattered: new Map(), doomed: [],
@@ -4763,7 +4763,10 @@ test('indexed crowns keep their silhouette and vertex budget in the existing ins
   }
   assert.ok(floraClose.every((model, i) => Boolean(model) === FLORA_MODELS[i].startsWith('tree_')));
   const floraDistant = createFarFloraModels(flora, false);
-  assert.equal(leafTriangles(floraDistant[index]), 32, 'past a kilometre or from high above, one round lump on a post');
+  assert.equal(leafTriangles(floraDistant[index]), 32, 'past a kilometre or from high above, one round lump');
+  // bare in winter, a tree is its limbs: the plainest shape has them too, not just a post
+  const barkTriangles = g => g.index.count / 3 - leafTriangles(g);
+  assert.ok(barkTriangles(floraDistant[index]) > 30 && barkTriangles(floraDistant[index]) === barkTriangles(far));
   const renderer = Object.assign(Object.create(VegetationRenderer.prototype), { flora, floraClose, floraFar, floraDistant });
   const mesh = new THREE.InstancedMesh(normal.clone(), new THREE.MeshBasicMaterial(), 12);
   mesh.userData.floraIndex = index;
