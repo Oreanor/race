@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mercatorX, mercatorY } from '../mercator.ts';
 import { cellHash, cloudCover, smoothNoise, type CloudCover } from '../cloudCover.ts';
-import { cloudLife, cloudShape, CORE, heapShape, PUFFS, STROKES, wispShape } from './cloudShape.ts';
+import { BESIDE, cloudLife, cloudShape, CORE, FOOT, heapShape, PUFFS, STROKES, wispShape } from './cloudShape.ts';
 import { SKY_HALO, SKY_LIGHT, skyUniforms } from './shaders/skyLight.ts';
 import type { Lighting } from './lighting.ts';
 
@@ -172,7 +172,7 @@ const PAINT = /* glsl */ `
   uniform vec4 uBase;
   uniform vec2 uSeed;
   uniform float uBlur;    // how far one layer goes over into the next
-  uniform vec3 uShare;    // how high the blue and the shade come, of the height of the white; z: 1 for a shade that runs out into the sky
+  uniform vec4 uShare;    // how high the blue and the shade come, of the height of the white; z: 1 for a shade that runs out into the sky; w: 1 for a cloud all in the sun
   uniform float uWisp;
   float hash(vec2 p) {
     vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -212,7 +212,7 @@ const PAINT = /* glsl */ `
     // body's half widths) and under its foot there is nothing to work out
     if (uWisp < 0.5) {
       float along = (p.x + 1.0) * 0.5, up = p.y - uBase.x - uBase.y * along - uBase.z * 4.0 * along * (1.0 - along);
-      if (up > uBlades[0].y * 4.0 + 0.12 || up < -0.12) { gl_FragColor = vec4(0.0); return; }
+      if (up > uBlades[0].y * 4.0 + 0.12 || up < -0.15) { gl_FragColor = vec4(0.0); return; }
     }
     // a hand's unevenness, and as the cloud melts holes torn along the wind
     p += 0.011 * vec2(noise(p * 7.0 + uSeed), noise(p * 7.0 - uSeed.yx));
@@ -234,7 +234,7 @@ const PAINT = /* glsl */ `
       // shader). Each is the same outline let down toward the foot, so what is left of the one under it
       // is a curly rim along the top, never broken. No head is drawn by itself: lit one by one they
       // were a heap of balls.
-      float middle = 0.5 * (uEnds[0].x + uEnds[0].y) - 0.05, blue = 1.0, shade = 1.0;
+      float middle = 0.5 * (uEnds[0].x + uEnds[0].y) - 0.05, blue = 1.0, shade = 1.0, foot = 1.0;
       float inBlue = middle + (p.x - middle) / 0.965, inShade = middle + (p.x - middle) / 0.92;
       for (int i = 0; i < ${PUFFS}; i++) {
         vec4 puff = uPuffs[i];
@@ -244,12 +244,17 @@ const PAINT = /* glsl */ `
           d = melt(d, length(p - puff.xy) - puff.z, 0.03);
           blue = melt(blue, length(vec2(inBlue - puff.x, up / uShare.x - puff.w)) - puff.z, 0.02);
           shade = melt(shade, length(vec2(inShade - puff.x, up / uShare.y - puff.w)) - puff.z, 0.02);
+        } else if (i >= ${PUFFS - FOOT}) {
+          // the wide arcs along the underside
+          foot = melt(foot, length(p - puff.xy) - puff.z, 0.012);
         } else {
           // the curls keep a fold between, and stay round in every layer; no two rims alike
           // (min: one with its middle under the foot is let down no further, or it came up over the rim)
           float own = fract(float(i) * 0.618 + uSeed.x * 0.37) - 0.5;
           float top = puff.w + puff.z, first = puff.z * (0.88 + 0.16 * own), second = puff.z * (0.84 - 0.3 * own);
-          d = melt(d, length(p - puff.xy) - puff.z, 0.01);
+          // (those beside the pile are half as high below as above: cut by the foot they had sharp corners)
+          bool beside = i < ${CORE + BESIDE} || i >= ${PUFFS - FOOT - BESIDE};
+          d = melt(d, length((p - puff.xy) * vec2(1.0, beside && p.y < puff.y ? 2.0 : 1.0)) - puff.z, 0.01);
           blue = melt(blue, length(vec2(p.x - mix(middle, puff.x, 0.965) - 0.02 * own, up - min(puff.w, uShare.x * top + 0.12 * puff.z - first))) - first, 0.006);
           shade = melt(shade, length(vec2(p.x - mix(middle, puff.x, 0.92) + 0.03 * own, up - min(puff.w, uShare.y * top + 0.12 * puff.z - second))) - second, 0.006);
         }
@@ -260,16 +265,25 @@ const PAINT = /* glsl */ `
       float inside = smoothstep(0.12, 0.3, s) * smoothstep(0.9, 0.6, s);
       blue = min(blue, max(side + 0.01, over - breadth * (mix(0.4, 0.75, inside) - 2.6 * (0.77 - uShare.x))));
       shade = min(shade, max(side + 0.02, over - breadth * (mix(-0.1, 0.3, inside) - 2.6 * (0.46 - uShare.y))));
-      // all of it stands on one flat underside: cut head by head, each left a lump there. Where
+      // (and all that hangs under the foot is shade, from a little over it, or between two puffs the white
+      // came down in slits; at the outer sides of the last puffs only from the foot)
+      shade = melt(shade, up - 0.025 + 0.5 * max(0.0, max(uEnds[1].y + 0.07 - p.x, p.x + 0.07 - uEnds[1].z)), 0.03);
+      float tailed = drawn * smoothstep(0.6, 0.85, s);
+      // the pile is cut level, and under it lies a low wave of wide arcs (of their circles only that much:
+      // a low cloud they would cover to its top; and none under a tail). Where
       // there is a tail it goes over into that, or the last head stood on a step
-      d = melt(-melt(-d, mix(up, over, drawn * smoothstep(0.6, 0.85, s)), 0.02), max(tail, -up - 0.15 * drawn), 0.02);
-      light = mix(1.0, 0.53, smoothstep(uBlur, -uBlur, blue));
+      d = melt(-melt(-d, mix(up, over, tailed), 0.02), max(tail, -up - 0.15 * drawn), 0.02);
+      d = melt(d, max(foot + 0.1 * tailed, up - min(0.05, 0.35 * min(p.x - uEnds[1].y, uEnds[1].z - p.x))), 0.02);
+      // (one all in the sun is lighter by a layer: what was the blue is its shade, and between that and
+      // the white lies a tone of its own)
+      float sunny = uShare.w;
+      light = mix(1.0, mix(0.53, 0.76, sunny), smoothstep(uBlur, -uBlur, blue));
       // (of the shade, 0.1; with some it goes down into the sky's very colour, 0, and the foot has no edge)
-      light = mix(light, 0.1 - 0.1 * uShare.z * smoothstep(uBlades[0].y * 2.6 * uShare.y, 0.0, up), smoothstep(uBlur, -uBlur, shade));
+      light = mix(light, mix(0.1 - 0.1 * uShare.z * smoothstep(uBlades[0].y * 2.6 * uShare.y, 0.0, up), 0.52, sunny), smoothstep(uBlur, -uBlur, shade));
       // a pale cloud is of one tone nearly
       light = mix(0.62, light, uBlades[0].w);
       // the bright edge is one, along the top of the white
-      rim = uBlades[0].w * smoothstep(-0.035, -0.004, d) * smoothstep(0.0, 0.02, blue);
+      rim = uBlades[0].w * smoothstep(-0.035, -0.004, d) * smoothstep(0.0, 0.02, blue) * smoothstep(-0.015, 0.015, up);
       // (solid to the foot: nothing behind it may be seen through)
       body = 1.0;
     } else {
@@ -307,13 +321,16 @@ function lightHeight(light: Lighting) {
   return THREE.MathUtils.lerp(THREE.MathUtils.smoothstep(sun, 0, 45), 0.4 + 0.6 * THREE.MathUtils.smoothstep(moon, 0, 45), THREE.MathUtils.smoothstep(-sun, 3, 14));
 }
 
+/** About every third heap by day is all in the sun (1), and some are halfway to it. */
+const inSun = (cloud: Cloud) => cloud.layer === WISPS ? 0 : THREE.MathUtils.smoothstep(cellHash(cloud.seed, 10, 0, 71), 0.5, 0.8);
+
 class CloudPainter {
   readonly target = new THREE.WebGLRenderTarget(COLUMNS * SLOT_W, ROWS * SLOT_H, { depthBuffer: false, generateMipmaps: false });
   private shape = cloudShape();
   private material = new THREE.ShaderMaterial({
     uniforms: {
       uPuffs: { value: this.shape.puffs }, uEnds: { value: this.shape.ends }, uBlades: { value: this.shape.blades }, uBase: { value: this.shape.base },
-      uSeed: { value: new THREE.Vector2() }, uWisp: { value: 0 }, uShare: { value: new THREE.Vector3() }, uBlur: { value: LAYER_SOFT },
+      uSeed: { value: new THREE.Vector2() }, uWisp: { value: 0 }, uShare: { value: new THREE.Vector4() }, uBlur: { value: LAYER_SOFT },
     },
     vertexShader: 'varying vec2 vAt; void main() { vAt = position.xy * vec2(1.0, 0.5); gl_Position = vec4(position.xy, 0.0, 1.0); }',
     fragmentShader: PAINT,
@@ -325,8 +342,8 @@ class CloudPainter {
 
   constructor() { this.quad.frustumCulled = false; this.scene.add(this.quad); this.target.scissorTest = true; }
 
-  /** `high` 0 … 1: how high the light stands (lightHeight) */
-  paint(renderer: THREE.WebGLRenderer, clouds: { cloud: Cloud; slot: number }[], seconds: number, high: number) {
+  /** `high` 0 … 1: how high the light stands (lightHeight); `sun` 0 … 1: how brightly the sun shines on them */
+  paint(renderer: THREE.WebGLRenderer, clouds: { cloud: Cloud; slot: number }[], seconds: number, high: number, sun: number) {
     if (!clouds.length) return;
     const bound = renderer.getRenderTarget(), autoClear = renderer.autoClear;
     renderer.autoClear = false;
@@ -341,7 +358,8 @@ class CloudPainter {
         // side and under it: more white and blue, less shade. And no two clouds quite alike
         this.material.uniforms.uShare.value.set(0.67 + 0.1 * high + 0.06 * (cellHash(cloud.seed, 7, 0, 71) - 0.5), 0.26 + 0.2 * high + 0.1 * (cellHash(cloud.seed, 8, 0, 71) - 0.5),
           // (and with some the shade has no foot)
-          THREE.MathUtils.smoothstep(cellHash(cloud.seed, 9, 0, 71), 0.5, 0.65));
+          THREE.MathUtils.smoothstep(cellHash(cloud.seed, 9, 0, 71), 0.5, 0.65),
+          sun * inSun(cloud));
         this.material.uniforms.uSeed.value.set(cloud.seed % 211, cloud.seed % 173);
         const x = slot % COLUMNS * SLOT_W, y = Math.floor(slot / COLUMNS) * SLOT_H;
         this.target.viewport.set(x, y, SLOT_W, SLOT_H);
@@ -365,6 +383,7 @@ function cloudCards(picture: THREE.Texture) {
   geometry.setIndex(strip.index);
   for (const name of ['aMiddle', 'aAcross', 'aUp']) geometry.setAttribute(name, new THREE.InstancedBufferAttribute(new Float32Array(SLOTS * 3), 3).setUsage(THREE.DynamicDrawUsage));
   // slot's column and row, strength, 1 for a wisp (its aAcross.x: half its length, aUp.x: half its breadth)
+  geometry.setAttribute('aSun', new THREE.InstancedBufferAttribute(new Float32Array(SLOTS), 1).setUsage(THREE.DynamicDrawUsage));
   geometry.setAttribute('aSlot', new THREE.InstancedBufferAttribute(new Float32Array(SLOTS * 4), 4).setUsage(THREE.DynamicDrawUsage));
   geometry.instanceCount = 0;
   const mesh = new THREE.Mesh(geometry, new THREE.ShaderMaterial({
@@ -382,11 +401,12 @@ function cloudCards(picture: THREE.Texture) {
       attribute vec3 aAcross;
       attribute vec3 aUp;
       attribute vec4 aSlot;
+      attribute float aSun;   // 1: all in the sun
       uniform vec3 uEye;
       uniform vec2 uWind;     // the way the wisps' wind blows: east, north
       varying vec3 vRay;
       varying vec2 vUv;
-      varying vec2 vKind;
+      varying vec3 vKind;
       // a point of a wisp: along the oval of the flow that goes through its middle (FLOW_FOCUS)
       vec3 onFlow(vec2 at) {
         vec2 plan = vec2(aMiddle.x * uWind.x - aMiddle.z * uWind.y, -aMiddle.x * uWind.y - aMiddle.z * uWind.x);
@@ -404,7 +424,7 @@ function cloudCards(picture: THREE.Texture) {
       void main() {
         vRay = aSlot.w > 0.5 ? onFlow(position.xy) : aMiddle + position.x * aAcross + position.y * aUp;
         vUv = (aSlot.xy + position.xy * 0.498 + 0.5) / vec2(${COLUMNS}.0, ${ROWS}.0);
-        vKind = aSlot.zw;
+        vKind = vec3(aSlot.zw, aSun);
         gl_Position = projectionMatrix * viewMatrix * vec4(uEye + vRay * 0.1, 1.0);
         // behind everything, and never cut by the far plane
         gl_Position.z = 0.0;
@@ -413,7 +433,7 @@ function cloudCards(picture: THREE.Texture) {
     fragmentShader: /* glsl */ `
       varying vec3 vRay;
       varying vec2 vUv;
-      varying vec2 vKind;
+      varying vec3 vKind;
       uniform sampler2D uPicture;
       uniform vec2 uSoft;
       uniform vec2 uThrough;
@@ -443,7 +463,11 @@ function cloudCards(picture: THREE.Texture) {
         vec3 behind = skyLight(ray);
         // the shade is the sky's own colour at any hour, only a touch lighter: in the very colour of the
         // sky the cloud was an empty arch
-        vec3 color = mix(behind, uLit, c.g < 0.1 ? uTint * c.g * 10.0 : mix(uTint, 1.0, (c.g - 0.1) / 0.9)) + uRim * c.b + uBehind * (toward * thin + toward * toward * toward * 0.35);
+        vec3 color = mix(behind, uLit, c.g < 0.1 ? uTint * c.g * 10.0 : mix(uTint, 1.0, (c.g - 0.1) / 0.9));
+        // one all in the sun goes from white to a clear light blue: the cream of the light and the blue of the
+        // sky mixed half and half are grey, like steel
+        color = mix(color, uLit * mix(vec3(0.42, 0.7, 1.36), vec3(1.15, 1.22, 1.34), clamp((c.g - 0.52) / 0.48, 0.0, 1.0)), vKind.z);
+        color += uRim * c.b + uBehind * (toward * thin + toward * toward * toward * 0.35);
         // the far ones stand in the same haze as the houses
         color = mix(behind, color, 0.45 + 0.55 * smoothstep(0.05, 0.3, ray.y));
         // the bright things behind it go under sooner than the sky they stand in
@@ -529,8 +553,10 @@ export class Clouds {
     }
     look.x = x; look.y = y; look.seconds = seconds;
     const shown = [...this.inView(look.wisps, WISPS.most, view), ...this.inView(look.heaps, HEAPS.most, view)];
-    this.paint(view.renderer, shown, seconds, lightHeight(light));
-    this.place(shown);
+    // (how brightly the sun shines on them: not at all while it is low)
+    const sun = THREE.MathUtils.smoothstep(light.sunPos.altitude * 180 / Math.PI, 4, 20);
+    this.paint(view.renderer, shown, seconds, lightHeight(light), sun);
+    this.place(shown, sun);
     this.mesh.material.uniforms.uEye.value.copy(view.eye);
     this.colour(light);
   }
@@ -549,7 +575,7 @@ export class Clouds {
       .reverse();
   }
 
-  private paint(renderer: THREE.WebGLRenderer, shown: Cloud[], seconds: number, high: number) {
+  private paint(renderer: THREE.WebGLRenderer, shown: Cloud[], seconds: number, high: number, sun: number) {
     const fresh: { cloud: Cloud; slot: number }[] = [], stale: { cloud: Cloud; held: Held }[] = [];
     for (const cloud of shown) { const held = this.held.get(cloud.key); if (held) held.used = this.frame; }
     for (const cloud of shown) {
@@ -567,7 +593,7 @@ export class Clouds {
     const waited = stale.length ? Math.abs(seconds - stale[0].held.painted) : 0;
     stale.length = Math.min(stale.length, waited > STALE * 3 ? OLD_A_FRAME : 1);
     for (const { cloud, held } of stale) { held.painted = seconds; held.near = cloud.near; fresh.push({ cloud, slot: held.slot }); }
-    this.painter.paint(renderer, fresh, seconds, high);
+    this.painter.paint(renderer, fresh, seconds, high, sun);
   }
 
   /** The picture longest out of sight. */
@@ -580,8 +606,8 @@ export class Clouds {
     return slot;
   }
 
-  private place(shown: Cloud[]) {
-    const { aMiddle, aAcross, aUp, aSlot } = this.mesh.geometry.attributes as Record<string, THREE.InstancedBufferAttribute>;
+  private place(shown: Cloud[], sun: number) {
+    const { aMiddle, aAcross, aUp, aSlot, aSun } = this.mesh.geometry.attributes as Record<string, THREE.InstancedBufferAttribute>;
     let n = 0;
     for (const cloud of shown) {
       const held = this.held.get(cloud.key);
@@ -606,11 +632,12 @@ export class Clouds {
       aAcross.setXYZ(n, across.x, across.y, across.z);
       aUp.setXYZ(n, up.x, up.y, up.z);
       aSlot.setXYZW(n, held.slot % COLUMNS, Math.floor(held.slot / COLUMNS), cloud.strength, cloud.layer === WISPS ? 1 : 0);
+      aSun.setX(n, sun * inSun(cloud));
       n++;
     }
     this.mesh.geometry.instanceCount = n;
     this.mesh.visible = n > 0;
-    for (const attribute of [aMiddle, aAcross, aUp, aSlot]) { attribute.clearUpdateRanges(); attribute.addUpdateRange(0, n * attribute.itemSize); attribute.needsUpdate = true; }
+    for (const attribute of [aMiddle, aAcross, aUp, aSlot, aSun]) { attribute.clearUpdateRanges(); attribute.addUpdateRange(0, n * attribute.itemSize); attribute.needsUpdate = true; }
   }
 
   private grey = new THREE.Color();

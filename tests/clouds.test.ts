@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cloudCover } from '../src/world3d/cloudCover.ts';
-import { cloudShape, CORE, heapShape, PUFFS } from '../src/world3d/map/cloudShape.ts';
+import { cloudShape, CORE, FOOT, heapShape, PUFFS } from '../src/world3d/map/cloudShape.ts';
 import { CloudClock, cloudsAround } from '../src/world3d/map/clouds.ts';
 
 const winter = new Date('2026-12-17T12:00:00Z');
@@ -60,15 +60,23 @@ test('a cloud has an edge of foam: the curls stand side by side with no gap, and
   for (let seed = 1; seed < 200; seed++) for (const [age, near] of [[0.05, 0], [0.5, 0], [0.5, 0.5], [0.9, 0]]) {
     heapShape(shape, seed * 7919, 1797470000 + seed * 137, age, seed % 11 / 10, near);
     const { puffs, base, blades } = shape;
-    for (let i = CORE + 1; i < PUFFS; i++) {
+    const over = (x: number, y: number) => { const s = (x + 1) / 2; return y - base.x - base.y * s - base.z * 4 * s * (1 - s); };
+    for (let i = CORE + 1; i < PUFFS - FOOT; i++) {
       const a = puffs[i - 1], b = puffs[i];
       assert.ok(Math.hypot(a.x - b.x, a.y - b.y) < (a.z + b.z) * 0.97, `cloud ${seed} at ${age}: a gap before curl ${i}`);
     }
     // (the painter leaves out what is higher over the base than this: see PAINT)
-    for (const { x, y, z } of puffs) {
+    for (const { x, y, z } of puffs.slice(0, PUFFS - FOOT)) {
       assert.ok(Math.abs(x) + z < 0.97, `cloud ${seed} at ${age}: a puff over the picture's edge, ${x} ± ${z}`);
-      const s = (x + 1) / 2, up = y + z - base.x - base.y * s - base.z * 4 * s * (1 - s);
+      const up = over(x, y + z);
       assert.ok(up < blades[0].y * 4 + 0.06, `cloud ${seed} at ${age}: a head cut off at ${up}`);
+    }
+    // the underside: wide low arcs, each going on where the one before it ends, and none cut off below
+    for (let i = PUFFS - FOOT; i < PUFFS; i++) {
+      const { x, y, z } = puffs[i], low = -over(x, y - z);
+      assert.ok(low > 0 && low < 0.08, `cloud ${seed} at ${age}: arc ${i} hangs ${low} under the foot`);
+      const next = puffs[i + 1];
+      if (next) assert.ok(z + next.z > Math.hypot(next.x - x, next.y - y) * 1.02, `cloud ${seed} at ${age}: a gap after arc ${i}`);
     }
   }
 });

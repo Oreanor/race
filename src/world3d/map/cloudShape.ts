@@ -8,12 +8,14 @@ import { cellHash } from '../cloudCover.ts';
 //
 // The drawing is 2 wide and 1 high: x −1 … 1 (the tail to the right), y −½ … ½.
 
-export const PUFFS = 22;
+/** the large arcs along the underside, the last in the list */
+export const FOOT = 6;
+export const PUFFS = 22 + FOOT;
 export const STROKES = 8;
 /** the large heads, the first in the list: they give the cloud its outline; the rest are the curls along it */
 export const CORE = 6;
 /** so many puffs lie beside the pile on either side, each smaller than the last */
-const BESIDE = 3;
+export const BESIDE = 3;
 /** the outline the curls are strung on: x, y, how far along */
 const STEPS = 40, PATH = Array.from({ length: STEPS + 1 }, () => new THREE.Vector3());
 /** how far a tail runs on behind the last curl: a short one, a long thin tail read as a high wisp crossing in front */
@@ -22,7 +24,7 @@ const TAIL = 0.2;
 /** What is drawn. A puff: x, y, radius, how high its middle is over the base. A stroke: a blade from `ends.x` to `ends.y`, see strokeAt in clouds.ts. */
 export type CloudShape = {
   puffs: THREE.Vector4[];
-  /** x from, x to, y at the start, how much it climbs to its end (a heap's second, x: 0 a round pile … 1 drawn out into a tail) */
+  /** x from, x to, y at the start, how much it climbs to its end (a heap's second: x 0 a round pile … 1 drawn out into a tail, y and z how far its puffs reach to the left and right) */
   ends: THREE.Vector4[];
   /** bend, half width, where it is widest (0 … 1), opacity (< 0: cut out of the others; a heap's first, its body: how clearly its tones are told apart) */
   blades: THREE.Vector4[];
@@ -84,7 +86,7 @@ export function heapShape(out: CloudShape, seed: number, seconds: number, age: n
 
   // Beside the pile, down on the foot, lie smaller puffs and still smaller ones, the last of them small
   // but round: without them the pile was a loaf, and run out to a point it was a spindle
-  const first = CORE + BESIDE, last = PUFFS - BESIDE;
+  const first = CORE + BESIDE, last = PUFFS - FOOT - BESIDE;
   // (melting, they draw back into the pile before the rest: torn off it they were three dots in the sky)
   const kept = 1 - 0.8 * smooth(0.1, 0.7, melted);
   let ahead = front;
@@ -135,8 +137,22 @@ export function heapShape(out: CloudShape, seed: number, seconds: number, age: n
     curl.z = Math.max(r, apart * 1.06 - before.z, Math.min(r * 1.4, apart * 1.5 - before.z));
     if (i === last - 1) { const next = out.puffs[last]; curl.z = Math.max(curl.z, Math.hypot(curl.x - next.x, curl.y - next.y) * 1.06 - next.z); }
   }
+  // The underside is level as a whole, but not cut: a few wide arcs of large circles lie along it from
+  // one end puff to the other, a low wave. (Round curls made a fringe of balls there.)
+  const left = out.puffs[CORE].x, right = out.puffs[PUFFS - FOOT - 1].x;
+  let sum = 0, done = 0, x = left;
+  for (let i = 0; i < FOOT; i++) sum += 0.7 + 0.6 * rnd(i, 23);
+  for (let i = 0; i < FOOT; i++) {
+    done += 0.7 + 0.6 * rnd(i, 23);
+    // (the joints shift, so two arcs always meet)
+    const to = left + (right - left) * done / sum + (i < FOOT - 1 ? 0.008 * wave(seconds, 900 + 700 * rnd(i, 26), rnd(i, 27)) : 0);
+    const half = (to - x) / 2, middle = x + half, hang = half * (0.24 + 0.12 * rnd(i, 28)), r = (half * half + hang * hang) / (2 * hang);
+    out.puffs[PUFFS - FOOT + i].set(middle, baseAt(middle) - hang + r, r, 0);
+    x = to;
+  }
+
   // (the painter draws the outline again for the blue and for the shade, let down toward the base)
-  for (const puff of out.puffs) puff.w = puff.y - baseAt(puff.x);
+  for (let i = 0; i < PUFFS - FOOT; i++) { const puff = out.puffs[i]; puff.w = puff.y - baseAt(puff.x); }
 
   // the body, from behind the heads to the tip of the tail: a hill as wide as the cloud, highest under
   // the peak, so that every head swells out of it and none sits on it like a ball
@@ -146,7 +162,8 @@ export function heapShape(out: CloudShape, seed: number, seconds: number, age: n
   // (along the base: its climb and sag over the body's own length)
   out.ends[0].set(start, end, baseAt(start), baseAt(end) - baseAt(start) + 0.01);
   out.blades[0].set(-sag * 4 * reach * reach + thick * 2.6, thick, (peak - start) / (end - start), firm);
-  out.ends[1].set(drawn, 0, 0, 0);
+  const l = out.puffs[CORE], e = out.puffs[PUFFS - FOOT - 1];
+  out.ends[1].set(drawn, l.x - l.z, e.x + e.z, 0);
   return out;
 }
 
