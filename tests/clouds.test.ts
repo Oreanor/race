@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cloudCover } from '../src/world3d/cloudCover.ts';
-import { cloudShape, heapShape, PUFFS } from '../src/world3d/map/cloudShape.ts';
+import { cloudShape, CORE, heapShape, PUFFS } from '../src/world3d/map/cloudShape.ts';
 import { CloudClock, cloudsAround } from '../src/world3d/map/clouds.ts';
 
 const winter = new Date('2026-12-17T12:00:00Z');
@@ -52,6 +52,24 @@ test('a cloud boils puff by puff and never jumps', () => {
     heapShape(a, seed, 1797470000, 0.5, 0.7); heapShape(b, seed, 1797470300, 0.5, 0.7);
     const grew = a.puffs.filter((p, i) => b.puffs[i].z > p.z + 1e-4).length, shrank = a.puffs.filter((p, i) => b.puffs[i].z < p.z - 1e-4).length;
     assert.ok(grew > 2 && shrank > 2, `each its own way: ${grew} grew, ${shrank} shrank`);
+  }
+});
+
+test('a cloud has an edge of foam: the curls stand side by side with no gap, and all of it within what is painted', () => {
+  const shape = cloudShape();
+  for (let seed = 1; seed < 200; seed++) for (const [age, near] of [[0.05, 0], [0.5, 0], [0.5, 0.5], [0.9, 0]]) {
+    heapShape(shape, seed * 7919, 1797470000 + seed * 137, age, seed % 11 / 10, near);
+    const { puffs, base, blades } = shape;
+    for (let i = CORE + 1; i < PUFFS; i++) {
+      const a = puffs[i - 1], b = puffs[i];
+      assert.ok(Math.hypot(a.x - b.x, a.y - b.y) < (a.z + b.z) * 0.97, `cloud ${seed} at ${age}: a gap before curl ${i}`);
+    }
+    // (the painter leaves out what is higher over the base than this: see PAINT)
+    for (const { x, y, z } of puffs) {
+      assert.ok(Math.abs(x) + z < 0.97, `cloud ${seed} at ${age}: a puff over the picture's edge, ${x} ± ${z}`);
+      const s = (x + 1) / 2, up = y + z - base.x - base.y * s - base.z * 4 * s * (1 - s);
+      assert.ok(up < blades[0].y * 4 + 0.06, `cloud ${seed} at ${age}: a head cut off at ${up}`);
+    }
   }
 });
 
