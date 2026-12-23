@@ -30,7 +30,8 @@ const COUNT = 30;
 /** players closer than this share one driver */
 const LEAD_RANGE = 1500;
 /** new cars appear this far away (m), out of the way */
-const SPAWN = { min: 160, max: 520 };
+// the way on is planned by the traffic's own share of a frame: at once it held one for 10-35 ms
+const SPAWN = { min: 160, max: 520, routeLater: true };
 /** cars farther than this (m) are moved every third frame */
 const FAR_STEP = 350;
 /** a car this far behind is dropped for a new one nearby (m) */
@@ -48,6 +49,7 @@ const TOP_SPEED = 14;
 const PARK_KEEP = 900;
 const PARK_NEAR = 250;
 const PARK_MAX = 24;
+const PARK_A_FRAME = 2;
 /** a parked car this far behind us (m) gives its place to one ahead */
 const PARK_BEHIND = 150;
 /** new parked cars no farther than this (m) */
@@ -138,6 +140,8 @@ export class SharedTraffic {
   private sentAt = 0;
   private sentCars = false;
   private parked: Parked[] = [];
+  /** spots chosen whose cars are still to come, a couple a frame: a street's worth at once held it for 0.1-0.15 s */
+  private toPark: Parked[] = [];
   /** spots that had a car which got hijacked or wrecked (they stay empty while we are around) */
   private spent = new Map<string, Position>();
   private parkAt = 0;
@@ -409,13 +413,18 @@ export class SharedTraffic {
 
   /** Once a frame: drive or follow, and the cars to show as targets. */
   update(dt: number, now: number): TargetVehicle[] {
-    if (!this.host.driving()) { this.driven = []; this.parked = []; this.parkedOnce = false; this.seen.clear(); return []; }
+    if (!this.host.driving()) { this.driven = []; this.parked = []; this.toPark = []; this.parkedOnce = false; this.seen.clear(); return []; }
     if (this.leading()) {
+      const first = !this.driven.length && !this.parkedOnce;
       this.drive(dt, now);
+      // the first cars on the road and the first at the kerbs not in one frame
+      if (first && this.driven.length) this.parkAt = now + 100;
       this.park(now);
+      this.parked.push(...this.toPark.splice(0, PARK_A_FRAME));
     } else {
       this.driven = [];
       this.parked = [];
+      this.toPark = [];
       this.parkedOnce = false;
     }
     this.broadcast(now);
@@ -433,6 +442,7 @@ export class SharedTraffic {
     const here = this.host.vehicle.position;
     // the kerb is walked again only after 40 m on (or 3 s): standing still it changes nothing
     if (this.parkedFrom && metersBetween(this.parkedFrom, here) < 40 && now - this.parkedWhen < 3000) return;
+    this.parked.push(...this.toPark.splice(0));
     this.parkedFrom = [...here] as Position;
     this.parkedWhen = now;
     const me = this.host.myId() ?? 'me';
@@ -469,7 +479,7 @@ export class SharedTraffic {
     }
     const near = this.parkedOnce ? PARK_NEAR : 30;
     const add = (spot: string, position: Position, heading: number) => {
-      if (this.parked.length >= PARK_MAX || used.has(spot) || this.spent.has(spot)) return;
+      if (this.parked.length + this.toPark.length >= PARK_MAX || used.has(spot) || this.spent.has(spot)) return;
       const d = metersBetween(position, here);
       if (d < near || d > PARK_FAR) return;
       if (!this.host.canPark(position, heading) || nearPad(position)) return;
@@ -478,7 +488,7 @@ export class SharedTraffic {
       const choices = carsConfig.filter((car) => !NOT_PARKED.has(car.id) && SERVICE_IDS.has(car.id) === service);
       const car = service ? choices[Math.floor(pick * 3 * choices.length)] ?? carsConfig[0] : commonCar(choices, (pick - 1 / 3) * 1.5);
       used.add(spot);
-      this.parked.push({ id: `${me}:k${this.serial++}`, spot, car, controller: new VehicleController(position, heading * 180 / Math.PI) });
+      this.toPark.push({ id: `${me}:k${this.serial++}`, spot, car, controller: new VehicleController(position, heading * 180 / Math.PI) });
     };
     // jets and tanks on the military bases: always there, in groups
     const standing: Position[] = this.parked.filter((p) => p.plane).map((p) => p.controller.position);
@@ -513,7 +523,7 @@ export class SharedTraffic {
     }
     spots.sort((a, b) => a.score - b.score);
     for (const { spot } of spots) {
-      if (this.parked.length >= PARK_MAX) break;
+      if (this.parked.length + this.toPark.length >= PARK_MAX) break;
       // a narrow street: the kerb is nearer the middle (else the spot lands in a house)
       let position = spot.position;
       for (const pull of [1, 3.4 / 4.4, 2.8 / 4.4]) {
@@ -523,7 +533,7 @@ export class SharedTraffic {
       add(spot.id, position, spot.heading);
     }
     // parking lots: two or three in a row
-    if (this.parked.length >= PARK_MAX) return;
+    if (this.parked.length + this.toPark.length >= PARK_MAX) return;
     this.host.lots().forEach((lot, n) => {
       const count = 2 + Math.floor(spotHash(`${lot[0].toFixed(5)}:${lot[1].toFixed(5)}`) * 2);
       for (let k = 0; k < count; k++) {

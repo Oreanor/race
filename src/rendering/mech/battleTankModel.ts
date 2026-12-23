@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { BATTLE_TANK_CANNON, BATTLE_TANK_ID, resolveLoadout, trackedOf } from '@/game/mech/MechSpec';
 import { cityHaze } from '../cityHaze.ts';
 import { registerMarkings, type Insignia } from '../vehicleLayer/garagePaint.ts';
+import { blankMark, paintedMark, printMarks, wearMark } from '../vehicleLayer/paintedMark.ts';
 import { drawArmyInsignia, isInsignia, type InsigniaKey } from '../vehicleLayer/insignia.ts';
 import { headlampBeam } from '../effects/headlampBeam.ts';
 import type { MechModel } from './mechModel.ts';
@@ -41,10 +42,90 @@ const file = 'battleTank' as const;
 export const battleTankParts = () => sculptureParts(file);
 export const loadBattleTankParts = (read?: () => Promise<ArrayBuffer>) => loadSculptureParts(file, read);
 
+const marksOf = new WeakMap<THREE.BufferGeometry, THREE.Matrix4[]>();
+
+/**
+ * Where the army's markings go, one on each side of the turret, on the outermost flat stretch of its wall: a
+ * grid of heights and lengths finds the wall (antennas and the gun stretch the box well above it), the
+ * points facing out within a little of the outermost make the patch, the marking over its middle.
+ * Found once: every tank wears the same turret, and the search by rays stopped the game for most of
+ * a second for each tank that came into a fight. Now each triangle marks the grid points it covers.
+ */
+export function turretMarks(geometry: THREE.BufferGeometry): THREE.Matrix4[] {
+  const known = marksOf.get(geometry);
+  if (known) return known;
+  if (!geometry.boundingBox) geometry.computeBoundingBox();
+  const box = geometry.boundingBox!;
+  const position = geometry.getAttribute('position'), index = geometry.getIndex();
+  const count = index?.count ?? position.count;
+  const STEPS = 28;
+  type Hit = { x: number; normal: THREE.Vector3 };
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  /** calls `hit` for every point (y, z) of a grid that a triangle covers, seen along x */
+  const cast = (ys: number[], zs: number[], hit: (at: number, x: number) => void) => {
+    const first = (list: number[], value: number) => { let i = 0; while (i < list.length && list[i] < value) i++; return i; };
+    for (let i = 0; i < count; i += 3) {
+      a.fromBufferAttribute(position, index ? index.getX(i) : i);
+      b.fromBufferAttribute(position, index ? index.getX(i + 1) : i + 1);
+      c.fromBufferAttribute(position, index ? index.getX(i + 2) : i + 2);
+      const area = (b.y - a.y) * (c.z - a.z) - (b.z - a.z) * (c.y - a.y);
+      if (Math.abs(area) < 1e-12) continue;
+      const top = Math.max(a.y, b.y, c.y), far = Math.max(a.z, b.z, c.z);
+      for (let m = first(ys, Math.min(a.y, b.y, c.y)); m < ys.length && ys[m] <= top; m++) {
+        for (let n = first(zs, Math.min(a.z, b.z, c.z)); n < zs.length && zs[n] <= far; n++) {
+          const y = ys[m] - a.y, z = zs[n] - a.z;
+          const u = (y * (c.z - a.z) - z * (c.y - a.y)) / area, v = ((b.y - a.y) * z - (b.z - a.z) * y) / area;
+          if (u < 0 || v < 0 || u + v > 1) continue;
+          hit(m * zs.length + n, a.x + (b.x - a.x) * u + (c.x - a.x) * v);
+        }
+      }
+    }
+  };
+  /** what is met first from either side at every point of the grid */
+  const outermost = (ys: number[], zs: number[]) => {
+    const sides: Map<number, Hit>[] = [new Map(), new Map()];
+    cast(ys, zs, (at, x) => {
+      for (const [k, side] of [-1, 1].entries()) {
+        const best = sides[k].get(at);
+        if (best && best.x * side >= x * side) continue;
+        const normal = new THREE.Vector3().subVectors(c, b).cross(new THREE.Vector3().subVectors(a, b)).normalize();
+        if (normal.x * side < 0) normal.negate();
+        sides[k].set(at, { x, normal });
+      }
+    });
+    return sides;
+  };
+  const steps = (from: number, to: number) => Array.from({ length: STEPS + 1 }, (_, i) => from + (to - from) * i / STEPS);
+  const gridY = steps(box.min.y, box.max.y), gridZ = steps(box.min.z, box.max.z);
+  const seen = outermost(gridY, gridZ);
+  const marks: THREE.Matrix4[] = [];
+  for (const [k, side] of [-1, 1].entries()) {
+    const hits = [...seen[k]].filter(([, hit]) => Math.abs(hit.normal.x) > 0.75);
+    if (!hits.length) continue;
+    const out = Math.max(...hits.map(([, hit]) => hit.x * side));
+    const wall = hits.filter(([, hit]) => hit.x * side >= out - 0.12);
+    const ys = wall.map(([at]) => gridY[Math.floor(at / gridZ.length)]), zs = wall.map(([at]) => gridZ[at % gridZ.length]);
+    const midY = (Math.min(...ys) + Math.max(...ys)) / 2, midZ = (Math.min(...zs) + Math.max(...zs)) / 2;
+    const size = Math.min(Math.max(...ys) - Math.min(...ys), (Math.max(...zs) - Math.min(...zs)) * 0.5) * 0.85;
+    if (size <= 0) continue;
+    // on the wall itself, by its nearest point: the middle may fall into the joint between two plates,
+    // whose edge looks down (the starboard star lay on it, and was not to be seen)
+    const off = (at: number) => Math.hypot(gridY[Math.floor(at / gridZ.length)] - midY, gridZ[at % gridZ.length] - midZ);
+    const [, { x, normal }] = wall.reduce((best, hit) => off(hit[0]) < off(best[0]) ? hit : best);
+    const top = new THREE.Vector3(0, 1, 0).addScaledVector(normal, -normal.y).normalize();
+    const across = new THREE.Vector3().crossVectors(top, normal);
+    marks.push(new THREE.Matrix4().makeBasis(across, top, normal).scale(new THREE.Vector3(size, size, 1))
+      .setPosition(new THREE.Vector3(x, midY, midZ)));
+  }
+  marksOf.set(geometry, marks);
+  return marks;
+}
+
 /** The battle tank, painted `paint` (`accent`: the team's trim in a battle; the sculpture keeps its own colours). */
 export function buildBattleTank(paint: string, _accent?: string): MechModel {
   const build = { ...resolveLoadout({ paint, arms: 'laser', shoulders: 'rk6' }), arms: BATTLE_TANK_CANNON };
   const mats = walkerMaterials();
+  const mark = blankMark();
   const root = new THREE.Group();
   root.name = 'car-model';
   const group = (name: string, parent: THREE.Object3D, at?: THREE.Vector3) => {
@@ -87,10 +168,15 @@ export function buildBattleTank(paint: string, _accent?: string): MechModel {
 
   const dress = (parts: WalkerParts) => {
     const skin = walkerSkin(parts, false);
+    paintedMark(skin[0], mark);
     const wear = (bone: THREE.Object3D, name: string) => {
       const part = parts.parts.get(name);
       if (!part) throw new Error(`battle tank model has no ${name}`);
-      const mesh = new THREE.Mesh(part.geometry, skin);
+      // The army's marking is printed into the turret, on both its faces, once for all tanks. The other
+      // parts have the same corners' places, off the picture: a crowd's tanks are merged into one mesh.
+      const { geometry } = part;
+      if (!geometry.hasAttribute('aMark')) printMarks(geometry, name === 'turret' ? turretMarks(geometry) : [], 0.2);
+      const mesh = new THREE.Mesh(geometry, skin);
       mesh.name = name;
       mesh.userData.shared = true;
       mesh.castShadow = true;
@@ -100,74 +186,20 @@ export function buildBattleTank(paint: string, _accent?: string): MechModel {
     };
     pelvis.position.copy(wear(body, 'hull')['mount-turret']);
     const at = wear(cabin, 'turret');
-    markTurret(markings, parts.parts.get('turret')!.geometry);
     cannonMount.position.copy(at['mount-cannon']);
     roofGun.position.copy(at['mount-roof-gun']);
     muzzle.position.copy(wear(arm, 'cannon').muzzle);
     roofMuzzle.position.copy(wear(roofGun, 'roof-gun').muzzle);
     run = runningGear(body, parts.extras.gear as GearCut);
   };
-  // the army's marking on both faces of the turret, turning with it
-  const markings = new THREE.Group();
-  markings.visible = false;
-  cabin.add(markings);
-  const markingMaterial = cityHaze(new THREE.MeshPhongMaterial({
-    transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, shininess: 20,
-  }));
   const insignia: Insignia = {
     key: undefined,
     army: true,
     set(key) {
       const shown = isInsignia(key) ? key : undefined;
       insignia.key = shown;
-      markings.visible = !!shown;
-      if (shown && markingMaterial.map !== armyTexture(shown)) {
-        markingMaterial.map = armyTexture(shown);
-        markingMaterial.needsUpdate = true;
-      }
+      wearMark(mark, shown && armyTexture(shown));
     },
-  };
-  /**
-   * A decal on each side of the turret, on the outermost flat stretch of its wall: rays across a grid
-   * of heights and lengths find the wall (antennas and the gun stretch the box well above it), the
-   * points facing out within a little of the outermost make the patch, the decal at its middle.
-   */
-  const markTurret = (into: THREE.Group, geometry: THREE.BufferGeometry) => {
-    geometry.computeBoundingBox();
-    const box = geometry.boundingBox!;
-    const probe = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
-    const caster = new THREE.Raycaster();
-    const quad = new THREE.PlaneGeometry(1, 1);
-    const STEPS = 28;
-    for (const side of [-1, 1]) {
-      const hits: { point: THREE.Vector3; normal: THREE.Vector3 }[] = [];
-      for (let i = 0; i <= STEPS; i++) for (let k = 0; k <= STEPS; k++) {
-        const y = box.min.y + (box.max.y - box.min.y) * i / STEPS, z = box.min.z + (box.max.z - box.min.z) * k / STEPS;
-        caster.set(new THREE.Vector3(side * (Math.abs(box.max.x) + Math.abs(box.min.x) + 1), y, z), new THREE.Vector3(-side, 0, 0));
-        const hit = caster.intersectObject(probe, false)[0];
-        if (!hit?.face) continue;
-        const normal = hit.face.normal.clone();
-        if (normal.dot(caster.ray.direction) > 0) normal.negate();
-        if (Math.abs(normal.x) > 0.75) hits.push({ point: hit.point, normal });
-      }
-      if (!hits.length) continue;
-      const out = Math.max(...hits.map(h => h.point.x * side));
-      const wall = hits.filter(h => h.point.x * side >= out - 0.12);
-      const ys = wall.map(h => h.point.y), zs = wall.map(h => h.point.z);
-      const mid = new THREE.Vector3(0, (Math.min(...ys) + Math.max(...ys)) / 2, (Math.min(...zs) + Math.max(...zs)) / 2);
-      const size = Math.min(Math.max(...ys) - Math.min(...ys), (Math.max(...zs) - Math.min(...zs)) * 0.5) * 0.85;
-      caster.set(new THREE.Vector3(side * (Math.abs(box.max.x) + Math.abs(box.min.x) + 1), mid.y, mid.z), new THREE.Vector3(-side, 0, 0));
-      const hit = caster.intersectObject(probe, false)[0];
-      if (!hit?.face || size <= 0) continue;
-      const normal = hit.face.normal.clone();
-      if (normal.dot(caster.ray.direction) > 0) normal.negate();
-      const top = new THREE.Vector3(0, 1, 0).addScaledVector(normal, -normal.y).normalize();
-      const across = new THREE.Vector3().crossVectors(top, normal);
-      const decal = new THREE.Mesh(quad, markingMaterial);
-      decal.matrixAutoUpdate = false;
-      decal.matrix.makeBasis(across, top, normal).scale(new THREE.Vector3(size, size, 1)).setPosition(hit.point.addScaledVector(normal, 0.01));
-      into.add(decal);
-    }
   };
   registerMarkings(root, insignia, new THREE.Color(paint));
 

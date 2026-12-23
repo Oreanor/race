@@ -74,3 +74,26 @@ test('contact is fixed across camera travel, tile joins, unloading and origin ch
   map.update(eye, 70, 1, [east]);
   assert.equal(map.center.z, 0);
 });
+
+test('moved on with the drive, the patch is the same as drawn anew', () => {
+  let seed = 7;
+  const random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+  const coords = [], ringStart = [0], buildingStart = [0], heights = [], bases = [], bounds = [];
+  for (let b = 0; b < 160; b++) {
+    const x = 20 + random() * 460, z = 20 + random() * 460, w = 4 + random() * 20, d = 4 + random() * 20, skew = random() * 6;
+    coords.push(x, z, x + w, z + skew, x + w - skew, z + d, x, z + d);
+    ringStart.push(coords.length / 2); buildingStart.push(b + 1); heights.push(9); bases.push(0); bounds.push(x, z, x + w, z + d);
+  }
+  const tile = source();
+  tile.data.buildings.footprints = { coords, ringStart, buildingStart, heights, bases, bounds };
+  const moving = new GroundContact();
+  let shaded = 0;
+  for (let i = 0; i < 40; i++) {
+    moving.update({ x: 90 + i * 8, z: 100 + i * 5 + Math.sin(i / 5) * 40 }, 20, 1, [tile]);
+    const anew = new GroundContact();
+    anew.update({ x: moving.center.x, z: moving.center.y }, 20, 1, [tile]);
+    assert.deepEqual(moving.texture.image.data, anew.texture.image.data, `step ${i}`);
+    shaded += anew.texture.image.data.some(value => value > 100) ? 1 : 0;
+  }
+  assert.ok(shaded > 30);
+});

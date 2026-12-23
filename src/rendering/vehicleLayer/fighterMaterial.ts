@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { cityHaze } from '../cityHaze.ts';
 import { metalSheen } from '../metalSheen.ts';
+import { blankMark, MARK_FRAGMENT, MARK_VERTEX, type Mark } from './paintedMark.ts';
 
 const surface = /* glsl */ `
 varying vec3 vAirframe;
@@ -100,8 +101,8 @@ const BELLY = new THREE.Color('#9dbdd3');
 const CAMO_LIGHT = new THREE.Color('#d5e0ed');
 const CAMO_DARK = new THREE.Color('#435b6c');
 
-/** The skin's colour as the garage paints it, and as it came: the camouflage tones follow it. */
-export type AircraftPaint = { color: THREE.Color; stock: THREE.Color };
+/** The skin's colour as the garage paints it, and as it came: the camouflage tones follow it. `mark`: the national marking on it. */
+export type AircraftPaint = { color: THREE.Color; stock: THREE.Color; mark?: Mark };
 
 /**
  * Painted alloy with recessed joints, flush fasteners and staining close to the exhaust; every
@@ -113,6 +114,7 @@ export function fighterAlloy(color: string, panels: number, wear: number, heat: 
   const material = new THREE.MeshPhongMaterial({ color, specular: '#9099a4', shininess: 88, side: THREE.DoubleSide });
   const still = new THREE.Color(color);
   const finish = new THREE.Vector3(panels, wear, heat);
+  const mark = paint?.mark ?? blankMark();
   material.onBeforeCompile = shader => {
     shader.uniforms.uAircraftFinish = { value: finish };
     shader.uniforms.uAircraftBelly = { value: BELLY };
@@ -121,17 +123,20 @@ export function fighterAlloy(color: string, panels: number, wear: number, heat: 
     shader.uniforms.uAircraftCamo = { value: camo };
     shader.uniforms.uAircraftPaint = { value: paint?.color ?? still };
     shader.uniforms.uAircraftStock = { value: paint?.stock ?? still };
+    shader.uniforms.uMark = mark;
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float aBelly;\nvarying float vAircraftBelly;\nvarying vec3 vAirframe;\nvarying vec3 vAirframeNormal;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvAirframe = position;\nvAirframeNormal = normal;\nvAircraftBelly = aBelly;');
+      .replace('#include <common>', '#include <common>\nattribute float aBelly;\nvarying float vAircraftBelly;\nvarying vec3 vAirframe;\nvarying vec3 vAirframeNormal;\n' + MARK_VERTEX.head)
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvAirframe = position;\nvAirframeNormal = normal;\nvAircraftBelly = aBelly;\n' + MARK_VERTEX.body);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\n' + surface)
+      .replace('#include <common>', '#include <common>\n' + surface + MARK_FRAGMENT.head)
       .replace('#include <color_fragment>', /* glsl */ `#include <color_fragment>
         if (uAircraftCamo > 0.0 && vAircraftBelly < 0.5) {
           float upper = smoothstep(1.12, 1.36, vAirframe.y) * (1.0 - smoothstep(2.42, 2.85, vAirframe.y));
           diffuseColor.rgb = mix(diffuseColor.rgb, aircraftCamo(diffuseColor.rgb, vAirframe), upper * uAircraftCamo);
         }
         diffuseColor.rgb = mix(diffuseColor.rgb, uAircraftBelly, step(0.5, vAircraftBelly));
+        // painted on before the joints and the wear, which run through it as through the rest of the skin
+        ${MARK_FRAGMENT.body}
         vec3 panels = aircraftPanels(vAirframe, normalize(vAirframeNormal));
         float grooves = panels.x * uAircraftFinish.x;
         float bolts = panels.y * uAircraftFinish.x;
@@ -156,7 +161,7 @@ export function fighterAlloy(color: string, panels: number, wear: number, heat: 
         }`)
       .replace('#include <specularmap_fragment>', '#include <specularmap_fragment>\nspecularStrength *= 1.0 - grooves * 0.72 + finishWear * 0.46;');
   };
-  material.customProgramCacheKey = () => 'fighter-alloy-belly';
+  material.customProgramCacheKey = () => 'fighter-alloy-belly-mark';
   return metalSheen(cityHaze(material), 0.58, 0.12, 0.18);
 }
 

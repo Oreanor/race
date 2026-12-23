@@ -4,6 +4,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { buildJetFlame, updateJetFlame, type JetFlame } from '../effects/JetFlame.ts';
 import { fighterAlloy, fighterCanopy } from './fighterMaterial.ts';
 import { registerPaint, type Insignia } from './garagePaint.ts';
+import { blankMark, printMarks, wearMark } from './paintedMark.ts';
 import { drawInsignia, isInsignia, type InsigniaKey } from './insignia.ts';
 import { buildFighterRocket } from './fighterRocketModel.ts';
 import { cityHaze } from '../cityHaze.ts';
@@ -239,7 +240,13 @@ function buildRoundedShell(sections: Section[], profile: number[][], intake?: { 
 type WingRange = { start: number; end: number; side: number };
 const wings = new WeakMap<THREE.BufferGeometry, WingRange[]>();
 
+/** The airframe's panels, merged a paint each (by the paint's place in `paints`): one set for every jet. */
+let airframeShapes: { geometry: THREE.BufferGeometry; paint: number }[] | null = null;
+
 export function buildFighter(color: string, accent?: string) {
+  // Modelled for the first jet only. Each one that flew in had its hull, wings and canopy worked out
+  // again point by point, 15-35 ms in the frame it appeared, though only the paint tells them apart.
+  const known = airframeShapes;
   const root = new THREE.Group();
   const jets: JetFlame[] = [];
   exhausts.set(root, jets);
@@ -249,7 +256,7 @@ export function buildFighter(color: string, accent?: string) {
   root.add(airframe);
   root.userData.airframe = airframe;
   // the garage paints the skin; the camouflage's light and dark tones follow it, on every panel
-  const paint = { color: new THREE.Color(color), stock: new THREE.Color(color) };
+  const paint = { color: new THREE.Color(color), stock: new THREE.Color(color), mark: blankMark() };
   const skin = fighterAlloy(color, 1, 0.78, 1, 1, paint);
   skin.color = paint.color;
   const trim = fighterAlloy(accent ?? '#7c8b99', 0.48, 0.6, 0.45, 0.92, paint);
@@ -264,9 +271,11 @@ export function buildFighter(color: string, accent?: string) {
   const black = cityHaze(new THREE.MeshPhongMaterial({ color: '#20262b', flatShading: true, side: THREE.DoubleSide }));
   const glass = fighterCanopy();
   const stencil = new THREE.MeshBasicMaterial({ color: '#c4cbd0', side: THREE.DoubleSide });
+  const paints: THREE.Material[] = [skin, trim, frame, trailingPaint, barrel, black, glass, stencil];
   const panels = new Map<THREE.Material, THREE.BufferGeometry[]>();
   let wing = 0;
   const mesh = (verts: Point[], faces: number[][], material: THREE.Material, underside?: boolean) => {
+    if (known) return;
     const positions: number[] = [], belly: number[] = [];
     // every face wound to look out of its piece (away from the piece's middle): the outlines
     // above are drawn either way round, and the paint tells the belly from the back by it
@@ -310,6 +319,7 @@ export function buildFighter(color: string, accent?: string) {
     }));
   };
   const shell = (rings: Point[][], material: THREE.Material, caps: boolean, belly = false) => {
+    if (known) return;
     const start = rings[0].map((_, i) => i);
     const upper: number[][] = [], lower: number[][] = [];
     if (caps) upper.push(start, start.map(i => (rings.length - 1) * start.length + i));
@@ -320,7 +330,7 @@ export function buildFighter(color: string, accent?: string) {
     mesh(vertices, upper, material, false);
     if (lower.length) mesh(vertices, lower, material, true);
   };
-  const skinGeometry = [buildRoundedShell(fuselage, hullProfile)];
+  const skinGeometry = known ? [] : [buildRoundedShell(fuselage, hullProfile)];
   panels.set(skin, skinGeometry);
   // The deck the canopy sits on: in front a squared sill, behind the canopy it sinks into the
   // fuselage under the dorsal fairing, so the fairing's lower edges always rest on it or in the hull.
@@ -330,65 +340,67 @@ export function buildFighter(color: string, accent?: string) {
     [3.42, 0, 0.49, 2.37, 2.08], [4.23, 0, 0.37, 2.25, 2.04], [4.93, 0, 0.21, 2.09, 1.91],
   ] satisfies Section[]).map(section => forebodyRing(section, intakeProfile)), skin, true);
 
-  // The canopy and the dorsal fairing behind it are one surface of one section (the arch), its
-  // width, crown and sill one smooth line each from the windscreen to the tail: glass in front,
-  // painted metal behind, no seam and no bend where the one becomes the other.
-  const canopyArch = [[-1, 0], [-0.97, 0.16], [-0.80, 0.67], [-0.42, 0.93], [0, 1],
-    [0.42, 0.93], [0.80, 0.67], [0.97, 0.16], [1, 0]];
-  const canopyStations = [
-    [-6.84, 0.17, 1.75, 1.56], [-4.25, 0.30, 2.09, 1.74], [-2.10, 0.42, 2.30, 1.92],
-    [-0.60, 0.47, 2.50, 2.12], [0.30, 0.48, 2.63, 2.30], [0.86, 0.49, 2.76, 2.39],
-    [1.25, 0.50, 2.86, 2.42], [1.94, 0.52, 2.94, 2.43], [2.70, 0.51, 2.90, 2.41],
-    [2.78, 0.50, 2.89, 2.40], [3.48, 0.45, 2.78, 2.34], [4.29, 0.33, 2.48, 2.22],
-    [4.46, 0.28, 2.37, 2.18], [5.02, 0.13, 2.08, 2.01],
-  ];
-  /** where along it the glass and its frame bows lie: behind FAIRING_END it is the fairing */
-  const FAIRING_END = 0.86, REAR_BOW = 1.0, MID_BOW = [2.70, 2.78], FRONT_FRAME = 4.29;
-  const canopyDimensions = new THREE.CubicInterpolant(
-    canopyStations.map(([z]) => z), canopyStations.flatMap(([, width, top, sill]) => [width, top, sill]), 3,
-  );
-  const archCurve = new THREE.CatmullRomCurve3(canopyArch.map(([x, y]) => new THREE.Vector3(x, y, 0)));
-  const archSubdivisions = 4;
-  const arch = archCurve.getPoints((canopyArch.length - 1) * archSubdivisions);
-  const breaks = [...new Set([...canopyStations.map(([z]) => z), REAR_BOW])].sort((a, b) => a - b);
-  const canopyRows = breaks.flatMap((z, i) => {
-    const next = breaks[i + 1];
-    if (next === undefined) return [z];
-    const segments = Math.ceil((next - z) / (z < FAIRING_END ? 0.3 : 0.14));
-    return Array.from({ length: segments }, (_, j) => THREE.MathUtils.lerp(z, next, j / segments));
-  });
-  const canopy = canopyRows.map((z): Point[] => {
-    const [width, top, sill] = canopyDimensions.evaluate(z) as number[];
-    const rise = forebodyRise(z);
-    const axial = forebodyForward(z);
-    return arch.map(({ x, y }) => [x * width, THREE.MathUtils.lerp(sill, top, y) + rise, axial]);
-  });
-  const glazing: number[] = [], canopyFrame: number[] = [], fairing: number[] = [];
-  for (const [i, row] of bands(canopy, false).entries()) {
-    const middle = (canopyRows[i] + canopyRows[i + 1]) / 2;
-    const metal = middle < FAIRING_END;
-    const bow = middle < REAR_BOW || (middle > MID_BOW[0] && middle < MID_BOW[1]) || middle > FRONT_FRAME;
-    for (const [j, [a, b, d, c]] of row.entries()) {
-      const rail = j < archSubdivisions || j >= row.length - archSubdivisions;
-      (metal ? fairing : bow || rail ? canopyFrame : glazing).push(a, c, b, b, c, d);
+  if (!known) {
+    // The canopy and the dorsal fairing behind it are one surface of one section (the arch), its
+    // width, crown and sill one smooth line each from the windscreen to the tail: glass in front,
+    // painted metal behind, no seam and no bend where the one becomes the other.
+    const canopyArch = [[-1, 0], [-0.97, 0.16], [-0.80, 0.67], [-0.42, 0.93], [0, 1],
+      [0.42, 0.93], [0.80, 0.67], [0.97, 0.16], [1, 0]];
+    const canopyStations = [
+      [-6.84, 0.17, 1.75, 1.56], [-4.25, 0.30, 2.09, 1.74], [-2.10, 0.42, 2.30, 1.92],
+      [-0.60, 0.47, 2.50, 2.12], [0.30, 0.48, 2.63, 2.30], [0.86, 0.49, 2.76, 2.39],
+      [1.25, 0.50, 2.86, 2.42], [1.94, 0.52, 2.94, 2.43], [2.70, 0.51, 2.90, 2.41],
+      [2.78, 0.50, 2.89, 2.40], [3.48, 0.45, 2.78, 2.34], [4.29, 0.33, 2.48, 2.22],
+      [4.46, 0.28, 2.37, 2.18], [5.02, 0.13, 2.08, 2.01],
+    ];
+    /** where along it the glass and its frame bows lie: behind FAIRING_END it is the fairing */
+    const FAIRING_END = 0.86, REAR_BOW = 1.0, MID_BOW = [2.70, 2.78], FRONT_FRAME = 4.29;
+    const canopyDimensions = new THREE.CubicInterpolant(
+      canopyStations.map(([z]) => z), canopyStations.flatMap(([, width, top, sill]) => [width, top, sill]), 3,
+    );
+    const archCurve = new THREE.CatmullRomCurve3(canopyArch.map(([x, y]) => new THREE.Vector3(x, y, 0)));
+    const archSubdivisions = 4;
+    const arch = archCurve.getPoints((canopyArch.length - 1) * archSubdivisions);
+    const breaks = [...new Set([...canopyStations.map(([z]) => z), REAR_BOW])].sort((a, b) => a - b);
+    const canopyRows = breaks.flatMap((z, i) => {
+      const next = breaks[i + 1];
+      if (next === undefined) return [z];
+      const segments = Math.ceil((next - z) / (z < FAIRING_END ? 0.3 : 0.14));
+      return Array.from({ length: segments }, (_, j) => THREE.MathUtils.lerp(z, next, j / segments));
+    });
+    const canopy = canopyRows.map((z): Point[] => {
+      const [width, top, sill] = canopyDimensions.evaluate(z) as number[];
+      const rise = forebodyRise(z);
+      const axial = forebodyForward(z);
+      return arch.map(({ x, y }) => [x * width, THREE.MathUtils.lerp(sill, top, y) + rise, axial]);
+    });
+    const glazing: number[] = [], canopyFrame: number[] = [], fairing: number[] = [];
+    for (const [i, row] of bands(canopy, false).entries()) {
+      const middle = (canopyRows[i] + canopyRows[i + 1]) / 2;
+      const metal = middle < FAIRING_END;
+      const bow = middle < REAR_BOW || (middle > MID_BOW[0] && middle < MID_BOW[1]) || middle > FRONT_FRAME;
+      for (const [j, [a, b, d, c]] of row.entries()) {
+        const rail = j < archSubdivisions || j >= row.length - archSubdivisions;
+        (metal ? fairing : bow || rail ? canopyFrame : glazing).push(a, c, b, b, c, d);
+      }
     }
+    const canopyGeometry = new THREE.BufferGeometry();
+    canopyGeometry.setAttribute('position', new THREE.Float32BufferAttribute(canopy.flat(2), 3));
+    canopyGeometry.setAttribute('aBelly', new THREE.BufferAttribute(new Float32Array(canopy.length * arch.length), 1));
+    canopyGeometry.setIndex([...glazing, ...canopyFrame, ...fairing]);
+    // one set of normals over glass, frame and fairing: the light runs on across where they meet
+    canopyGeometry.computeVertexNormals();
+    for (const [material, faces] of [[glass, glazing], [frame, canopyFrame], [skin, fairing]] as const) {
+      canopyGeometry.setIndex(faces);
+      const part = canopyGeometry.toNonIndexed();
+      if (material === skin) skinGeometry.push(part);
+      else panels.set(material, [part]);
+    }
+    // the fairing's end at the tail, closed down to its sill
+    const tailArch = canopy[0];
+    mesh([...tailArch, [0, tailArch[0][1], tailArch[0][2]]], tailArch.slice(1).map((_, k) => [arch.length, k, k + 1]), skin, false);
+    canopyGeometry.dispose();
   }
-  const canopyGeometry = new THREE.BufferGeometry();
-  canopyGeometry.setAttribute('position', new THREE.Float32BufferAttribute(canopy.flat(2), 3));
-  canopyGeometry.setAttribute('aBelly', new THREE.BufferAttribute(new Float32Array(canopy.length * arch.length), 1));
-  canopyGeometry.setIndex([...glazing, ...canopyFrame, ...fairing]);
-  // one set of normals over glass, frame and fairing: the light runs on across where they meet
-  canopyGeometry.computeVertexNormals();
-  for (const [material, faces] of [[glass, glazing], [frame, canopyFrame], [skin, fairing]] as const) {
-    canopyGeometry.setIndex(faces);
-    const part = canopyGeometry.toNonIndexed();
-    if (material === skin) skinGeometry.push(part);
-    else panels.set(material, [part]);
-  }
-  // the fairing's end at the tail, closed down to its sill
-  const tailArch = canopy[0];
-  mesh([...tailArch, [0, tailArch[0][1], tailArch[0][2]]], tailArch.slice(1).map((_, k) => [arch.length, k, k + 1]), skin, false);
-  canopyGeometry.dispose();
 
   const missile = buildFighterRocket();
   const missiles = modelHardpoints.map(({ x, y, z, wingY }, i) => {
@@ -504,7 +516,7 @@ export function buildFighter(color: string, accent?: string) {
     const shoulder = intakeRing([intakeZ + 0.12, intakeX, intakeWidth * 0.96, intakeTop - 0.025, intakeBottom + 0.025], intakeRake);
     const lip = intakeRing([intakeZ + intakeExtension, intakeX, intakeWidth * 0.84, intakeTop - 0.08, intakeBottom + 0.08], intakeRake);
     const recess = intakeRing([intakeZ - 0.72, intakeX, intakeWidth * 0.71, intakeTop - 0.13, intakeBottom + 0.15], 0);
-    skinGeometry.push(buildRoundedShell(nacelle, hullProfile, { profile: intakeProfile, side }));
+    if (!known) skinGeometry.push(buildRoundedShell(nacelle, hullProfile, { profile: intakeProfile, side }));
     shell([intakeRing(mouthSection, intakeRake), shoulder, lip], frame, false, true);
     mesh([...lip, ...recess], bands([lip, recess]).flat(), barrel);
     mesh(recess, [recess.map((_, i) => i)], black);
@@ -540,24 +552,38 @@ export function buildFighter(color: string, accent?: string) {
     }
   }
   airframe.add(ribs);
-  for (const [material, geometry] of panels) {
-    if (geometry.length === 1) airframe.add(new THREE.Mesh(geometry[0], material));
-    else {
-      const merged = mergeGeometries(geometry)!;
-      const ranges: WingRange[] = [];
-      let start = 0;
-      for (const part of geometry) {
-        const end = start + part.getAttribute('position').count;
-        const range = wings.get(part)?.[0];
-        if (range) ranges.push({ start, end, side: range.side });
-        start = end;
-      }
-      if (ranges.length) wings.set(merged, ranges);
-      airframe.add(new THREE.Mesh(merged, material));
-      for (const part of geometry) part.dispose();
+  const shapes = known ?? [...panels].map(([material, parts]) => {
+    const paint = paints.indexOf(material);
+    if (parts.length === 1) return { geometry: parts[0], paint };
+    const geometry = mergeGeometries(parts)!;
+    const ranges: WingRange[] = [];
+    let start = 0;
+    for (const part of parts) {
+      const end = start + part.getAttribute('position').count;
+      const range = wings.get(part)?.[0];
+      if (range) ranges.push({ start, end, side: range.side });
+      start = end;
+      part.dispose();
     }
+    if (ranges.length) wings.set(geometry, ranges);
+    return { geometry, paint };
+  });
+  airframeShapes = shapes;
+  for (const { geometry, paint } of shapes) {
+    const panel = new THREE.Mesh(geometry, paints[paint]);
+    panel.userData.shared = true;
+    airframe.add(panel);
   }
-  registerPaint(root, skin.color, markings(root, airframe, [skin, trim]));
+  if (!known) printInsignia(root, airframe, [skin, trim]);
+  const insignia: Insignia = {
+    key: undefined,
+    set(key) {
+      const shown = isInsignia(key) ? key : undefined;
+      insignia.key = shown;
+      wearMark(paint.mark, shown && insigniaTexture(shown));
+    },
+  };
+  registerPaint(root, skin.color, insignia);
   return root;
 }
 
@@ -624,20 +650,15 @@ function insigniaTexture(key: InsigniaKey) {
  * The national markings' six places, found by casting at the painted skin: on each wing,
  * above and below, out between the second and third pylons; on each fin's outer face, under
  * the painted tip. Each is a small square laid on the surface, its top toward the nose (on the
- * wings) or up (on the fins); hidden until a marking is chosen.
+ * wings) or up (on the fins). Printed into the shapes all jets share; which marking shows, and
+ * whether any does, is each jet's own (see paintedMark).
  */
-function markings(root: THREE.Group, airframe: THREE.Group, painted: THREE.Material[]): Insignia {
+function printInsignia(root: THREE.Group, airframe: THREE.Group, painted: THREE.Material[]) {
   root.updateMatrixWorld(true);
   const targets = airframe.children.filter((child): child is THREE.Mesh =>
     child instanceof THREE.Mesh && painted.includes(child.material as THREE.Material));
   const caster = new THREE.Raycaster();
-  const material = cityHaze(new THREE.MeshPhongMaterial({
-    transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
-    specular: '#9099a4', shininess: 70, side: THREE.FrontSide,
-  }));
-  const quad = new THREE.PlaneGeometry(1, 1);
-  const group = new THREE.Group();
-  group.visible = false;
+  const places: THREE.Matrix4[] = [];
   const place = (from: THREE.Vector3, toward: THREE.Vector3, up: THREE.Vector3, size: number) => {
     caster.set(from, toward.clone().normalize());
     const hit = caster.intersectObjects(targets, false)[0];
@@ -646,11 +667,8 @@ function markings(root: THREE.Group, airframe: THREE.Group, painted: THREE.Mater
     if (normal.dot(caster.ray.direction) > 0) normal.negate();
     const top = up.clone().addScaledVector(normal, -up.dot(normal)).normalize();
     const across = new THREE.Vector3().crossVectors(top, normal);
-    const decal = new THREE.Mesh(quad, material);
-    decal.matrixAutoUpdate = false;
-    decal.matrix.makeBasis(across, top, normal).scale(new THREE.Vector3(size, size, 1))
-      .setPosition(hit.point.clone().addScaledVector(normal, 0.006));
-    group.add(decal);
+    places.push(new THREE.Matrix4().makeBasis(across, top, normal).scale(new THREE.Vector3(size, size, 1))
+      .setPosition(hit.point));
   };
   const forward = new THREE.Vector3(0, 0, 1), upward = new THREE.Vector3(0, 1, 0);
   const down = new THREE.Vector3(0, -1, 0), right = new THREE.Vector3(1, 0, 0);
@@ -663,18 +681,11 @@ function markings(root: THREE.Group, airframe: THREE.Group, painted: THREE.Mater
     const fin = new THREE.Vector3(0, 2.75, -6.05);
     place(fin.clone().setX(side * 9), right.clone().multiplyScalar(-side), upward, 0.75);
   }
-  root.add(group);
-  const insignia: Insignia = {
-    key: undefined,
-    set(key) {
-      const shown = isInsignia(key) ? key : undefined;
-      insignia.key = shown;
-      group.visible = !!shown;
-      if (shown && material.map !== insigniaTexture(shown)) {
-        material.map = insigniaTexture(shown);
-        material.needsUpdate = true;
-      }
-    },
-  };
-  return insignia;
+  // the shapes are the airframe's, which stands widened in the model
+  const inside = airframe.matrixWorld.clone().invert();
+  for (const child of airframe.children) {
+    if (child instanceof THREE.Mesh && child.geometry.hasAttribute('aBelly')) {
+      printMarks(child.geometry, places.map(place => inside.clone().multiply(place)), 0.4);
+    }
+  }
 }

@@ -34,11 +34,25 @@ test('parked cars are checked again when nearby obstacles load', () => {
     network: { kerbSpots: () => [] }, lots: () => [lot], canPark: () => !blocked,
   });
   traffic.park(0);
-  assert.ok(traffic.parked.length > 0);
+  assert.ok(traffic.toPark.length > 0);
   blocked = true;
   vehicle.position = offsetMeters(lot, 0, -150);
   traffic.park(1100);
   assert.equal(traffic.parked.length, 0);
+});
+
+test('a street\'s parked cars come in a couple a frame, and all of them', () => {
+  const vehicle = { position: [0, 0], heading: 0 };
+  const lots = Array.from({ length: 6 }, (_, i) => offsetMeters(vehicle.position, i * 30, 200));
+  const traffic = new SharedTraffic({
+    vehicle, driving: () => true, others: () => [], layer: () => null, myId: () => null, militaryStands: () => [],
+    network: { kerbSpots: () => [] }, lots: () => lots, canPark: () => true,
+  });
+  traffic.drive = () => {};
+  const counts = [];
+  for (let frame = 0; frame < 20; frame++) { traffic.update(0.02, frame * 20); counts.push(traffic.parked.length); }
+  assert.ok(counts.every((n, i) => n - (counts[i - 1] ?? 0) <= 2), counts.join(' '));
+  assert.ok(counts.at(-1) >= 12 && !traffic.toPark.length, counts.join(' '));
 });
 
 test('distant traffic keeps independent time across three frames and a near transition', () => {

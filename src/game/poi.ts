@@ -174,6 +174,8 @@ function poiName(props: Record<string, unknown>): string {
 /** Named hotels / museums from the POI layer (OpenMapTiles lodging + museum). */
 export function landmarksFromFeatures(features: PoiFeature[]): Landmark[] {
   const out: Landmark[] = [];
+  // a big city names a couple of thousand hotels: each against all before it took 20-30 ms
+  const taken = { hotel: new NearIndex(), museum: new NearIndex() };
   for (const feature of features) {
     const props = feature.properties ?? {};
     const cls = String(props.class ?? '');
@@ -186,7 +188,8 @@ export function landmarksFromFeatures(features: PoiFeature[]): Landmark[] {
     if (!name) continue; // only places known by name in the data
     const position = poiPosition(feature);
     if (!position) continue;
-    if (out.some((s) => s.kind === kind && metersBetween(s.position, position!) < 40)) continue;
+    if (taken[kind].has(position, 40)) continue;
+    taken[kind].add(position);
     out.push({
       id: `${kind}:${position[0].toFixed(5)},${position[1].toFixed(5)}`,
       position,

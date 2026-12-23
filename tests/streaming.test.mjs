@@ -4901,6 +4901,46 @@ test('before a landing map only the tile underfoot is full; on it the full ring 
   assert.ok(ring.every(key => full.includes(key) || world.tiles.get(key)?.data.lite === false));
 });
 
+test('the tiles ahead are asked for before those behind, whichever way one goes', () => {
+  const zoom = defaultWorldOptions.zoom, { tile } = tilesAround([-8.8, 40.15], 0, zoom)[0], [west, north] = tileCorner(tile), half = tileSpan(zoom) / 2;
+  const focus = [lngFromMercator(west + half), latFromMercator(north - half)]; // the middle of a tile
+  for (const [speed, flight, east, north] of [[60, 0, 0, 1], [60, 0, 0, -1], [60, 0, 1, 0], [60, 0, -1, 0], [0, 0, 0, 1], [0, 0, 0, -1]]) {
+    const world = Object.assign(Object.create(WorldTiles.prototype), {
+      disposed: false, template: 'tiles', options: { ...defaultWorldOptions, maxInFlight: 999 }, mapWorkers: 999, tiles: new Map(), pending: new Map(),
+      jobs: new Map(), workers: Array(333).fill({}), failures: new Map(), ringKeys: new Set(), streamPlan: null,
+      speed, hazeCut: 0, reachMore: 0, densityMore: 0, moveAt: 0, moveFrom: null, lastFadeMs: 0, detailAnchors: [], uploadBacklog: 0, compactUntil: 0,
+      asked: new Map(),
+      request(key, tile, lite) { this.asked.set(key, tile); }, cancel() {}, unload() {}, pump() {}, freeDoomed() {}, mapCrew() {},
+    });
+    world.update(focus, Math.atan2(east, north), false, undefined, false, undefined, undefined, flight);
+    const order = [...world.asked.keys()], place = metres => {
+      const at = tilesAround(offsetPosition(focus, east * metres, north * metres), 0, zoom)[0].key, i = order.indexOf(at);
+      assert.ok(i >= 0, `${at} at ${metres} m, ${speed} m/s`);
+      return i;
+    };
+    assert.ok(place(1900) < place(-1900), `${east}, ${north} at ${speed} m/s`);
+  }
+});
+
+test('a jet flat out is a speed, a jump to another street is not', () => {
+  const focus = [-8.8, 40.15], now = performance.now;
+  const world = () => Object.assign(Object.create(WorldTiles.prototype), {
+    disposed: false, template: 'tiles', options: defaultWorldOptions, tiles: new Map(), pending: new Map(),
+    jobs: new Map(), workers: [{}], failures: new Map(), ringKeys: new Set(), streamPlan: null,
+    speed: 0, hazeCut: 0, reachMore: 0, densityMore: 0, moveAt: 0, moveFrom: null, lastFadeMs: 0, detailAnchors: [], uploadBacklog: 0, compactUntil: 0,
+    request() {}, cancel() {}, unload() {}, pump() {}, freeDoomed() {}, mapCrew() {},
+  });
+  let clock = 1000;
+  performance.now = () => clock;
+  try {
+    const jet = world(), jumped = world();
+    for (let i = 0; i <= 100; i++, clock += 100) jet.update(offsetPosition(focus, 0, i * 22.2), 0, false, undefined, false, undefined, undefined, 1);
+    assert.ok(Math.abs(jet.speed - 222) < 6, `${jet.speed} m/s`);
+    for (let i = 0; i < 20; i++, clock += 100) jumped.update(i < 10 ? focus : offsetPosition(focus, 0, 900), 0);
+    assert.ok(jumped.speed < 1, `${jumped.speed} m/s`);
+  } finally { performance.now = now; }
+});
+
 test('the landing map opens on what it shows and goes on building the rest; a start without it waits for all', () => {
   const focus = [-8.8, 40.15], zoom = defaultWorldOptions.zoom, reach = bootReach(4000, 1920, 1080, focus[1]);
   const world = Object.assign(Object.create(WorldTiles.prototype), {

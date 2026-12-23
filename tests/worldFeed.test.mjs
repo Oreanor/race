@@ -302,7 +302,7 @@ test('first refresh indexes resident layers before any tile event, then only ing
     rails: { prune() {}, addFeatures(batch) { rails.push(...batch); } },
     water: { near: () => true, *collectSteps(at, lakes, roads) { water.push([[...at], [...lakes], [...roads]]); } },
     coins: { *syncRoadPickupSteps() {} }, travel: { refreshMarkers() { markers++; } },
-    places: { *collectStationsSteps(batch) { stations.push(batch); }, paintFuelStations() {}, labelServices() {} },
+    places: { *collectStationsSteps(batch) { stations.push(batch); }, *paintFuelStationsSteps() {}, labelServices() {} },
   });
   game.feed = new WorldFeed(game);
   const boot = game.collectWorldSteps(true);
@@ -363,7 +363,7 @@ function roadUpgrade() {
     spawn: { spawnResolved: true, ensureDefaultSpawnClear() {} },
     collisions: { *updateSteps() {} }, rails: { prune() {}, addFeatures() {} },
     water: { near: () => true, *collectSteps() {} }, coins: { *syncRoadPickupSteps() {} },
-    places: { *collectStationsSteps() {}, paintFuelStations() {}, labelServices() {} },
+    places: { *collectStationsSteps() {}, *paintFuelStationsSteps() {}, labelServices() {} },
     travel: { refreshMarkers() {} },
   });
   const feed = game.feed = new WorldFeed(game);

@@ -107,6 +107,8 @@ export const defaultWorldOptions: WorldTilesOptions = {
 const FULL_NEAR_M = 1000;
 /** at speed the load circle is this much wider at most (m): see update */
 const FAST_REACH = 900;
+/** a tile's trees come in for this long in one upload step (ms) */
+const PLANT_STEP = 0.4;
 /**
  * A tile further than this (m) from the car, from where it is being taken and (off the map)
  * from the middle of the view keeps back what is never drawn that far off: the small plants,
@@ -728,8 +730,8 @@ export class WorldTiles {
       const dt = (nowMove - this.moveAt) / 1000;
       if (dt > 0.05) {
         const moved = Math.hypot((focus[0] - this.moveFrom[0]) * METERS_PER_DEGREE * cosLat, (focus[1] - this.moveFrom[1]) * METERS_PER_DEGREE);
-        // a jump (teleport, a new city) is not a speed
-        const v = moved / dt < (destination?.visualOnly ? 450 : 200) ? moved / dt : 0;
+        // a jump (teleport, a new city) is not a speed (a saucer flat out does 250 m/s)
+        const v = moved / dt < 450 ? moved / dt : 0;
         this.speed += (v - this.speed) * Math.min(1, dt / 1.5);
         this.moveAt = nowMove; this.moveFrom = [...focus];
       }
@@ -833,7 +835,7 @@ export class WorldTiles {
         for (const p of wanted) {
           const [cx, cy] = tileCorner(p.tile);
           const te = ((cx + span / 2) - mx) * mScale;
-          const tn = (my - (cy - span / 2)) * mScale; // mercator y south → north
+          const tn = ((cy - span / 2) - my) * mScale; // (mercator y grows to the north)
           scores.set(p, p.distance - Math.max(0, te * he + tn * hn) * 0.5);
         }
         wanted.sort((a, b) => scores.get(a)! - scores.get(b)!);
@@ -1375,7 +1377,9 @@ export class WorldTiles {
       detail.push(restore);
     }
     live.floraMeshes = [];
+    /** False when some of it is drawn by itself, from buffers of its own. */
     const addProps = (meshes: THREE.InstancedMesh[]) => {
+      let planted = true;
       for (const mesh of meshes) {
         // Give the disposal queue a chance to yield between instanced batches.
         live.disposables.push(mesh);
@@ -1387,6 +1391,7 @@ export class WorldTiles {
           this.onShape(mesh);
           continue;
         }
+        planted = false;
         this.lampLit(caster(mesh), live);
         if (mesh.castShadow && (mesh.userData.floraExtent || fadesByInstance(mesh))) (live.fadeProps ??= []).push(mesh);
         mesh.visible = true;
@@ -1400,14 +1405,21 @@ export class WorldTiles {
           for (const index of this.charredTrees.get(live.key) ?? []) this.charTreeMesh(live, index, mesh);
         }
       }
+      return planted;
     };
-    // one batch a step (each re-queues itself until its part is done), then `last`
+    // one batch a step (each re-queues itself until its part is done), then `last`. Plants only take
+    // rows in the forest's table: as many batches as fit into PLANT_STEP. (A tile has fifty or so,
+    // and a frame is given two steps: from a jet the ground lay bare for two kilometres of flight,
+    // and the trees stood up under the nose.)
     const propUpload = (part: 'far' | 'near', last: () => void) => {
       const steps = this.vegetation.buildSteps(data.vegetation, data.metersScale, part);
       const upload = () => {
-        const step = steps.next();
-        if (step.done) { last(); return; }
-        addProps(step.value);
+        const until = performance.now() + PLANT_STEP;
+        for (let planted = true; planted;) {
+          const step = steps.next();
+          if (step.done) { last(); return; }
+          planted = addProps(step.value) && performance.now() < until;
+        }
         live.waiting.unshift(upload);
       };
       return upload;
@@ -2871,59 +2883,76 @@ export class WorldTiles {
       // only the buckets the segment's box touches
       const i0 = Math.floor((Math.min(ax, bx) - widest) / cell), i1 = Math.floor((Math.max(ax, bx) + widest) / cell);
       const j0 = Math.floor((Math.min(az, bz) - widest) / cell), j1 = Math.floor((Math.max(az, bz) + widest) / cell);
-      for (let cj = j0; cj <= j1; cj++) for (let ci = i0; ci <= i1; ci++) for (const i of cells.get(cellKey(ci, cj)) ?? []) {
-        const kind = fell[i];
-        const pole = kind === PROP_KIND.lamp || kind === RAIL_MAST_KIND;
-        if (webOnly && kind !== 0 && !pole) continue;
-        if (noFences && kind === PROP_KIND.fence) continue;
-        const key = `${live.key}#${i}`;
-        const down = this.fallen.get(key);
-        if (down && !down.snap) continue; // already down; a broken trunk still stops a shot on the stump
-        const charred = kind === PROP_KIND.tree && this.charredTrees?.get(live.key)?.has(i);
-        const treeShot = reach === 0 && kind === PROP_KIND.tree;
-        let t = Infinity;
-        if (treeShot) {
-          // the bare trunk, and the foliage above it. A shot into the crown counts; the break is under it.
-          const height = fell[i + 4] * (charred ? 0.62 : 1);
-          const base = fell[i + 3] * exaggeration;
-          const trunk = down?.snap ? down.snap.worldY : trunkTopMeters(fell[i + 6], height);
-          const crown = down?.snap ? 0 : crownRadius(fell[i + 6], height);
-          t = treeRayT(ax, az, dx, dz, a, fell[i + 1], fell[i + 2], fromAlt, toAlt, base, base + height, base + Math.max(trunk, 0.15), crown, live.data.metersScale);
-        } else {
-          // bullets: trunk; car (reach>0): point + half-width. Shelters/statues/clutter are wider.
-          const body = kind === PROP_KIND.shelter ? 1.4
-            : kind === PROP_KIND.figure || kind === PROP_KIND.rider ? 0.9
-              : kind === PROP_KIND.bin || kind === PROP_KIND.dumpster ? 0.55
-                : kind === PROP_KIND.fence ? 0.7
-                  : pole || charred ? 0.3 : 0.75;
-          const r = (reach > 0 ? Math.max(reach * (kind >= 5 && !pole ? 0.55 : 1), body * 0.5) : body) / live.data.metersScale;
-          // a fence bay is long and thin: three rounds along it, post to post (one in its middle
-          // let a car through beside the posts)
-          const bay = kind === PROP_KIND.fence ? this.fenceBay(live, i) : null;
-          for (const k of bay ? FENCE_ROUNDS : ONE_ROUND) {
-            const ox = ax - fell[i + 1] - (bay ? bay[0] * k : 0), oz = az - fell[i + 2] - (bay ? bay[1] * k : 0);
-            const b = 2 * (ox * dx + oz * dz), c = ox * ox + oz * oz - r * r;
-            const disc = b * b - 4 * a * c;
-            if (disc < 0) continue;
-            const at = (-b - Math.sqrt(disc)) / (2 * a);
-            if (at >= 0 && at <= 1 && at < t) t = at;
+      const near2 = widest * widest * a;
+      for (let cj = j0; cj <= j1; cj++) {
+        // Along a row only the buckets the line itself passes: a long shot across the blocks asked
+        // every tree and pole of the rectangle round it, 10-20 ms a shot down a Manhattan street.
+        let low = Math.min(ax, bx), high = Math.max(ax, bx);
+        if (Math.abs(dz) > 1e-9) {
+          const u = (cj * cell - widest - az) / dz, v = ((cj + 1) * cell + widest - az) / dz;
+          const enter = Math.max(0, Math.min(u, v)), leave = Math.min(1, Math.max(u, v));
+          if (enter > leave) continue;
+          low = Math.min(ax + dx * enter, ax + dx * leave);
+          high = Math.max(ax + dx * enter, ax + dx * leave);
+        }
+        const start = Math.max(i0, Math.floor((low - widest) / cell)), last = Math.min(i1, Math.floor((high + widest) / cell));
+        for (let ci = start; ci <= last; ci++) for (const i of cells.get(cellKey(ci, cj)) ?? []) {
+          // too far aside for the widest of them
+          const aside = (fell[i + 1] - ax) * dz - (fell[i + 2] - az) * dx;
+          if (aside * aside > near2) continue;
+          const kind = fell[i];
+          const pole = kind === PROP_KIND.lamp || kind === RAIL_MAST_KIND;
+          if (webOnly && kind !== 0 && !pole) continue;
+          if (noFences && kind === PROP_KIND.fence) continue;
+          const key = `${live.key}#${i}`;
+          const down = this.fallen.get(key);
+          if (down && !down.snap) continue; // already down; a broken trunk still stops a shot on the stump
+          const charred = kind === PROP_KIND.tree && this.charredTrees?.get(live.key)?.has(i);
+          const treeShot = reach === 0 && kind === PROP_KIND.tree;
+          let t = Infinity;
+          if (treeShot) {
+            // the bare trunk, and the foliage above it. A shot into the crown counts; the break is under it.
+            const height = fell[i + 4] * (charred ? 0.62 : 1);
+            const base = fell[i + 3] * exaggeration;
+            const trunk = down?.snap ? down.snap.worldY : trunkTopMeters(fell[i + 6], height);
+            const crown = down?.snap ? 0 : crownRadius(fell[i + 6], height);
+            t = treeRayT(ax, az, dx, dz, a, fell[i + 1], fell[i + 2], fromAlt, toAlt, base, base + height, base + Math.max(trunk, 0.15), crown, live.data.metersScale);
+          } else {
+            // bullets: trunk; car (reach>0): point + half-width. Shelters/statues/clutter are wider.
+            const body = kind === PROP_KIND.shelter ? 1.4
+              : kind === PROP_KIND.figure || kind === PROP_KIND.rider ? 0.9
+                : kind === PROP_KIND.bin || kind === PROP_KIND.dumpster ? 0.55
+                  : kind === PROP_KIND.fence ? 0.7
+                    : pole || charred ? 0.3 : 0.75;
+            const r = (reach > 0 ? Math.max(reach * (kind >= 5 && !pole ? 0.55 : 1), body * 0.5) : body) / live.data.metersScale;
+            // a fence bay is long and thin: three rounds along it, post to post (one in its middle
+            // let a car through beside the posts)
+            const bay = kind === PROP_KIND.fence ? this.fenceBay(live, i) : null;
+            for (const k of bay ? FENCE_ROUNDS : ONE_ROUND) {
+              const ox = ax - fell[i + 1] - (bay ? bay[0] * k : 0), oz = az - fell[i + 2] - (bay ? bay[1] * k : 0);
+              const b = 2 * (ox * dx + oz * dz), c = ox * ox + oz * oz - r * r;
+              const disc = b * b - 4 * a * c;
+              if (disc < 0) continue;
+              const at = (-b - Math.sqrt(disc)) / (2 * a);
+              if (at >= 0 && at <= 1 && at < t) t = at;
+            }
           }
+          if (t === Infinity || (best && t >= best.t)) continue;
+          const altitude = fromAlt + (toAlt - fromAlt) * t;
+          if (!treeShot) {
+            const base = fell[i + 3] * exaggeration;
+            // car bumper (reach>0): DEM / driveHeights can sit a metre off the trunk base
+            const height = fell[i + 4] * (charred ? 0.62 : 1);
+            const top = reach > 0 ? Math.max(height, 3) : height;
+            const loft = reach > 0 ? 2.5 : 0.3;
+            if (altitude < base - loft || altitude > base + top) continue;
+          }
+          const point: LngLat = [from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t];
+          // which side of the path it stood on: +1 toward (-dz, dx), -1 the other way
+          const lateral = ((fell[i + 1] - ax) * -dz + (fell[i + 2] - az) * dx) / len * live.data.metersScale;
+          const side = Math.abs(lateral) > 0.1 ? Math.sign(lateral) : ((i * 0.618034) % 1 < 0.5 ? 1 : -1);
+          best = { t, point, altitude, key, live, index: i, dirX: dx / len, dirZ: dz / len, side };
         }
-        if (t === Infinity || (best && t >= best.t)) continue;
-        const altitude = fromAlt + (toAlt - fromAlt) * t;
-        if (!treeShot) {
-          const base = fell[i + 3] * exaggeration;
-          // car bumper (reach>0): DEM / driveHeights can sit a metre off the trunk base
-          const height = fell[i + 4] * (charred ? 0.62 : 1);
-          const top = reach > 0 ? Math.max(height, 3) : height;
-          const loft = reach > 0 ? 2.5 : 0.3;
-          if (altitude < base - loft || altitude > base + top) continue;
-        }
-        const point: LngLat = [from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t];
-        // which side of the path it stood on: +1 toward (-dz, dx), -1 the other way
-        const lateral = ((fell[i + 1] - ax) * -dz + (fell[i + 2] - az) * dx) / len * live.data.metersScale;
-        const side = Math.abs(lateral) > 0.1 ? Math.sign(lateral) : ((i * 0.618034) % 1 < 0.5 ? 1 : -1);
-        best = { t, point, altitude, key, live, index: i, dirX: dx / len, dirZ: dz / len, side };
       }
     }
     return best;

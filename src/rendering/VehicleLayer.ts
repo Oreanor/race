@@ -110,7 +110,7 @@ import { buildTank } from './mech/tankModel.ts';
 import { buildBattleTank } from './mech/battleTankModel.ts';
 import { buildCopter } from './mech/copterModel.ts';
 import { loadSculptureParts, type Sculpture } from './mech/walkerParts.ts';
-import { buildPoliceCopter } from './mech/policeCopter.ts';
+import { buildPoliceCopter, loadPoliceCopter } from './mech/policeCopter.ts';
 import { HUNTER_ID, POLICE_COPTER_ID, isCopter, hullHeight } from '@/game/mech/MechSpec';
 import { BATTLE_TANK_ID, BATTLE_TANK_MG_DAMAGE, BATTLE_TANK_MG_MS, DINO_FLAME_POWER, DINO_FLAME_RANGE, DINO_GROWTH, DINO_ID, DINO_STEP_HEIGHT, drownDepth, robotVoiceFor, standHeight, TANK_ID, trackedOf } from '@/game/mech/MechSpec';
 import { DRAGON_BITE_DAMAGE, DRAGON_BITE_RADIUS, DRAGON_CHARGE_BLAST, DRAGON_CHARGE_DAMAGE, DRAGON_CHARGE_MS, DRAGON_CHARGE_RANGE, DRAGON_CHARGE_SIZE, DRAGON_CHARGE_SPEED, DRAGON_PILLAR_RISE_MS, DRAGON_PILLAR_STAND,
@@ -715,12 +715,12 @@ export function vehicleLayer(
   /** Built under the loading screen: the first of each takes long, the later ones reuse its shapes. */
   let beastSamples: { dino: THREE.Object3D; lizard: THREE.Object3D } | null = null;
   /** Bots are drawn a finish at a time (RigSurface): the shaders for it, while nobody is fighting yet. */
-  const FIGHTER_KINDS = 8;
+  const FIGHTER_KINDS = 10;
   async function prepareFighters() {
     const dressed = (model: THREE.Object3D) => { hazeObject(model); return model; };
     // the ones that walk in fade in first, and keep the shader of the fade
     const fading = (model: THREE.Object3D) => { primeTrafficFade(dressed(model)); return model; };
-    const kinds: [build: () => THREE.Object3D, body?: Sculpture][] = [
+    const kinds: [build: () => THREE.Object3D, body?: Sculpture | 'policeCopter'][] = [
       [() => dressed(buildFighter(FIGHTER_PAINT)).userData.airframe as THREE.Object3D],
       [() => fading(buildMech().root), 'walker'],
       [() => fading(buildTank(FIGHTER_PAINT).root), 'tank'],
@@ -729,13 +729,17 @@ export function vehicleLayer(
       [() => dressed(beastSamples?.dino ?? buildDinoMech(FIGHTER_PAINT).root)],
       [() => dressed(buildSpider(FIGHTER_PAINT).root)],
       [() => dressed(beastSamples?.lizard ?? buildLizard(FIGHTER_PAINT).root)],
+      // The police helicopter patrols every town: some fade in, some are there already. Its own model's
+      // paint is a shader nobody else wears, and it was linked in the middle of the street (0.2-0.45 s).
+      [() => dressed(buildPoliceCopter(FIGHTER_PAINT).root), 'policeCopter'],
+      [() => fading(buildPoliceCopter(FIGHTER_PAINT).root), 'policeCopter'],
     ];
     // built one a frame; their shaders link side by side
     const linking: Promise<void>[] = [];
     for (const [build, body] of kinds) {
       // a battle that began first needs the graphics card for itself: its bots are drawn part by part till it's over
       while (!disposed && [...targets.values()].some(target => target.battle)) await new Promise(resolve => setTimeout(resolve, 2000));
-      if (body && !await loadSculptureParts(body).catch(() => null)) continue;
+      if (body && !await (body === 'policeCopter' ? loadPoliceCopter() : loadSculptureParts(body)).catch(() => null)) continue;
       await nextAssetFrame();
       if (disposed) return;
       linking.push(link(build(), body).catch(error => console.warn('Vehicle preloading', error))
@@ -744,7 +748,7 @@ export function vehicleLayer(
     beastSamples = null;
     await Promise.all(linking);
 
-    async function link(model: THREE.Object3D, body?: Sculpture) {
+    async function link(model: THREE.Object3D, body?: Sculpture | 'policeCopter') {
       const finishes = new Set<THREE.Material>();
       model.traverse(part => { if (part instanceof THREE.Mesh && !part.userData.beacon) for (const finish of [part.material].flat()) finishes.add(finish); });
       await map.prepareObject(model); // as it's drawn until its parts are put together
@@ -1664,13 +1668,31 @@ export function vehicleLayer(
   const FAR_COPY_AT = 600;
   const farCopies = new WeakMap<TargetState, THREE.Group | null>();
   const farCopyInverse = new THREE.Matrix4(), farCopyPlace = new THREE.Matrix4();
+  /** what of it is made in one frame (ms): merged at one go, a walker held the frame for 40-70 */
+  const FAR_COPY_SLICE = 2;
+  const farCopyJobs = new WeakMap<TargetState, Generator<void, THREE.Group | null>>();
+  /** The copy, once it is made (a slice a call); null till then, and for what cannot be merged. */
   function farCopyOf(target: TargetState, live: THREE.Object3D): THREE.Group | null {
     const known = farCopies.get(target);
     if (known !== undefined) return known;
+    let job = farCopyJobs.get(target);
+    if (!job) farCopyJobs.set(target, job = farCopySteps(live));
+    const until = performance.now() + FAR_COPY_SLICE;
+    do {
+      const step = job.next();
+      if (!step.done) continue;
+      farCopyJobs.delete(target);
+      farCopies.set(target, step.value);
+      return step.value;
+    } while (performance.now() < until);
+    return null;
+  }
+  function* farCopySteps(live: THREE.Object3D): Generator<void, THREE.Group | null> {
     live.updateWorldMatrix(true, true);
     farCopyInverse.copy(live.matrixWorld).invert();
-    const groups = new Map<string, { material: THREE.Material; shadow: boolean; parts: THREE.BufferGeometry[] }>();
+    const groups = new Map<string, { material: THREE.Material; shadow: boolean; parts: { source: THREE.BufferGeometry; at: THREE.Matrix4 }[] }>();
     let mergeable = true;
+    // the whole pose at once: its parts are moving on while the copy is made
     const walk = (part: THREE.Object3D) => {
       if (!part.visible || !mergeable) return;
       const mesh = part as THREE.Mesh;
@@ -1678,32 +1700,41 @@ export function vehicleLayer(
         if ((mesh as unknown as THREE.InstancedMesh).isInstancedMesh || (mesh as unknown as THREE.SkinnedMesh).isSkinnedMesh || Array.isArray(mesh.material)) { mergeable = false; return; }
         // glow cards, beams and flames: not from that far
         if (!mesh.userData.halo && !mesh.material.transparent) {
-          const geometry = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
-          geometry.morphAttributes = {};
-          geometry.applyMatrix4(farCopyPlace.multiplyMatrices(farCopyInverse, mesh.matrixWorld));
-          const names = Object.keys(geometry.attributes).sort();
-          const key = mesh.material.uuid + '|' + names.map((name) => name + geometry.attributes[name].itemSize).join(',');
+          const names = Object.keys(mesh.geometry.attributes).sort();
+          const key = mesh.material.uuid + '|' + names.map((name) => name + mesh.geometry.attributes[name].itemSize).join(',');
           let group = groups.get(key);
           if (!group) groups.set(key, group = { material: mesh.material, shadow: false, parts: [] });
-          group.parts.push(geometry);
+          group.parts.push({ source: mesh.geometry, at: farCopyPlace.multiplyMatrices(farCopyInverse, mesh.matrixWorld).clone() });
           group.shadow ||= mesh.castShadow;
         }
       }
       for (const child of part.children) walk(child);
     };
     walk(live);
-    let copy: THREE.Group | null = mergeable && groups.size ? new THREE.Group() : null;
+    if (!mergeable || !groups.size) return null;
+    yield;
+    const copy = new THREE.Group();
     for (const { material, shadow, parts } of groups.values()) {
-      const merged = copy ? mergeGeometries(parts, false) : null;
-      for (const geometry of parts) geometry.dispose();
-      if (!copy) continue;
-      if (!merged) { disposeObject(copy); copy = null; continue; }
+      const placed: THREE.BufferGeometry[] = [];
+      for (const { source, at } of parts) {
+        const geometry = source.index ? source.toNonIndexed() : source.clone();
+        geometry.morphAttributes = {};
+        // moved along with the vertices, the bounds of every part took half of all the time
+        geometry.boundingBox = geometry.boundingSphere = null;
+        geometry.applyMatrix4(at);
+        placed.push(geometry);
+        yield;
+      }
+      const merged = mergeGeometries(placed, false);
+      for (const geometry of placed) geometry.dispose();
+      if (!merged) { disposeObject(copy); return null; }
       const mesh = new THREE.Mesh(merged, material);
       mesh.castShadow = shadow;
       copy.add(mesh);
+      yield;
     }
-    if (copy) { copy.visible = false; live.parent?.add(copy); }
-    farCopies.set(target, copy);
+    copy.visible = false;
+    live.parent?.add(copy);
     return copy;
   }
 

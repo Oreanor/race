@@ -88,10 +88,18 @@ function probesOf(geometry: THREE.BufferGeometry) {
   const dots = new Float64Array(count/2);
   const sections = sectionsOf(geometry);
   const groups: { best: Float64Array; candidate: Int32Array }[] = [];
+  // straight from the arrays, and each corner once a section: triangles share theirs by the half dozen
+  const plain = !(vertices as unknown as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute && !vertices.normalized && vertices.itemSize === 3;
+  const xyz = plain ? vertices.array : null;
+  const seen = sections && corners ? new Int16Array(vertices.count).fill(-1) : null;
   for (let k = 0; k < (sections ? sections.length * 3 : vertices.count); k++) {
     const i = sections && corners ? corners.getX(k) : k;
-    const x = vertices.getX(i), y = vertices.getY(i), z = vertices.getZ(i);
     const index = sections ? sections[Math.floor(k / 3)] : 0;
+    if (seen) {
+      if (seen[i] === index) continue;
+      seen[i] = index;
+    }
+    const x = xyz ? xyz[i * 3] : vertices.getX(i), y = xyz ? xyz[i * 3 + 1] : vertices.getY(i), z = xyz ? xyz[i * 3 + 2] : vertices.getZ(i);
     const { best, candidate } = groups[index] ??= { best: new Float64Array(count).fill(-Infinity), candidate: new Int32Array(count) };
     // The second half of {-1,0,1}³ excluding zero is the negated first
     // half in reverse order. Keep the same indices and first-vertex ties.

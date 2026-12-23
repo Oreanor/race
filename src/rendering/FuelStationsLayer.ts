@@ -57,6 +57,8 @@ const MAX = 128;
 
 export function fuelStationsLayer(map0: () => ThreeMap | null = () => null): MapLayer & {
   setStations: (stations: Station[], terrain: boolean) => void;
+  /** The same a station at a time (during the drive): what is drawn changes at the end. */
+  setStationsSteps: (stations: Station[], terrain: boolean) => Generator<void>;
   scene: THREE.Scene;
   placement: THREE.Matrix4;
   fuse: (world?: SimpleLitUniforms) => void;
@@ -77,27 +79,21 @@ export function fuelStationsLayer(map0: () => ThreeMap | null = () => null): Map
     scene.add(mesh);
     return mesh;
   });
-  let origin: [number, number] | null = null;
+  let originAt: [number, number] | null = null;
   let stations: Station[] = [];
   let useTerrain = false;
   const place = new THREE.Matrix4();
   const object = new THREE.Object3D();
 
-  function rebuild() {
+  function* rebuild(stations: Station[], useTerrain: boolean): Generator<void> {
     if (!stations.length) { for (const m of meshes) m.count = 0; return; }
-    origin = stations[0].position;
+    const origin = stations[0].position;
+    const matrices: THREE.Matrix4[] = [];
     const perMeter = mercatorPerMeter(origin[1]);
-    // scene: x east, y up, z south, meters around `origin` → mercator 0..1
-    place.set(
-      perMeter, 0, 0, mercatorX01(origin[0]),
-      0, 0, perMeter, mercatorY01(origin[1]),
-      0, perMeter, 0, 0,
-      0, 0, 0, 1,
-    );
-    let count=0;
     const placed: [number,number][]=[];
     for(const station of [...stations].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0)) {
-      if(count===MAX) break;
+      if(matrices.length===MAX) break;
+      yield;
       const s=station.position, angle=station.roadHeading ?? 0;
       const cos=Math.cos(angle), sin=Math.sin(angle), step=1/111195;
       const lon=step/Math.cos(s[1]*Math.PI/180);
@@ -128,11 +124,19 @@ export function fuelStationsLayer(map0: () => ThreeMap | null = () => null): Map
         (mercatorY01(centre[1])-mercatorY01(origin[1]))/perMeter);
       object.rotation.set(0,-angle,0);
       object.updateMatrix();
-      for(const mesh of meshes) mesh.setMatrixAt(count,object.matrix);
-      count++;
+      matrices.push(object.matrix.clone());
     }
+    originAt = origin;
+    // scene: x east, y up, z south, meters around `origin` → mercator 0..1
+    place.set(
+      perMeter, 0, 0, mercatorX01(origin[0]),
+      0, 0, perMeter, mercatorY01(origin[1]),
+      0, perMeter, 0, 0,
+      0, 0, 0, 1,
+    );
     for(const mesh of meshes) {
-      mesh.count=count;
+      matrices.forEach((matrix, i) => mesh.setMatrixAt(i, matrix));
+      mesh.count=matrices.length;
       mesh.instanceMatrix.needsUpdate=true;
     }
   }
@@ -153,11 +157,15 @@ export function fuelStationsLayer(map0: () => ThreeMap | null = () => null): Map
       }
     },
     setStations(next, terrain) {
+      for (const steps = this.setStationsSteps(next, terrain); !steps.next().done;);
+    },
+    *setStationsSteps(next, terrain) {
       const same = next.length === stations.length && next.every((s, i) => s.id === stations[i].id) && terrain === useTerrain;
       if (same) return;
-      stations = next.slice(0, MAX);
+      const shown = next.slice(0, MAX);
+      yield* rebuild(shown, terrain);
+      stations = shown;
       useTerrain = terrain;
-      rebuild();
       map?.shadowTouched();
       map?.triggerRepaint();
     },
@@ -169,7 +177,7 @@ export function fuelStationsLayer(map0: () => ThreeMap | null = () => null): Map
       renderer.outputColorSpace = THREE.SRGBColorSpace;
     },
     render(_gl, args) {
-      if (fused || !renderer || !origin || !meshes[0].count) return;
+      if (fused || !renderer || !originAt || !meshes[0].count) return;
       const main = (args as { defaultProjectionData: { mainMatrix: ArrayLike<number> } }).defaultProjectionData.mainMatrix;
       camera.projectionMatrix.fromArray(Array.from(main)).multiply(place);
       renderer.resetState();

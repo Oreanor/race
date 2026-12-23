@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { metersBetween } from '../src/game/meters.ts';
 import { NearIndex } from '../src/game/nearIndex.ts';
+import { landmarksFromFeatures } from '../src/game/poi.ts';
 import type { Position } from '../src/game/VehicleController.ts';
 
 test('the place index answers as measuring against every place does, at any latitude', () => {
@@ -19,4 +20,11 @@ test('the place index answers as measuring against every place does, at any lati
     }
     assert.ok(close > 20 && close < 580, `${close} of 600`);
   }
+});
+
+test('a hotel seen from two tiles is one landmark; a museum beside it is another', () => {
+  const at = (north: number) => [2.35, 48.85 + north / 111320];
+  const named = (name: string, kind: string, north: number) => ({ geometry: { type: 'Point', coordinates: at(north) }, properties: { class: kind, name } });
+  const found = landmarksFromFeatures([named('Grand', 'hotel', 0), named('Grand', 'hotel', 20), named('Arts', 'museum', 25), named('Petit', 'hotel', 60)]);
+  assert.deepEqual(found.map((spot) => `${spot.kind} ${spot.name}`), ['hotel Grand', 'museum Arts', 'hotel Petit']);
 });

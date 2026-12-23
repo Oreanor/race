@@ -17,7 +17,7 @@
 //   &body=copter                 the Hunter (metres; &pitch=, &roll= rad, &spin= rad, &legs=0…1)
 //   &body=tank                   the tracked tank instead (unscaled, its model units; both: 9 units apart);
 //   &body=battle                 the battle tank instead (unscaled, its model units);
-//                                &walk drives it north
+//                                &walk drives it north; &insignia=usaf its army's marking (keys in insignia.ts)
 //   &raw=/models/mech/x.glb      a GLB put beside it at (raw[0]) metres to its left, scaled to its height;
 //   &solo=1                      …and the mech hidden
 //   &pieces=1                    …each of its loose pieces painted apart (numbered from the top down)
@@ -33,6 +33,7 @@ import { offsetPosition, type Position } from '@/game/VehicleController';
 import { buildMech } from '@/rendering/mech/mechModel';
 import { buildTank } from '@/rendering/mech/tankModel';
 import { buildBattleTank } from '@/rendering/mech/battleTankModel';
+import { garagePaint } from '@/rendering/vehicleLayer/garagePaint';
 import { buildCopter } from '@/rendering/mech/copterModel';
 import { loadSculptureParts } from '@/rendering/mech/walkerParts';
 import { MechRig } from '@/rendering/mech/MechRig';
@@ -110,6 +111,7 @@ export default function MechCheck() {
         if (copter) return buildCopter('#4f5c2e');
         if (battle) {
           const built = buildBattleTank('#4f5c2e');
+          garagePaint(built.root)?.insignia?.set(params.get('insignia') ?? undefined);
           built.root.scale.setScalar(1);
           return built;
         }

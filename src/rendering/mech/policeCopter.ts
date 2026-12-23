@@ -24,8 +24,35 @@ export function loadPoliceCopter() {
   return loading;
 }
 
+/** The shapes modelled here in code, merged a material each: one set for every helicopter. */
+type Finish = 'dark' | 'panel' | 'joint' | 'tube' | 'steel' | 'lamp' | 'tip';
+const solids = new Map<string, { geometry: THREE.BufferGeometry; finish: Finish }[]>();
+
 export function buildPoliceCopter(paint: string): MechModel {
   const mats = walkerMaterials();
+  /**
+   * What `model` hangs on `parent`, merged. Modelled for the first helicopter only: one flies in
+   * every minute or so, and each time the same boxes and tubes held a frame.
+   */
+  const solid = (key: string, parent: THREE.Object3D, model: (parts: THREE.Group) => void) => {
+    const finishes: Record<Finish, THREE.Material> = { ...mats, tip };
+    let shapes = solids.get(key);
+    if (!shapes) {
+      const parts = new THREE.Group();
+      model(parts);
+      bake(parts);
+      const names = Object.keys({ dark: 0, panel: 0, joint: 0, tube: 0, steel: 0, lamp: 0, tip: 0 } satisfies Record<Finish, number>) as Finish[];
+      shapes = (parts.children as THREE.Mesh<THREE.BufferGeometry, THREE.Material>[]).map(part => ({
+        geometry: part.geometry, finish: names.find(name => finishes[name] === part.material)!,
+      }));
+      solids.set(key, shapes);
+    }
+    for (const { geometry, finish } of shapes) {
+      const part = new THREE.Mesh(geometry, finishes[finish]);
+      part.userData.shared = true;
+      parent.add(part);
+    }
+  };
   const group = (parent: THREE.Object3D, name: string, x = 0, y = 0, z = 0) => {
     const node = new THREE.Group();
     node.name = name;
@@ -45,42 +72,41 @@ export function buildPoliceCopter(paint: string): MechModel {
   // The original tail rotor had broken blades. A shaft passes from the end of
   // the boom through a bearing, leaving clearance between the disc and the fin.
   const tail = group(pelvis, 'tail-rotor', 0.44, 1.83, -7.53);
-  pelvis.add(axle(0.134, 0.23, mats.joint, 0.22, tail.position.y, tail.position.z),
-    axle(0.069, 0.17, mats.panel, 0.36, tail.position.y, tail.position.z));
   const shaft = new THREE.Vector3(1, 0, 0);
   const tip = cityHaze(new THREE.MeshPhongMaterial({ color: '#ffb829', shininess: 25 }));
-  for (let i = 0; i < 3; i++) {
-    const angle = 2 * Math.PI * i / 3 + 0.22;
-    const blade = (start: number, end: number, width: number, material: THREE.Material) => {
-      const strip = mesh(new THREE.BoxGeometry(0.039, end - start, width), material, 0, (end + start) / 2, 0);
-      strip.rotation.set(angle, 0.19, 0);
-      strip.position.applyAxisAngle(shaft, angle);
-      tail.add(strip);
-    };
-    blade(0.06, 0.24, 0.083, mats.panel);
-    blade(0.24, 1.015, 0.165, mats.dark);
-    blade(1.015, 1.115, 0.165, tip);
-    blade(1.115, 1.155, 0.165, mats.dark);
-  }
-  tail.add(axle(0.142, 0.135, mats.dark), axle(0.091, 0.053, mats.panel, 0.083),
-    axle(0.043, 0.04, mats.joint, 0.117, 0, 0, 4));
-  bake(tail);
+  solid('tail', tail, parts => {
+    for (let i = 0; i < 3; i++) {
+      const angle = 2 * Math.PI * i / 3 + 0.22;
+      const blade = (start: number, end: number, width: number, material: THREE.Material) => {
+        const strip = mesh(new THREE.BoxGeometry(0.039, end - start, width), material, 0, (end + start) / 2, 0);
+        strip.rotation.set(angle, 0.19, 0);
+        strip.position.applyAxisAngle(shaft, angle);
+        parts.add(strip);
+      };
+      blade(0.06, 0.24, 0.083, mats.panel);
+      blade(0.24, 1.015, 0.165, mats.dark);
+      blade(1.015, 1.115, 0.165, tip);
+      blade(1.115, 1.155, 0.165, mats.dark);
+    }
+    parts.add(axle(0.142, 0.135, mats.dark), axle(0.091, 0.053, mats.panel, 0.083),
+      axle(0.043, 0.04, mats.joint, 0.117, 0, 0, 4));
+  });
 
   // A trunnion through the old black fittings on either side of the windscreen.
   const arms = [1, -1].map(side => {
-    pelvis.add(axle(0.077, 0.26, mats.dark, side * 0.819, 1, 2.42));
     const arm = group(pelvis, side > 0 ? 'gun-left' : 'gun-right', side * 0.95, 1, 2.42);
-    arm.add(mesh(plate(0.175, 0.18, 0.405, 0.03), mats.dark, 0, 0, 0.03),
-      axle(0.063, 0.195, mats.panel), barrel(0.078, 0.09, mats.panel, 0, 0, 0.225));
-    // Three tubes in a pair of steel collars, with dark recessed bores.
-    for (let i = 0; i < 3; i++) {
-      const a = i * 2 * Math.PI / 3;
-      const x = Math.sin(a) * 0.042, y = Math.cos(a) * 0.042;
-      arm.add(barrel(0.027, GUNS.barrel - 0.3, mats.dark, x, y, 0.3, 7),
-        barrel(0.018, 0.008, mats.tube, x, y, GUNS.barrel - 0.004, 7));
-    }
-    for (const z of [0.41, 0.724]) arm.add(barrel(0.073, 0.04, mats.panel, 0, 0, z));
-    bake(arm);
+    solid('gun', arm, parts => {
+      parts.add(mesh(plate(0.175, 0.18, 0.405, 0.03), mats.dark, 0, 0, 0.03),
+        axle(0.063, 0.195, mats.panel), barrel(0.078, 0.09, mats.panel, 0, 0, 0.225));
+      // Three tubes in a pair of steel collars, with dark recessed bores.
+      for (let i = 0; i < 3; i++) {
+        const a = i * 2 * Math.PI / 3;
+        const x = Math.sin(a) * 0.042, y = Math.cos(a) * 0.042;
+        parts.add(barrel(0.027, GUNS.barrel - 0.3, mats.dark, x, y, 0.3, 7),
+          barrel(0.018, 0.008, mats.tube, x, y, GUNS.barrel - 0.004, 7));
+      }
+      for (const z of [0.41, 0.724]) parts.add(barrel(0.073, 0.04, mats.panel, 0, 0, z));
+    });
     return arm;
   });
   const mgMuzzles = arms.map(arm => group(arm, 'muzzle-mg', 0, 0, GUNS.barrel));
@@ -89,9 +115,9 @@ export function buildPoliceCopter(paint: string): MechModel {
   // all follow the same joint, including while banking.
   const mount = group(pelvis, 'searchlight', 0, 0.235, 1.98);
   mount.rotation.x = 0.85;
-  pelvis.add(mesh(new THREE.CylinderGeometry(0.13, 0.103, 0.18, 12), mats.joint, 0, 0.35, 1.98));
-  mount.add(mesh(new THREE.SphereGeometry(0.155, 16, 10), mats.dark),
-    barrel(0.144, 0.08, mats.panel, 0, 0, 0.072));
+  solid('lamp', mount, parts => {
+    parts.add(mesh(new THREE.SphereGeometry(0.155, 16, 10), mats.dark), barrel(0.144, 0.08, mats.panel, 0, 0, 0.072));
+  });
   const lens = mesh(new THREE.CylinderGeometry(0.119, 0.119, 0.009, 24).rotateX(Math.PI / 2), mats.lamp, 0, 0, 0.156);
   mats.lamp.color.set('#829db2');
   const beam = headlampBeam(1, 0.115, 14, 90);
@@ -99,15 +125,22 @@ export function buildPoliceCopter(paint: string): MechModel {
   mount.add(lens);
 
   // A swivel under the chin, ahead of the lamp and clear of the skids.
-  pelvis.add(mesh(new THREE.CylinderGeometry(0.115, 0.085, 0.29, 12), mats.joint, 0, 0.76, 3.08));
   const monitor = group(pelvis, 'water-cannon', 0, 0.61, 3.08);
-  monitor.add(mesh(new THREE.SphereGeometry(0.115, 12, 8), mats.dark),
-    barrel(0.073, 0.31, mats.steel, 0, 0, 0.07),
-    barrel(0.09, 0.075, mats.panel, 0, 0, 0.31),
-    barrel(0.061, 0.012, mats.tube, 0, 0, 0.385));
-  bake(monitor);
+  solid('monitor', monitor, parts => {
+    parts.add(mesh(new THREE.SphereGeometry(0.115, 12, 8), mats.dark),
+      barrel(0.073, 0.31, mats.steel, 0, 0, 0.07),
+      barrel(0.09, 0.075, mats.panel, 0, 0, 0.31),
+      barrel(0.061, 0.012, mats.tube, 0, 0, 0.385));
+  });
   const waterNozzle = group(monitor, 'muzzle-water', 0, 0, 0.397);
-  bake(pelvis);
+  // what holds them all to the hull: the tail rotor's bearing, the guns' trunnions, the necks of the lamp and the cannon
+  solid('hull', pelvis, parts => {
+    parts.add(axle(0.134, 0.23, mats.joint, 0.22, tail.position.y, tail.position.z),
+      axle(0.069, 0.17, mats.panel, 0.36, tail.position.y, tail.position.z),
+      axle(0.077, 0.26, mats.dark, 0.819, 1, 2.42), axle(0.077, 0.26, mats.dark, -0.819, 1, 2.42),
+      mesh(new THREE.CylinderGeometry(0.13, 0.103, 0.18, 12), mats.joint, 0, 0.35, 1.98),
+      mesh(new THREE.CylinderGeometry(0.115, 0.085, 0.29, 12), mats.joint, 0, 0.76, 3.08));
+  });
   const gimbals = [...arms, mount, monitor];
   const direction = new THREE.Vector3();
 

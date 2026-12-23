@@ -977,7 +977,7 @@ export function createTrafficBot(
   unavailable: Set<string>,
   mood: BotMood = 'explore',
   spawnSeed = 0,
-  band: { min: number; max: number; departToward?: Position } = { min: 200, max: 1600 },
+  band: { min: number; max: number; departToward?: Position; routeLater?: boolean } = { min: 200, max: 1600 },
 ): TrafficBot {
   const start = network.randomAway(fallbackPosition, unavailable, band.min, band.max, spawnSeed)
     ?? network.randomAway(fallbackPosition, unavailable, Math.max(60, band.min * 0.5), band.max * 1.2, spawnSeed + 17)
@@ -998,8 +998,9 @@ export function createTrafficBot(
     unavailable.add(start.id);
     // Dispatch replaces a wander path immediately. Face a connected road
     // toward the call, then let the regular frame budget plan the trip.
-    if (band.departToward) {
-      const toward = headingTo(position, band.departToward);
+    // A car of the street traffic does the same with no call to go to: it faces the road it is on.
+    if (band.departToward || band.routeLater) {
+      const toward = band.departToward ? headingTo(position, band.departToward) : fallbackHeading;
       let best = -Infinity;
       for (const edge of start.edges?.values() ?? []) {
         const next = edge.a === start ? edge.b : edge.a;

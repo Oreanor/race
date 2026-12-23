@@ -730,6 +730,11 @@ export class ThreeMap {
     const properties = renderer.properties;
     const current = () => !this.contextLost && properties === renderer.properties;
     const target = renderer.getRenderTarget();
+    // asked for by the first frame that may draw it: for the traffic's first cars, 30 ms in one
+    object.traverse((part) => {
+      const { geometry } = part as THREE.Mesh;
+      if (geometry?.getAttribute('position') && !geometry.boundingSphere) geometry.computeBoundingSphere();
+    });
     let materials: Set<THREE.Material>;
     try {
       // the variant the scene draws with: into a render target (linear output)

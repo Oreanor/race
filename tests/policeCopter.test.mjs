@@ -337,3 +337,15 @@ test('the patrol flies above roofs, closes to firing range and holds fire behind
   for (let t = 24_000; t < 26_000; t += 150) host.combat.updateHunterGuns(t);
   assert.ok(shots > 0);
 });
+
+test('every helicopter has the shapes of the first and paint of its own', async () => {
+  const { buildPoliceCopter } = await import('../src/rendering/mech/policeCopter.ts');
+  const [first, second] = [buildPoliceCopter('#123'), buildPoliceCopter('#123')].map(model => {
+    const parts = [];
+    model.root.traverse(o => { if (o.isMesh && o.userData.shared) parts.push(o); });
+    return parts;
+  });
+  assert.ok(first.length > 8);
+  assert.deepEqual(first.map(o => o.geometry), second.map(o => o.geometry));
+  assert.ok(first.every((o, i) => o.material !== second[i].material && o.material.type === second[i].material.type && o.parent.name === second[i].parent.name));
+});

@@ -285,7 +285,7 @@ export class RaiderInvasion {
     const placed: Position[] = [];
     this.units = roster.map((car, index) => {
       const bot = createTrafficBot(`${this.missionKind}-raider-${index + 1}`, car.name, car, network, origin, heading, taken, 'explore',
-        seed + index * 7919, range);
+        seed + index * 7919, { ...range, routeLater: true });
       const crowded = (p: Position) => placed.some(other => metersBetween(other, p) < spread);
       let spot: Position;
       if (bossCenter) {

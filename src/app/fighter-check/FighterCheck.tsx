@@ -9,6 +9,7 @@
 //                            its nose, 90 at its right side; distance and target in metres)
 //   &cols=2                  cells per row
 //   &color=#74797d           paint; &accent= trim
+//   &insignia=usaf           a national marking in its paint (keys in insignia.ts)
 //   &gear=0                  gear up (and no ground); 0.5 halfway folded
 //   &sky=#5b7f95             the background (white smoke on the default white is not seen)
 //   &thrust=0.6              the exhaust flames
@@ -29,6 +30,7 @@ import { WorldParticles } from '@/rendering/effects/WorldParticles';
 import { offsetPosition, type Position } from '@/game/VehicleController';
 import type { ShouldersPart } from '@/game/mech/MechSpec';
 import { FIGHTER_PAINT } from '@/game/Fighter';
+import { garagePaint } from '@/rendering/vehicleLayer/garagePaint';
 
 const UP = new THREE.Vector3(0, 1, 0);
 const deg = Math.PI / 180;
@@ -73,6 +75,7 @@ export default function FighterCheck() {
         (globalThis as Record<string, unknown>)[`__${entry.slice(0, at)}`] = JSON.parse(entry.slice(at + 1));
       }
       const model = buildFighter(params.get('color') ?? FIGHTER_PAINT, params.get('accent') ?? undefined);
+      garagePaint(model)?.insignia?.set(params.get('insignia') ?? undefined);
       scene.add(model);
       const gearDown = params.get('gear') !== '0';
       const gear = model.getObjectByName('fighter-gear');

@@ -171,8 +171,17 @@ export class Places {
   }
 
   paintFuelStations() {
-    const visible = [...this.stations.values()].filter(station => metersBetween(station.position, this.game.vehicle.position) < 2500);
-    this.game.fuelLayer?.setStations(visible, this.game.settings.terrain);
+    this.game.fuelLayer?.setStations(this.fuelInView(), this.game.settings.terrain);
+  }
+
+  /** The same between frames: a place for each forecourt is looked for among the houses and the roads. */
+  *paintFuelStationsSteps(): Generator<null> {
+    const steps = this.game.fuelLayer?.setStationsSteps(this.fuelInView(), this.game.settings.terrain);
+    while (steps && !steps.next().done) yield null;
+  }
+
+  private fuelInView() {
+    return [...this.stations.values()].filter(station => metersBetween(station.position, this.game.vehicle.position) < 2500);
   }
 
   /** Map / world plaques for nearby fuel, service, banks… — on the M map and over houses while driving. */

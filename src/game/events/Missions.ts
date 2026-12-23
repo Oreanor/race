@@ -426,7 +426,11 @@ export class Missions {
     return (this.game.mapScale?.meters ?? 0) >= 1000;
   }
 
-  refillMissions() {
+  /** where each slot of a tile meets a road (null: nowhere), by the tile's own list of roads */
+  private missionSpots = new WeakMap<readonly MapFeature[], (Position | null)[]>();
+
+  /** `budget` (ms): during the drive the places of a tile that has just come in are found over several frames. */
+  refillMissions(budget = Infinity) {
     const now = performance.now();
     if (now < this.missionPopulationAt || this.game.mode !== 'roam' || this.onMission() || this.game.eventOffer || this.game.transfer.pending) return;
     this.missionPopulationAt = now + 1500;
@@ -468,8 +472,18 @@ export class Missions {
         const kind = shared === 'arena' && kinds.includes('purgatory') ? 'purgatory' : shared;
         const id = `${kind === 'purgatory' ? 'local' : 'm'}:${kind}:${tile.id}:${slot}`;
         if (!kinds.includes(kind) || this.isTaken(id)) continue;
-        const spot = missionRoadSpot(tile.roads, area.at, area.radius, ([lng, lat]) =>
-          Math.abs(lng - area.at[0]) < cellWidth * 0.48 && Math.abs(lat - area.at[1]) < cellHeight * 0.48);
+        let known = this.missionSpots.get(tile.roads);
+        if (!known) this.missionSpots.set(tile.roads, known = []);
+        let spot = known[slot];
+        if (spot === undefined) {
+          if (performance.now() - now > budget) {
+            this.missionPopulationKey = '';
+            this.missionPopulationAt = now;
+            return;
+          }
+          spot = known[slot] = missionRoadSpot(tile.roads, area.at, area.radius, ([lng, lat]) =>
+            Math.abs(lng - area.at[0]) < cellWidth * 0.48 && Math.abs(lat - area.at[1]) < cellHeight * 0.48);
+        }
         if (!spot || !inside(spot)) continue;
         const n = slot + 1;
         next.push({ id, kind, n, position: spot, label: t(`mission.${kind}`, { n }) });

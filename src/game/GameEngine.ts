@@ -868,7 +868,10 @@ export class GameEngine {
       target.addEventListener(event, fn, options);
       this.cleanups.push(() => target.removeEventListener(event, fn, options));
     };
-    // browsers keep audio locked until a key or a click
+    // Browsers keep audio locked until a key or a click. The page has had one by now: a city is loaded
+    // at the press of a button. Turning the sound on holds the page for 0.2-0.8 s, so it is done here,
+    // under the loader: it used to wait for the first key of the drive, with the camera on its way down.
+    if (navigator.userActivation?.hasBeenActive) this.audio.unlock();
     listen(window, 'pointerdown', (() => this.audio.unlock()) as EventListener);
     listen(window, 'keydown', ((e: KeyboardEvent) => {
       this.audio.unlock();
@@ -2848,7 +2851,7 @@ export class GameEngine {
     if (!this.purgatory) yield* this.coins.syncRoadPickupSteps();
     yield null;
     if (layersChanged) {
-      this.places.paintFuelStations();
+      yield* this.places.paintFuelStationsSteps();
       this.places.labelServices();
       this.travel.refreshMarkers();
       yield null;
@@ -3915,7 +3918,7 @@ export class GameEngine {
     this.mapScale = !this.approachFrom && this.mapInspecting() ? measureMapScale(this.map) : null;
     if (!this.approachFrom) {
       // UI pause stops simulation but not map activity population/loading.
-      if (this.driving) this.board.refillMissions();
+      if (this.driving) this.board.refillMissions(3);
       // players first: the bars must sit where their cars are drawn this frame, not the last one
       this.players.update();
       if (this.map.updateDamage(now)) this.collisionDirty = true;
