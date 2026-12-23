@@ -137,7 +137,8 @@ test('a pair of tight bends shortens only the folded side, in either direction',
     }
     d.frame![2] = [side * turn, 1];
     d.frame![3] = [-side * turn, 1];
-    const [a, b, c, e] = roadPavement(d, 0)[3][0].corners;
+    // on a slope the piece is cut along its middle: read the outline from its outer strips
+    const strips = roadPavement(d, 0)[3], [a, b] = strips[0].corners, [, , c, e] = strips[strips.length - 1].corners;
     const [inner, outer] = side > 0 ? [[a,b], [e,c]] : [[e,c], [a,b]];
     assert.ok(inner[0][0] < inner[1][0]);
     assert.equal(outer[0][0], 10 - turn * 4.5);
@@ -240,16 +241,6 @@ test('an exit meets the fixed edge of the next weld on either side', () => {
       assert.ok(Math.abs(h - fixed) < 0.15, 'gap of ' + Math.abs(h - fixed) + ' at ' + [x, z]);
     }
   }
-});
-
-test('a landing next to a welded fork keeps both triangles at the same seam height', () => {
-  const d = arm(1, 1, 0);
-  d.seams = new Map([[2, { a: [5, 2], b: [10, 4.5], side: 1, secondary: false }]]);
-  d.junctions = [{ origin: [15, 0], h: 19.7, dx: 0, dz: 0, radius: 6 }];
-  const pieces = roadPavement(d, 0);
-  assert.deepEqual(pieces[2][0].corners[1], pieces[3][0].corners[0]);
-  assert.equal(deckHeight(d, 2, 10, 0), 20);
-  assert.equal(deckHeight(d, 3, 15, 0), 19.7);
 });
 
 test('a joint cannot lower the section that provides clearance over a crossing', () => {

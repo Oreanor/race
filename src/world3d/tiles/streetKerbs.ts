@@ -26,13 +26,13 @@ type Section = { x: number; z: number; ox: number; oz: number };
 export type Crossing = { x: number; z: number; ux: number; uz: number; junction?: boolean };
 
 /** One common profile for the straight runs and the curves between them. */
-function profile(out: EdgeMesh, s: Section, top: number, material: number,
+function profile(out: EdgeMesh, s: Section, top: number, material: number, across = 1,
   h = out.groundAt(s.x, s.z), wh = out.groundAt((s.x + s.ox) / 2, (s.z + s.oz) / 2), oh = out.groundAt(s.ox, s.oz)) {
   const { x, z, ox, oz } = s;
   const v = out.ground.length;
   out.positions.push(x, -0.02, z, x, top, z, (x + ox) / 2, top, (z + oz) / 2, ox, 0, oz);
   out.ground.push(h, h, wh, oh);
-  out.colors.push(0, material, 0, 0, material, 0, 128, material, 0, 255, material, 0);
+  out.colors.push(0, material, 0, 0, material, 0, Math.round(128 * across), material, 0, Math.round(255 * across), material, 0);
   return v;
 }
 
@@ -192,6 +192,8 @@ export type WalkRoad = Capsule & {
 export type WalkPlan = {
   /** The verge beside road `road` at this point, looking away from it along nx, nz. */
   footing: (road: number, x: number, z: number, nx: number, nz: number) => Footing;
+  /** A deck too low to walk under stands over this point. */
+  under?: (x: number, z: number) => boolean;
   /** Middles of the painted crossings' ends, on the kerb. */
   landings?: readonly (readonly [number, number])[];
   /** Footpaths, `half` in metres. */
@@ -231,6 +233,12 @@ const ISLAND = 600, SLIM = 12;
 const REFUGE = 150;
 /** The lawn left inside a paved island is at least this large (m²). */
 const LAWN = 15;
+/** The middle of a roundabout: an island up to this size (m²) and at least this round, 1 for a true
+ * circle. A wider one is a square with people in it, a city block comes to 0.8. The rounded corners
+ * alone make a small islet nearly round. The map does not always tell a roundabout is one-way. */
+const CIRCLE = 8000, ROUND = 0.88, ISLET = 400, ROUND_ISLET = 0.95;
+/** Nobody walks there. It has the kerb stone alone, this share of a pavement's width. */
+const STONE = 0.31;
 /** The wedge between two roads running together that goes to the asphalt, at most (m²). */
 const GORE = 60;
 /** The middle of a round end stands on the asphalt by this share of its radius: the rim there is
@@ -280,7 +288,7 @@ const between = (a: Station, b: Station, t: number): Station => ({
 
 /** One band round one outline: straight sides, round ends, and an arc or a mitre in every inside corner. */
 function layBand(edges: readonly Edge[], ids: readonly number[], closed: boolean, roads: readonly WalkRoad[],
-  footing: (e: Edge, t: number) => Bay['state'], corners: Corner[]): Band {
+  footing: (e: Edge, t: number) => Bay['state'], under: (x: number, z: number) => boolean, corners: Corner[]): Band {
   const parts = ids.map((id): Part => {
     const e = edges[id], { lift, material } = roads[e.road], arc = isArc(e);
     const count = arc ? pieces(e.to - e.from, Math.PI / 8) : pieces(e.to - e.from, 1.4);
@@ -326,6 +334,10 @@ function layBand(edges: readonly Edge[], ids: readonly number[], closed: boolean
         lift: p.lift + (q.lift - p.lift) * i / count, s: 0 });
     }
     corner.stations.push(to[0]);
+    corner.bays.forEach((bay, i) => {
+      const s = between(corner.stations[i], corner.stations[i + 1], 0.5);
+      if (under(s.x + (s.ox - s.x) / 4, s.z + (s.oz - s.z) / 4)) bay.state = 'no';
+    });
     corners.push(corner);
     all.push(corner);
   });
@@ -356,15 +368,17 @@ function runs({ bays }: Band, alike: (a: Bay, b: Bay) => boolean) {
   return out;
 }
 
+/** All of an island is in sight. Across an edge the neighbour must see all of it too. */
+const inSight = (ring: readonly Station[], size: number) => (['x', 'z'] as const).every(axis => {
+  const low = Math.min(...ring.map(p => p[axis])), high = Math.max(...ring.map(p => p[axis]));
+  return low > -OVER_EDGE && high < size + OVER_EDGE && (low > 0 || high < OVER_EDGE) && (high < size || low > size - OVER_EDGE);
+});
+
 /** Decide where the band is really paved, ignoring gaps and scraps too short to make sense. */
 function settle(band: Band, size: number) {
   const { stations, bays, closed } = band;
   const ring = stations.slice(1), hole = closed ? -area(ring) : 0;
-  // Across an edge the neighbour must see all of the island too.
-  const whole = closed && (['x', 'z'] as const).every(axis => {
-    const low = Math.min(...ring.map(p => p[axis])), high = Math.max(...ring.map(p => p[axis]));
-    return low > -OVER_EDGE && high < size + OVER_EDGE && (low > 0 || high < OVER_EDGE) && (high < size || low > size - OVER_EDGE);
-  });
+  const whole = closed && inSight(ring, size);
   const length = (from: number, to: number) => stations[to].s - stations[from].s;
   // One side of a small island must not end where the other one goes on.
   if (whole && hole > 0 && (hole < ISLAND || hole / stations[stations.length - 1].s * 2 < SLIM)) {
@@ -408,6 +422,19 @@ function settle(band: Band, size: number) {
   }
   turn(same);
   return { hole, whole };
+}
+
+/** The middle of a roundabout is edged all round, whatever its roads are and whoever lives there. */
+function circle({ stations, bays, closed }: Band, size: number, under: (x: number, z: number) => boolean) {
+  const hole = closed ? -area(stations.slice(1)) : 0;
+  if (hole < LAWN || hole > CIRCLE || !bays.some(b => b.material) || !inSight(stations, size)) return false;
+  if (4 * Math.PI * hole < (hole < ISLET ? ROUND_ISLET : ROUND) * stations[stations.length - 1].s ** 2) return false;
+  bays.forEach((b, i) => {
+    const p = between(stations[i], stations[i + 1], 0.5);
+    if (b.state !== 'no' || (!b.material && !under(p.x, p.z))) b.state = 'paved';
+  });
+  for (const p of stations) { p.ox = p.x + (p.ox - p.x) * STONE; p.oz = p.z + (p.oz - p.z) * STONE; }
+  return true;
 }
 
 /** A wide street that ends on a narrow one, or a little past its middle, shows its round end on the
@@ -460,25 +487,27 @@ export function streetWalks(out: EdgeMesh, input: readonly WalkRoad[], toMerc: n
     const x = mx / toMerc, z = mz / toMerc;
     landings.add([x, z], x, z, x, z, 6);
   }
+  const under = (x: number, z: number) => !!plan.under?.(x * toMerc, z * toMerc);
   const footing = (e: Edge, t: number): Bay['state'] => {
     const road = roads[e.road];
     if (!road.material || (e.part === 1 && road.openB) || (e.part === 3 && road.openA)) return 'no';
     const [x, z] = edgePoint(e, t, WALK_WIDTH / 2 - CORNER_RADIUS), [nx, nz] = edgeNormal(e, t);
     if (Math.min(x, z) < -OVER_EDGE || Math.max(x, z) > size + OVER_EDGE) return 'far';
+    if (under(x, z)) return 'no';
     return plan.footing(e.road, x * toMerc, z * toMerc, nx, nz);
   };
 
   const corners: Corner[] = [], paved = new Set<Bay>(), firstIndex = out.index.length, firstVertex = out.ground.length;
   for (const { edges: ids, closed } of outlineRings(edges)) {
-    const band = layBand(edges, ids, closed, roads, footing, corners);
-    const { hole, whole } = settle(band, size), { stations, bays } = band;
+    const band = layBand(edges, ids, closed, roads, footing, under, corners);
+    const stone = circle(band, size, under), { hole, whole } = settle(band, size), { stations, bays } = band;
     const all = closed && bays.every(b => b.state === 'paved');
     // The speck of grass in the middle of a small paved island is paved too.
-    const filled = all && whole && hole > 0 && -area(stations.slice(1).map(p => ({ x: p.ox, z: p.oz }))) < LAWN;
+    const filled = all && whole && !stone && hole > 0 && -area(stations.slice(1).map(p => ({ x: p.ox, z: p.oz }))) < LAWN;
     for (const [from, to] of runs(band, (a, b) => (a.state === 'paved') === (b.state === 'paved'))) {
       if (bays[from].state !== 'paved') continue;
       const run = { stations: stations.slice(from, to + 1), bays: bays.slice(from, to) };
-      const rim = pave(out, run, dips(run, paths, landings, all), toMerc, !all, filled);
+      const rim = pave(out, run, dips(run, paths, landings, all), toMerc, !all, filled, stone ? STONE : 1);
       if (filled) {
         const index = earcut(rim.flatMap(v => [out.positions[3 * v], out.positions[3 * v + 2]]), undefined, 2);
         for (let i = 0; i < index.length; i += 3) face(out, rim[index[i]], rim[index[i + 1]], rim[index[i + 2]]);
@@ -535,7 +564,7 @@ function dips({ stations, bays }: Part, paths: Buckets<Capsule>, landings: Bucke
 }
 
 /** Lay a paved run. Returns the vertices along its back edge. */
-function pave(out: EdgeMesh, { stations, bays }: Part, low: Dip[], toMerc: number, dropped: boolean, filled: boolean): number[] {
+function pave(out: EdgeMesh, { stations, bays }: Part, low: Dip[], toMerc: number, dropped: boolean, filled: boolean, across: number): number[] {
   const start = stations[0].s, end = stations[stations.length - 1].s, length = end - start;
   const ramp = Math.min(RAMP, length * 0.25);
   const rise = dropped ? RISE * Math.min(1, Math.max(0, length - 5) / 4) : RISE;
@@ -581,7 +610,7 @@ function pave(out: EdgeMesh, { stations, bays }: Part, low: Dip[], toMerc: numbe
 
   const span = out.cell * out.grid, rim: number[] = [];
   const place = (p: Station, top: number, material: number) => {
-    const v = profile(out, p, top, material);
+    const v = profile(out, p, top, material, across);
     if (filled) {
       out.positions[3 * v + 10] = top;
       out.colors[3 * v + 9] = 128;

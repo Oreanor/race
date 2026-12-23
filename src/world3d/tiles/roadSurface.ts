@@ -76,7 +76,7 @@ export function deckHeight(deck: RoadDeck, i: number, x: number, z: number) {
   // Both pieces bordering a welded section must use its single grade.
   // A nearby landing must not tilt just the uncut side of the seam.
   if (deck.seams?.has(i) || deck.seams?.has(i + 1)) return deck.h[i];
-  const h = landingHeight(deck, i, x, z);
+  const h = sectionHeight(deck, i, x, z);
   const offsets = crossfalls.get(deck)?.get(i);
   if (!offsets) return h;
   const t = acrossSection(deck, i, x, z);
@@ -86,28 +86,6 @@ export function deckHeight(deck: RoadDeck, i: number, x: number, z: number) {
   const change = end ? offsets[t > 0 ? 0 : 1] * Math.abs(t) : (offsets[0] * (1 + t) + offsets[1] * (1 - t)) / 2;
   if (change >= 0 || !deck.approach) return h + change;
   return Math.max(h + change, Math.min(h, deck.approach.at.driveAt(x, z)));
-}
-
-function landingHeight(deck: RoadDeck, i: number, x: number, z: number) {
-  const base = sectionHeight(deck, i, x, z);
-  if (!deck.junctions || (deck.approach?.flat[i] === 0 && (i === 0 || i === deck.pts.length - 1))) return base;
-  let height = base, weight = 0;
-  for (const joint of deck.junctions) {
-    const dx = x - joint.origin[0], dz = z - joint.origin[1];
-    // Use one blend factor across the section. The neighbouring strip
-    // may use two corners while this one also samples the centre.
-    const [cx, cz] = deck.pts[i];
-    const t = Math.min(1, 2 - Math.hypot(cx - joint.origin[0], cz - joint.origin[1]) / joint.radius);
-    if (t <= weight) continue;
-    const plane = joint.h + dx * joint.dx + dz * joint.dz;
-    if (Math.abs(plane - base) > ONE_SURFACE) continue;
-    weight = t;
-    height = base + (plane - base) * t;
-  }
-  // A common junction plane can cut into the uphill side of a landing.
-  // Restore the same local floor used by the draped cross section after
-  // blending. The road skin and wheel triangles share this sample.
-  return weight && deck.approach ? Math.max(height, deck.approach.at.driveAt(x, z)) : height;
 }
 
 function acrossSection(deck: RoadDeck, i: number, x: number, z: number) {
@@ -229,7 +207,11 @@ export function roadPavement(deck: RoadDeck, half: number) {
     const piece: Strip[] = [];
     pieces.push(piece);
     const pivot = i === 1 && tilt?.has(0) || i === sections.length - 1 && tilt?.has(i);
-    if (!pivot && (!ramp || deck.seams?.has(i) || (ramp.flat[i-1] === 1 && ramp.flat[i] === 1))) {
+    // In a bend on a slope the inner side is much shorter than the outer one. One diagonal would
+    // carry its height across the axis: cut the piece along the middle.
+    const a = sections[i - 1], b = sections[i];
+    const bent = !deck.seams?.has(i) && Math.abs(a.h - b.h) > DRAPED_TOLERANCE && a.normal[0] * b.normal[1] !== a.normal[1] * b.normal[0];
+    if (!pivot && !bent && (!ramp || deck.seams?.has(i) || (ramp.flat[i-1] === 1 && ramp.flat[i] === 1))) {
       const corners = [corner(i-1, 0), corner(i, 0), corner(i, 1), corner(i-1, 1)];
       const seam = deck.seams?.get(i);
       if (seam) {
@@ -250,12 +232,12 @@ export function roadPavement(deck: RoadDeck, half: number) {
       }
     }
     cuts.sort((a,b) => a-b);
-    let a = corner(i-1, 0), b = corner(i, 0), from = 0;
+    let p = corner(i-1, 0), q = corner(i, 0), from = 0;
     for (let j = 1; j < cuts.length; j++) {
       if (cuts[j] - cuts[j-1] < 1e-7) continue;
       const c = corner(i, cuts[j]), d = corner(i-1, cuts[j]);
-      piece.push({ corners: [a, b, c, d], from, to: cuts[j] });
-      a = d; b = c; from = cuts[j];
+      piece.push({ corners: [p, q, c, d], from, to: cuts[j] });
+      p = d; q = c; from = cuts[j];
     }
   }
   if (deck.half) pavement.set(deck, pieces);

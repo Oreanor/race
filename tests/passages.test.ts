@@ -67,7 +67,7 @@ test('a stub of a few metres between two streets is a street, a piece of a long 
     { type: 2, properties: street, geometry: [...line(100, 900, 400, 900), ...line(430, 900, 800, 900)] },
     { type: 2, properties: { ...tunnel, layer: -1 }, geometry: line(400, 900, 430, 900) }, // under something
     { type: 2, properties: street, geometry: [...line(100, 1300, 400, 1300), ...line(430, 1300, 800, 1300)] },
-    { type: 2, properties: tunnel, geometry: line(400, 1300, 430, 1300) }, // under the street below
+    { type: 2, properties: { ...tunnel, class: 'primary' }, geometry: line(400, 1300, 430, 1300) }, // under the street below
     { type: 2, properties: street, geometry: line(415, 1100, 415, 1500) },
     { type: 2, properties: { class: 'path', subclass: 'footway' }, geometry: line(630, 1700, 800, 1700) },
     { type: 2, properties: street, geometry: line(100, 1700, 600, 1700) },
@@ -77,4 +77,52 @@ test('a stub of a few metres between two streets is a street, a piece of a long 
   assert.deepEqual([1, 3, 4, 6, 8, 12].map(i => roads.feature(i).properties.brunnel),
     [undefined, 'tunnel', 'tunnel', 'tunnel', 'underpass', 'tunnel']);
   assert.equal(roads.feature(1).properties.passage, undefined, 'no house over it');
+});
+
+test('a lesser road crosses on the ground where it goes under an ordinary one, not under a motorway or a bridge', () => {
+  const cases: [string, Record<string, unknown>][] = [
+    ['service', { class: 'service' }], ['track', { class: 'secondary' }], ['minor', { class: 'primary' }],
+    ['primary', { class: 'minor' }], ['track', { class: 'motorway' }], ['minor', { class: 'minor', brunnel: 'bridge', layer: 1 }],
+  ];
+  const roads = layer(cases.flatMap(([cls, over], i) => {
+    const y = 300 + 500 * i;
+    return [
+      { type: 2, properties: { class: cls, brunnel: 'tunnel', layer: -1 }, geometry: line(400, y, 520, y) },
+      { type: 2, properties: { class: cls }, geometry: [...line(100, y, 400, y), ...line(520, y, 800, y)] },
+      { type: 2, properties: over, geometry: line(460, y - 200, 460, y + 200) },
+    ];
+  }));
+  openBuildingPassages({ layers: { transportation: roads } } as never, 1000);
+  assert.deepEqual(cases.map((_, i) => roads.feature(3 * i).properties.brunnel),
+    [undefined, undefined, undefined, 'underpass', 'underpass', 'underpass']);
+});
+
+test('a road goes under a greater one, but does not lift its crossroads; an interchange keeps both storeys', () => {
+  const roads = layer([500, 1500, 2500].flatMap((y, i) => [
+    { type: 2, properties: { class: 'tertiary', brunnel: 'tunnel', layer: -1 }, geometry: line(400, y, 520, y) },
+    { type: 2, properties: { class: 'tertiary' }, geometry: [...line(100, y, 400, y), ...line(520, y, 800, y)] },
+    { type: 2, properties: { class: 'trunk' }, geometry: [...line(460, y - 300, 460, y + 60), ...line(460, y + 60, 460, y + 300)] },
+    // a third arm 15 m from the underpass
+    { type: 2, properties: [{ class: 'path' }, { class: 'trunk' }, { class: 'trunk', ramp: 1 }][i], geometry: line(460, y + 60, 900, y + 60) },
+  ]));
+  openBuildingPassages({ layers: { transportation: roads } } as never, 1000);
+  assert.deepEqual([0, 4, 8].map(i => roads.feature(i).properties.brunnel), ['underpass', undefined, 'underpass']);
+});
+
+test('a street cut off under a railway bridge goes on beneath it; under a track on the ground it stays a tunnel', () => {
+  const street = { class: 'primary' }, tunnel = { class: 'primary', brunnel: 'tunnel', layer: -1 };
+  const roads = layer([
+    { type: 2, properties: street, geometry: [...line(100, 100, 400, 100), ...line(550, 100, 800, 100)] },
+    { type: 2, properties: tunnel, geometry: line(400, 100, 550, 100) }, // 37 m under the station
+    { type: 2, properties: { class: 'rail', subclass: 'rail', brunnel: 'bridge', layer: 1 }, geometry: line(470, 0, 470, 200) },
+    { type: 2, properties: street, geometry: [...line(100, 900, 400, 900), ...line(550, 900, 800, 900)] },
+    { type: 2, properties: tunnel, geometry: line(400, 900, 550, 900) },
+    { type: 2, properties: { class: 'rail', subclass: 'rail' }, geometry: line(470, 800, 470, 1000) },
+    // the railway alone meets this portal: nowhere to drive on to
+    { type: 2, properties: street, geometry: line(100, 1500, 400, 1500) },
+    { type: 2, properties: tunnel, geometry: line(400, 1500, 550, 1500) },
+    { type: 2, properties: { class: 'rail', subclass: 'rail', brunnel: 'bridge', layer: 1 }, geometry: [[{ x: 470, y: 1400 }, { x: 470, y: 1600 }, { x: 550, y: 1500 }]] },
+  ]);
+  openBuildingPassages({ layers: { transportation: roads } } as never, 1000);
+  assert.deepEqual([1, 4, 7].map(i => roads.feature(i).properties.brunnel), ['underpass', 'tunnel', 'tunnel']);
 });

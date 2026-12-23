@@ -47,6 +47,25 @@ test('real openings, other storeys and the far side of the road stay open', () =
   }
 });
 
+test('a guard turns the corners of its deck and goes round the end of a slit, never across the road', () => {
+  // the lower deck ends its guard 1.5 m later: the slit between them is 0.8 m wide
+  const slit = [wall(0, 10), wall(0, 11.5, -0.8, -1)];
+  closeParapets(slit, 1);
+  assert.equal(slit.length, 2, 'nothing runs on in line here');
+  closeParapets(slit, 1, undefined, true);
+  assert.equal(slit.length, 4, 'both ends of the slit are closed');
+  const mouth = slit.find(w => Math.min(w.a.p[0], w.b.p[0]) >= 10)!;
+  for (const end of [mouth.a, mouth.b]) assert.ok(end.inner[0] > end.p[0], 'its back is to the road ahead');
+
+  const wider = [wall(0, 10), wall(10, 20, -1)];
+  closeParapets(wider, 1, undefined, true);
+  assert.equal(wider.length, 3, 'the deck widens by a metre');
+
+  const deckEnd = [wall(0, 10), wall(0, 10, 1.8, -1)];
+  closeParapets(deckEnd, 1, undefined, true);
+  assert.equal(deckEnd.length, 2, 'a narrow walkway stays open at its ends');
+});
+
 test('a scrap of guard between two roads that merge goes, a guard along a drop stays', () => {
   const pave: unknown[] = [];
   // roads on both sides: ours at z > 0, the other one from z < -0.5

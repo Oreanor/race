@@ -42,25 +42,6 @@ function insertSection(d: RoadDeck, i: number, item: Sample, node: number, frame
   }
 }
 
-/** At a T on a bank, a side street's flat end can sit several centimetres
- * above the sloping through lane. Continue the longitudinal grade across
- * the whole overlap before the side street takes up its own slope. */
-function joinLanding(node: number, group: Arm[]) {
-  const branch = group.find(a => group.every(b => b === a || b.deck !== a.deck));
-  if (!branch?.deck.approach) return;
-  const [a, b] = group.filter(v => v !== branch);
-  if (a.deck !== b.deck || !a.deck.approach || dot(a, b) > -0.95) return;
-  const d = a.deck, j = d.nodes!.indexOf(node), k = branch.deck.nodes!.indexOf(node);
-  if (j < 1 || j + 1 >= d.pts.length || k < 0 || !d.approach!.flat[j]) return;
-  const sin = Math.abs(a.x * branch.z - a.z * branch.x);
-  if (sin < 0.6) return;
-  const p = d.pts[j - 1], q = d.pts[j + 1], x = q[0] - p[0], z = q[1] - p[1];
-  const gradient = (d.h[j + 1] - d.h[j - 1]) / (x * x + z * z);
-  const radius = (d.half![j] + branch.deck.half![k]) / sin;
-  const joint = { origin: d.pts[j], h: d.h[j], dx: x * gradient, dz: z * gradient, radius };
-  for (const deck of [d, branch.deck]) (deck.junctions ??= []).push(joint);
-}
-
 type Shoulder = { offset: number; limit: number; sum: number; weight: number };
 type Contact = { gap: number; terms: [Shoulder, number][]; slack?: number };
 
@@ -228,7 +209,6 @@ export function joinRoadForks(plan: Map<number, PlannedRoad>, way: (id: number) 
     if (group.length < 3) continue;
     const stem = group.find(a => group.every(b => b === a || dot(a, b) < -0.8));
     if (!stem) {
-      if (group.length === 3) joinLanding(node, group);
       continue;
     }
     const start = (arm: Arm) => arm.deck.nodes!.indexOf(node);

@@ -30,12 +30,12 @@ function transport(lines) {
     layer.writeStringField(1, 'transportation');
     layer.writeVarintField(5, 4096);
     layer.writeVarintField(15, 2);
-    const fields = ['class', 'subclass', 'brunnel', 'oneway'];
+    const fields = ['class', 'subclass', 'brunnel', 'oneway', 'ramp'];
     for (const key of fields) layer.writeStringField(3, key);
     let value = 0;
-    for (const [points, cls, sub, bridge, oneway] of lines) {
+    for (const [points, cls, sub, bridge, oneway, ramp] of lines) {
       const tags = [];
-      [cls, sub, bridge, oneway].forEach((v, i) => {
+      [cls, sub, bridge, oneway, ramp].forEach((v, i) => {
         if (!v) return;
         layer.writeMessage(4, (_, field) => field.writeStringField(1, v));
         tags.push(i, value++);
@@ -428,7 +428,8 @@ test('zoning and roads alone cannot produce a paved junction or crossing', () =>
 });
 
 test('one long block makes a street of the whole neighbourhood, on both sides, and no further', () => {
-  const town = roadsideTile(street, [['building', 'tower', [[1780, 2074, 536, 160, 62]]]]);
+  // the street goes on for more than a section past the last place with a town about it
+  const town = roadsideTile([[[[1200, 2048], [3200, 2048]], 'minor']], [['building', 'tower', [[1780, 2074, 536, 160, 62]]]]);
   const at = kerbHeight(town, 2048, 2048);
   for (let x = -115; x <= 115; x += 2) {
     for (const side of [-3.35, 3.35]) assert.ok(at(x, side) > 0.23, 'missing paving at ' + x + ', ' + side);
@@ -476,6 +477,26 @@ test('a roundabout drawn in one line with its street keeps the pavement off its 
     assert.equal(at(x, z), null, 'pavement across the ring at ' + x + ', ' + z);
   }
   assert.ok(at(60, 3.4) > 0.2 && at(60, -3.4) > 0.2, 'the street has lost its pavement');
+});
+
+test('a slip road between streets keeps the pavement, one off a main road has none', () => {
+  for (const cls of ['tertiary', 'primary']) {
+    const at = kerbHeight(roadsideTile([[[[1700, 2048], [2048, 2048]], 'minor'], [[[2048, 2048], [2400, 2048]], cls, undefined, undefined, '1', '1']], [district]), 2048, 2048);
+    for (const x of [10, 20, 40]) assert.equal(at(x, 3.4) > 0.2, cls === 'tertiary', cls + ' at ' + x);
+  }
+});
+
+test('the middle of a roundabout has a kerb all round and no pavement, the street about it has both', () => {
+  const turn = (r, t) => [Math.round(2048 + r * Math.cos(t)), Math.round(2048 + r * Math.sin(t))];
+  const ring = Array.from({ length: 17 }, (_, i) => turn(44, i * Math.PI / 8));
+  const town = roadsideTile([[ring, 'minor'], ...[0, 6, 11].map(i => [[ring[i], turn(300, i * Math.PI / 8)], 'minor'])], [['building', 'tower', [[1700, 1700, 696, 696, 20]]]]);
+  const at = kerbHeight(town, 2048, 2048), axis = 44 * k * town.metersScale;
+  const across = (t, from, to) => { let n = 0; for (let r = from; r < to; r += 0.02) if (at(r * Math.cos(t), r * Math.sin(t)) > 0.2) n++; return n * 0.02; };
+  for (let i = 0; i < 16; i++) {
+    const t = (i + 0.5) * Math.PI / 8, inside = across(t, axis - 8, axis);
+    assert.ok(inside > 0.08 && inside < 0.6, 'inside at ' + i + ': ' + inside.toFixed(2));
+    if (![0, 5, 6, 10, 11, 15].includes(i)) assert.ok(across(t, axis, axis + 8) > 1, 'outside at ' + i);
+  }
 });
 
 test('an unbranched verge keeps its height across a reversed map split, even opposite a T', () => {
@@ -528,6 +549,23 @@ test('a skew T joins both footways with a raised, rounded kerb and leaves the st
     for (let s = 0; s < 12; s += 0.2) for (const side of [-1, 1]) {
       assert.equal(at(u[0]*s - side*3*u[1], u[1]*s + side*3*u[0]), null);
     }
+  }
+});
+
+test('no kerb crosses a street where it climbs to a bridge, in the middle of its line or from a T', () => {
+  const span = [[[2300, 2048], [2500, 2048]], 'secondary', '', 'bridge'];
+  const under = [[[2400, 1800], [2400, 2300]], 'primary'];
+  const straight = [[[1640, 2048], [1900, 2048], [2040, 2048], [2160, 2048], [2300, 2048]], 'secondary'];
+  const mouth = [[[1900, 2048], [2300, 2048]], 'secondary'], cross = [[[1900, 1640], [1900, 2048], [1900, 2440]], 'secondary'];
+  for (const lines of [[straight, span, under], [cross, mouth, span, under]]) {
+    const town = roadsideTile(lines, [district]);
+    const at = kerbHeight(town, 1900, 2048);
+    const metres = k * town.metersScale;
+    for (let x = 0; x < 390 * metres; x += 0.15) for (const z of [-2, 0, 2]) {
+      assert.equal(at(x, z), null, `a kerb in the lane ${x.toFixed(1)} m on`);
+    }
+    // on the ground beside it the pavement is there
+    assert.ok(lines[0] === cross ? at(-4, 0) > 0.2 : at(-20, 4) > 0.2, 'the street has lost its pavement');
   }
 });
 

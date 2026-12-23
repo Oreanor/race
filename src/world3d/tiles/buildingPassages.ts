@@ -14,6 +14,26 @@ function street(p: Record<string, unknown>) {
   return !isPedestrian(cls, sub) && !!roadStyle(cls, sub, Number(p.ramp) === 1);
 }
 
+/** A railway on a bridge crosses over the streets under it just as a street does. */
+function railBridge(p: Record<string, unknown>) {
+  return p.brunnel === 'bridge' && (p.class === 'rail' || p.class === 'transit');
+}
+
+/** The ground is never dug, so whatever goes over an underpass is lifted a whole storey, with every
+ * road that meets it there: a farm track or a lane between rows of parked cars put a crossroads in
+ * an open field on a dam. The greater road keeps its place and the lesser gives way: a street, a
+ * lane or a track always, a larger road where a junction would be lifted. It crosses on the ground,
+ * unless a motorway, a bridge or a railway goes over it. */
+const RANK = ['track', 'service', 'minor', 'tertiary', 'secondary', 'primary', 'trunk'];
+const STREET = RANK.indexOf('minor'), NEVER = Infinity;
+/** how far (m) from the underpass a junction still rides up with the road over it */
+const JUNCTION_REACH = 60;
+
+function rank(p: Record<string, unknown>) {
+  if (p.brunnel === 'bridge' || p.class === 'motorway') return NEVER;
+  return Math.max(0, RANK.indexOf(String(p.class)));
+}
+
 /** Interior intersection of two polylines. A vertex inside either polyline
  * counts, but a street meeting a portal or ending there does not. */
 function crosses(line: Ring, road: Ring, n: number) {
@@ -31,11 +51,13 @@ function crosses(line: Ring, road: Ring, n: number) {
 }
 
 /** Sometimes only the lower road is tagged. Require mapped streets at
- * both portals and a crossing strictly between them. Index just the short
- * candidate passages, so a busy tile needs only one scan of its streets. */
-function findUnderpasses(roads: VectorTile['layers'][string], candidates: Map<number, Ring[]>, open: Set<number>) {
-  if (!candidates.size) return;
-  const cells = new Map<number, Ring[]>(), crossed = new Set<Ring>();
+ * both portals and a street or a railway bridge strictly between them. Index just the short
+ * candidate passages, so a busy tile needs only one scan of its streets.
+ * Returns those that cross on the ground instead. */
+function findUnderpasses(roads: VectorTile['layers'][string], candidates: Map<number, Ring[]>, open: Set<number>, metres: number) {
+  const level = new Set<number>();
+  if (!candidates.size) return level;
+  const cells = new Map<number, Ring[]>(), crossed = new Map<Ring, number>();
   const key = (p: Ring[number]) => p.y * 65536 + p.x;
   const portals = new Set<number>();
   const visit = (line: Ring, i: number, fn: (cell: number) => void) => {
@@ -53,17 +75,56 @@ function findUnderpasses(roads: VectorTile['layers'][string], candidates: Map<nu
   }
   for (let i = 0; i < roads.length; i++) {
     const f = roads.feature(i);
-    if (f.type !== 2 || (f.properties.brunnel === 'tunnel' && !open.has(i)) || !street(f.properties)) continue;
+    const onRoad = street(f.properties), over = rank(f.properties);
+    if (f.type !== 2 || (f.properties.brunnel === 'tunnel' && !open.has(i)) || (!onRoad && !railBridge(f.properties))) continue;
     for (const road of f.loadGeometry()) {
-      for (const p of road) portals.delete(key(p));
+      if (onRoad) for (const p of road) portals.delete(key(p));
       for (let n = 1; n < road.length; n++) visit(road, n, cell => {
-        for (const line of cells.get(cell) ?? []) if (!crossed.has(line) && crosses(line, road, n)) crossed.add(line);
+        for (const line of cells.get(cell) ?? []) if (over > (crossed.get(line) ?? -1) && crosses(line, road, n)) crossed.set(line, over);
       });
     }
   }
+  const doubtful = new Map<Ring, number>();
   for (const [i, lines] of candidates) {
     if (!lines.every(l => crossed.has(l) && !portals.has(key(l[0])) && !portals.has(key(l[l.length - 1])))) candidates.delete(i);
+    else {
+      const own = rank(roads.feature(i).properties), over = Math.max(...lines.map(l => crossed.get(l)!));
+      if (over === NEVER || (own > STREET && own >= over)) continue;
+      if (own <= STREET) level.add(i);
+      else for (const line of lines) doubtful.set(line, crossed.get(line)!);
+    }
   }
+  const lifted = junctionsOver(roads, doubtful, JUNCTION_REACH / metres);
+  for (const [i, lines] of candidates) if (lines.some(l => lifted.has(l))) level.add(i);
+  for (const i of level) candidates.delete(i);
+  return level;
+}
+
+/** Of these underpasses, those with a junction of the road over them within `reach`.
+ * Slip roads do not count: an interchange is meant to stand in two storeys. */
+function junctionsOver(roads: VectorTile['layers'][string], lines: Map<Ring, number>, reach: number) {
+  const found = new Set<Ring>();
+  if (!lines.size) return found;
+  const arms = new Map<Ring, Map<number, { arms: number; over: boolean }>>();
+  for (let i = 0; i < roads.length; i++) {
+    const f = roads.feature(i);
+    if (f.type !== 2 || f.properties.brunnel || Number(f.properties.ramp) === 1 || !street(f.properties)) continue;
+    const own = rank(f.properties);
+    for (const road of f.loadGeometry()) road.forEach((p, n) => {
+      for (const [line, over] of lines) {
+        const m = line[Math.floor(line.length / 2)];
+        if (Math.abs(p.x - m.x) > reach || Math.abs(p.y - m.y) > reach) continue;
+        const near = arms.get(line) ?? new Map<number, { arms: number; over: boolean }>(), key = p.y * 65536 + p.x;
+        const at = near.get(key) ?? { arms: 0, over: false };
+        at.arms += n > 0 && n < road.length - 1 ? 2 : 1;
+        at.over ||= own === over;
+        near.set(key, at);
+        arms.set(line, near);
+        if (at.arms > 2 && at.over) found.add(line);
+      }
+    });
+  }
+  return found;
 }
 
 function inside(x: number, y: number, ring: Ring) {
@@ -83,7 +144,7 @@ function inside(x: number, y: number, ring: Ring) {
  * level: its `brunnel` goes (a footway only needs to be short and under a building), so everything that reads the tile (road mesh, traffic, spawn) takes it as a street. `tileMeters`: the tile's width in metres.
  * So is a stub of a few metres between two streets with nothing over it: left out, it was a hole in
  * the road with the kerbs turning round both ends.
- * Also recognize short road underpasses, keeping them on a separate level.
+ * Also recognize short road underpasses, keeping them on a separate level (a lesser road crosses on the ground).
  * Patches the layer's `feature()` in place for all consumers.
  */
 export function openBuildingPassages(vt: VectorTile, tileMeters: number) {
@@ -115,14 +176,14 @@ export function openBuildingPassages(vt: VectorTile, tileMeters: number) {
   }
   const stubs = [...underpasses].filter(([i, lines]) => !(Number(roads.feature(i).properties.layer) < 0)
     && lines.every(line => length(line) * metres <= STUB_MAX_M));
-  findUnderpasses(roads, underpasses, open);
+  const level = findUnderpasses(roads, underpasses, open, metres);
   // On the surface at both ends: a long tunnel can come cut into pieces as short.
   const surface = stubs.length ? vertices(roads, p => p.brunnel !== 'tunnel' && street(p)) : null;
   const stubbed = new Set<number>();
   for (const [i, lines] of stubs) {
-    if (!underpasses.has(i) && lines.every((line, part) => meets(line[0], i, part, surface!) && meets(line[line.length - 1], i, part, surface!))) stubbed.add(i);
+    if (!underpasses.has(i) && !level.has(i) && lines.every((line, part) => meets(line[0], i, part, surface!) && meets(line[line.length - 1], i, part, surface!))) stubbed.add(i);
   }
-  if (!open.size && !stubbed.size && !underpasses.size) return;
+  if (!open.size && !stubbed.size && !underpasses.size && !level.size) return;
   const feature = roads.feature.bind(roads);
   roads.feature = (i: number) => {
     const f = feature(i);
@@ -131,7 +192,7 @@ export function openBuildingPassages(vt: VectorTile, tileMeters: number) {
       // Still a street, but the house over it keeps its outline.
       f.properties.passage = true;
     }
-    if (stubbed.has(i)) delete f.properties.brunnel;
+    if (stubbed.has(i) || level.has(i)) delete f.properties.brunnel;
     if (underpasses.has(i)) {
       f.properties.brunnel = 'underpass';
       f.properties.layer = Math.min(-1, Number(f.properties.layer) || 0);

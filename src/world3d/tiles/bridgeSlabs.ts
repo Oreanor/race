@@ -16,7 +16,7 @@ import earcut from 'earcut';
 import { classifyRings, type VectorTile } from '@mapbox/vector-tile';
 import { seededRandom } from '../map/sharedRandom.ts';
 import { clipHalf } from './groundVector.ts';
-import { ROAD_CLEARANCE_MIN, type RoadDeck as Deck } from './roadNetwork.ts';
+import { ONE_SURFACE, ROAD_CLEARANCE_MIN, type RoadDeck as Deck } from './roadNetwork.ts';
 import { exposedIntervals, fitBank, pavementHeight, roadPavement, surfacePlane } from './roadSurface.ts';
 import { PARAPET, PARAPET_WIDTH, type Parapet } from './parapets.ts';
 
@@ -154,7 +154,7 @@ function recess(face: Corner[], w: SlabWorld) {
       }
       if (overlap.length < 3) continue;
       const difference = Math.max(...overlap.map(gap));
-      if (difference < 0.45) lower = Math.max(lower, difference);
+      if (difference < ONE_SURFACE) lower = Math.max(lower, difference);
     }
   }
   return lower;
@@ -303,7 +303,9 @@ export function buildBridgeSlabs(b: StructureBuilder, outlines: BridgeOutline[],
     for (const br of bridges) {
       if (Math.min(a[0],b[0]) > br.box[2] || Math.max(a[0],b[0]) < br.box[0] ||
           Math.min(a[1],b[1]) > br.box[3] || Math.max(a[1],b[1]) < br.box[1]) continue;
-      for (const ring of br.rings) {
+      // The very outline the slab is drawn from. The next tile's copy of it differs by a rounding:
+      // measured against that one, the road left the guard to the slab, and the slab to the road.
+      for (const ring of br.own) {
         const ts = [0,1];
         for (let i=0;i<ring.length;i++) {
           const p=ring[i], q=ring[(i+1)%ring.length], ux=q[0]-p[0], uz=q[1]-p[1];

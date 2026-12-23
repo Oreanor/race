@@ -1,5 +1,5 @@
 import earcut from 'earcut';
-import type { RoadPoint as Pt } from './roadNetwork.ts';
+import { ONE_SURFACE, type RoadPoint as Pt } from './roadNetwork.ts';
 
 type Color = [number, number, number];
 type Corner = [number, number, number, number];
@@ -20,8 +20,8 @@ const BASE = 0.05;
 const WELD = 0.35;
 /** No car fits through this (m), and a footway's own opening is wider: it is a tear, not a passage. */
 const TEAR = 2;
-/** Ends this far apart in height belong to different storeys. */
-const SAME_LEVEL = 0.45;
+/** The two guards of a slit stop up to half a piece of road apart where it closes (m). */
+const NOSE = 4;
 
 const tipKey = (p: Pt) => Math.round(p[0] * 1000) + ',' + Math.round(p[1] * 1000);
 
@@ -31,7 +31,7 @@ function pairTips(walls: Parapet[]) {
   const open = new Map<string, Tip[]>(), pairs: [Tip, Tip][] = [];
   for (const wall of walls) for (const [end, other] of [[wall.a, wall.b], [wall.b, wall.a]]) {
     const key = tipKey(end.p), list = open.get(key);
-    const i = list ? list.findIndex(t => Math.abs(t.end.h - end.h) < SAME_LEVEL) : -1;
+    const i = list ? list.findIndex(t => Math.abs(t.end.h - end.h) < ONE_SURFACE) : -1;
     if (i >= 0) pairs.push([list!.splice(i, 1)[0], { wall, end, other }]);
     else if (list) list.push({ wall, end, other });
     else open.set(key, [{ wall, end, other }]);
@@ -48,24 +48,40 @@ const foot = (end: End): [number, number] => end.foot ?? [end.h, BASE];
  * (a neighbour's pavement, a taper, a change of map feature), so two runs of one
  * barrier can stop short of each other. Pair the loose ends, nearest first: weld those
  * that almost touch and put a wall across the narrow tears that run on in line.
- * The retaining wall (or slab edge) below is torn in the same place: close it with them. */
-export function closeParapets(walls: Parapet[], scale: number, mesh?: Pick<Mesh, 'quad' | 'bridgeSolids'>) {
+ * The retaining wall (or slab edge) below is torn in the same place: close it with them.
+ *
+ * `corners`: the guard is the edge of the pavement, walked with the road on one hand all the way.
+ * So it also turns a corner: where a deck changes its width, and round the end of a slit between
+ * two decks that become one. Only across the pavement itself, from one side to the other, it does not go. */
+export function closeParapets(walls: Parapet[], scale: number, mesh?: Pick<Mesh, 'quad' | 'bridgeSolids'>, corners = false) {
   type Loose = Tip & { out: Pt; used?: boolean };
-  const cell = TEAR * scale, cells = new Map<string, Loose[]>();
+  const cell = (corners ? NOSE : TEAR) * scale, cells = new Map<string, Loose[]>();
   const pairs: { a: Loose; b: Loose; d: number }[] = [];
+  /** Both runs head into the gap, with the road on the same side of it. */
+  const continues = (a: Loose, b: Loose, dx: number, dz: number, d: number) => {
+    if ((a.out[0] * dx + a.out[1] * dz) < 0.5 * d || (b.out[0] * dx + b.out[1] * dz) > -0.5 * d) return false;
+    const side = ({ p, inner }: End) => dx * (inner[1] - p[1]) - dz * (inner[0] - p[0]);
+    return side(a.end) * side(b.end) > 0;
+  };
+  /** Which hand the road is on, walking off the end of a run. */
+  const hand = ({ out, end: { p, inner } }: Loose) => Math.sign(out[0] * (inner[1] - p[1]) - out[1] * (inner[0] - p[0]));
+  const turns = (a: Loose, b: Loose, dx: number, dz: number, d: number) => {
+    if (hand(a) !== -hand(b)) return false;
+    const facing = ({ end: { p, inner } }: Loose, sign: number) => ((inner[0] - p[0]) * dx + (inner[1] - p[1]) * dz) * sign > 0.2 * d * Math.hypot(inner[0] - p[0], inner[1] - p[1]);
+    if (facing(a, 1) && facing(b, -1)) return false;
+    if (d <= TEAR * scale) return true;
+    return a.out[0] * b.out[0] + a.out[1] * b.out[1] > 0.5 && Math.abs(a.out[0] * dz - a.out[1] * dx) < TEAR * scale;
+  };
   for (const tip of pairTips(walls).loose) {
     const ex = tip.end.p[0] - tip.other.p[0], ez = tip.end.p[1] - tip.other.p[1], len = Math.hypot(ex, ez) || 1;
     const b: Loose = { ...tip, out: [ex / len, ez / len] };
     const [x, z] = b.end.p, cx = Math.floor(x / cell), cz = Math.floor(z / cell);
     for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const a of cells.get((cx + i) + ',' + (cz + j)) ?? []) {
-      if (a.wall === b.wall || Math.abs(a.end.h - b.end.h) >= SAME_LEVEL) continue;
+      if (a.wall === b.wall || Math.abs(a.end.h - b.end.h) >= ONE_SURFACE) continue;
       const dx = x - a.end.p[0], dz = z - a.end.p[1], d = Math.hypot(dx, dz);
       if (d > cell) continue;
       if (d > WELD * scale) {
-        // Both runs must head into the gap, with the road on the same side of it.
-        if ((a.out[0] * dx + a.out[1] * dz) < 0.5 * d || (b.out[0] * dx + b.out[1] * dz) > -0.5 * d) continue;
-        const side = ({ p, inner }: End) => dx * (inner[1] - p[1]) - dz * (inner[0] - p[0]);
-        if (side(a.end) * side(b.end) <= 0) continue;
+        if (corners ? !turns(a, b, dx, dz, d) : !continues(a, b, dx, dz, d)) continue;
       }
       pairs.push({ a, b, d });
     }
@@ -77,14 +93,20 @@ export function closeParapets(walls: Parapet[], scale: number, mesh?: Pick<Mesh,
     a.used = b.used = true;
     if (d > WELD * scale) {
       const color = a.wall.skirt ?? b.wall.skirt;
+      let from = a.end.inner, to = b.end.inner;
+      if (corners) {
+        const [x, z] = a.end.p, [u, v] = b.end.p, w = PARAPET_WIDTH * scale * hand(a) / d;
+        from = [x - (v - z) * w, z + (u - x) * w];
+        to = [u - (v - z) * w, v + (u - x) * w];
+      }
       if (mesh && color) {
         const bottom = (end: End) => foot(end)[0] + foot(end)[1];
         mesh.quad(skirt(a.end, b.end), color);
-        mesh.bridgeSolids.push(...a.end.p, ...b.end.p, ...b.end.inner, ...a.end.inner,
+        mesh.bridgeSolids.push(...a.end.p, ...b.end.p, ...to, ...from,
           bottom(a.end), a.end.h + BASE, bottom(b.end), b.end.h + BASE, 0);
       }
       const { face, back, cap } = a.wall;
-      walls.push({ a: { p: a.end.p, inner: a.end.inner, h: a.end.h }, b: { p: b.end.p, inner: b.end.inner, h: b.end.h }, face, back, cap });
+      walls.push({ a: { p: a.end.p, inner: from, h: a.end.h }, b: { p: b.end.p, inner: to, h: b.end.h }, face, back, cap });
       continue;
     }
     const p: Pt = [(a.end.p[0] + b.end.p[0]) / 2, (a.end.p[1] + b.end.p[1]) / 2];
@@ -139,7 +161,7 @@ function mergeDividers(mesh: Mesh, scale: number, beside: Beside, pave: (corners
   };
   // The outline of a closed island, end to end; null where the run is no single loop.
   const outline = (run: Parapet[]): End[] | null => {
-    const near = (a: End, b: End) => tipKey(a.p) === tipKey(b.p) && Math.abs(a.h - b.h) < SAME_LEVEL;
+    const near = (a: End, b: End) => tipKey(a.p) === tipKey(b.p) && Math.abs(a.h - b.h) < ONE_SURFACE;
     const rest = run.slice(1), loop = [run[0].a];
     let end = run[0].b;
     while (rest.length) {
@@ -207,6 +229,7 @@ function mergeDividers(mesh: Mesh, scale: number, beside: Beside, pave: (corners
 export function buildParapets(mesh: Mesh, scale: number, beside?: Beside, pave?: (corners: Corner[]) => void) {
   closeParapets(mesh.parapets, scale, mesh);
   if (beside && pave) mergeDividers(mesh, scale, beside, pave);
+  closeParapets(mesh.parapets, scale, mesh, true);
   const side = (p: Pt, q: Pt, h: number, color: Color) =>
     mesh.quad([[...p, h, BASE], [...q, h, BASE], [...q, h, PARAPET], [...p, h, PARAPET]], color);
   const connect = ({ end: c, other: d }: Tip, { end: a, other: b, wall }: Tip) => {

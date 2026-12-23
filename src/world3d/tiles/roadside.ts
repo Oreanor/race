@@ -3,12 +3,14 @@ import type { MapFeature } from '../../game/WaterCollisionController.ts';
 import { mercatorX, mercatorY } from '../mercator.ts';
 import { fillRings } from './groundVector.ts';
 import { solidPart } from './buildingForm.ts';
+import { SECTION } from './streetSections.ts';
 
 const TOWN = /^(residential|neighbourhood|suburb|quarter|commercial|retail|industrial|school|college|university|hospital|kindergarten|library)$/;
 const OPEN = /^(farmland|farmyard|meadow|orchard|vineyard|forest|wood|wetland|scrub|sand|beach|quarry)$/;
 
 export type Frontage = (x: number, z: number, nx: number, nz: number) => boolean;
-/** `settled`: a town or suburb round this point, whatever stands right beside it. */
+/** `settled`: a town or suburb round this point, whatever stands right beside it. It holds for
+ * SECTION metres past the edges of the tile as well. */
 export type BuiltUp = Frontage & { settled: (x: number, z: number) => boolean };
 
 /** How far (m) a house makes its surroundings a neighbourhood, and how many it takes.
@@ -51,6 +53,11 @@ export function builtUpAt(features: Record<string, MapFeature[]>, corner: Point,
   // of a cut count the same houses, so a pavement does not stop there.
   const around = AROUND * toMerc, cells = Math.ceil(span / around) + 2;
   const near = new Map<number, [number, number, number, number, number][]>();
+  // Town land with the rim of the tiles around: a point past the edge must need as many houses
+  // here as it does over there.
+  const rim = neighbours.length ? Math.ceil(SECTION * toMerc / step) + 1 : 0, wide = grid + 2 * rim;
+  const townland = rim ? new Uint8Array((wide + 1) ** 2) : town;
+  if (rim) for (let j = 0; j <= grid; j++) townland.set(town.subarray(j * stride, (j + 1) * stride), (j + rim) * (wide + 1) + rim);
   const outline = (ring: Point[], props: MapFeature['properties'], dx = 0, dy = 0) => {
     if (ring.length < 3) return;
     let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
@@ -64,8 +71,8 @@ export function builtUpAt(features: Record<string, MapFeature[]>, corner: Point,
       // an apartment block makes a neighbourhood sooner than a cottage, a shopping centre by itself
       const weight = area >= 3000 ? SETTLED : area >= 600 || Number(props?.render_height ?? props?.height ?? 0) >= 14 ? 2 : 1;
       const house: [number, number, number, number, number] = [left, top, right, bottom, weight];
-      for (let j = Math.max(-1, Math.floor(top / around)); j <= Math.min(cells, Math.floor(bottom / around)); j++) {
-        for (let i = Math.max(-1, Math.floor(left / around)); i <= Math.min(cells, Math.floor(right / around)); i++) {
+      for (let j = Math.max(-2, Math.floor(top / around)); j <= Math.min(cells, Math.floor(bottom / around)); j++) {
+        for (let i = Math.max(-2, Math.floor(left / around)); i <= Math.min(cells, Math.floor(right / around)); i++) {
           const key = j * 4096 + i, list = near.get(key);
           if (list) list.push(house); else near.set(key, [house]);
         }
@@ -111,9 +118,19 @@ export function builtUpAt(features: Record<string, MapFeature[]>, corner: Point,
     for (const poly of polygons(f)) if (poly[0]) outline(poly[0].map(local), f.properties);
   }
   for (const { dx, dy, vt } of neighbours) {
+    const land = vt.layers.landuse;
+    for (let i = 0; i < (land?.length ?? 0); i++) {
+      const f = land.feature(i), scale = span / land.extent;
+      if (f.type !== 3 || !TOWN.test(String(f.properties.class ?? ''))) continue;
+      const [x, z, u, v] = f.bbox().map((n, axis) => n * scale + (axis % 2 ? dy : dx) * span + rim * step);
+      if (u < 0 || v < 0 || x > wide * step || z > wide * step) continue;
+      for (const poly of classifyRings(f.loadGeometry())) {
+        fillRings(poly.map(ring => ring.map((p): Point => [(p.x * scale + dx * span) + rim * step, (p.y * scale + dy * span) + rim * step])), wide, step, townland);
+      }
+    }
     const layer = vt.layers.building;
     if (!layer) continue;
-    const k = span / layer.extent, margin = Math.max((context + pad) * step, around) / k;
+    const k = span / layer.extent, margin = Math.max((context + pad) * step, around + SECTION * toMerc) / k;
     for (let i = 0; i < layer.length; i++) {
       const f = layer.feature(i);
       if (f.type !== 3 || raised(f.properties)) continue;
@@ -127,7 +144,8 @@ export function builtUpAt(features: Record<string, MapFeature[]>, corner: Point,
   }
   const cell = (x: number) => Math.min(grid, Math.max(0, Math.round(x / step)));
   const settled = (x: number, z: number) => {
-    const need = town[cell(z) * stride + cell(x)] ? 2 : SETTLED;
+    const at = (v: number) => Math.min(wide, Math.max(0, Math.round(v / step) + rim));
+    const need = townland[at(z) * (wide + 1) + at(x)] ? 2 : SETTLED;
     const cx = Math.floor(x / around), cz = Math.floor(z / around);
     const seen = new Set<object>();
     let count = 0;

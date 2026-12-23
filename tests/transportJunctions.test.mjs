@@ -330,6 +330,43 @@ test('a widening fork has one continuous cross-section all the way to separation
   }
 });
 
+test('a road on a mapped bridge keeps its guard when the next tile rounds the outline otherwise', () => {
+  // The outline runs a hand inside the road's edge. The next tile has its own copy of it, a unit or two wider.
+  const road = path([[1540, 2048], [2550, 2048]], true), below = path([[2029, 1700], [2029, 2400]]);
+  const outline = d => ({ cls: 'bridge', polygon: rect(1570, 2039 - d, 2530, 2057 + d) });
+  const next = features => [{ dx: 1, dy: 0, buffer: encode(features.map(f => ({ ...f,
+    ...(f.lines && { lines: f.lines.map(l => l.map(([x, y]) => [x - 4096, y])) }), ...(f.polygon && { polygon: f.polygon.map(([x, y]) => [x - 4096, y]) }) }))) }];
+  for (const wider of [0, 1, 2]) {
+    const data = build([road, below, outline(0)], null, undefined, [], { neighbours: next([road, below, outline(wider)]) });
+    const s = data.bridgeSolids;
+    for (const side of [-1, 1]) for (let x = 1850; x < 2200; x += 3) {
+      let guarded = false;
+      for (let i = 0; i < s.length && !guarded; i += 13) {
+        if (s[i + 12] || Math.abs(s[i + 9] - s[i + 8] - 0.7) > 0.01) continue;
+        const [x0, x1] = [s[i], s[i + 2]].map(v => v / k), z = s[i + 1] / k - 2048;
+        guarded = Math.min(x0, x1) <= x && Math.max(x0, x1) >= x && z * side > 8;
+      }
+      assert.ok(guarded, `no guard at ${x}, side ${side}, copy ${wider} wider`);
+    }
+  }
+});
+
+test('a raised tram beside the lane has a top to drive on, up to its guard', () => {
+  const road = path([[1500, 2048], [2100, 2048]]), bridge = path([[2100, 2048], [2500, 2048]], true);
+  const rails = [{ cls: 'transit', sub: 'tram', lines: [[[1500, 2058], [2100, 2058]]] },
+    { cls: 'transit', sub: 'tram', bridge: true, lines: [[[2100, 2058], [2500, 2058]]] }];
+  const data = build([road, bridge, ...rails, path([[2300, 1700], [2300, 2450]])]);
+  const at = (x, z) => surfaceHeight(data.roadSurface, x * k, z * k, 30);
+  let raised = 0;
+  for (let x = 2160; x < 2290; x += 5) {
+    const lane = at(x, 2048);
+    if (lane < 12) continue;
+    raised++;
+    for (let z = 2048; z <= 2061; z += 0.5) assert.ok(at(x, z) > lane - 0.5, `a pit at ${x}/${z}: ${at(x, z)} under ${lane}`);
+  }
+  assert.ok(raised > 5, 'the tram climbs with the street');
+});
+
 test('both lanes under a mapped bridge clear the slab, walls and piers in both directions', () => {
   const data = build([path([[1540, 2048], [2550, 2048]], true),
   path([[2029, 1700], [2029, 2400]]), path([[2067, 1700], [2067, 2400]]),
@@ -1150,4 +1187,23 @@ test('a low bridge along a slope is guarded on the side a wheel can drop off, an
     length[solids[i+1] > 2048 * k ? 'lower' : 'upper'] += Math.abs(solids[i] - solids[i+2]) * metersScale;
   }
   assert.ok(length.lower > 100 && length.upper === 0, JSON.stringify(length));
+});
+
+test('two viaducts parting at a sharp angle keep a guard along the whole outer edge', () => {
+  const viaduct = (cls, ...line) => ({ cls, bridge: true, lines: [line] });
+  for (const [arm, down, away] of [['motorway', 0, 30], ['motorway', 10, 40], ['motorway', -20, 20], ['minor', 0, 30], ['minor', 10, 40]]) {
+    const data = build([
+      viaduct('motorway', [1500, 2048], [2048, 2048]),
+      viaduct('motorway', [2048, 2048], [2600, 2048 + down]), viaduct(arm, [2048, 2048], [2600, 2048 + away]),
+      ...[1650, 1900, 2060, 2200, 2400].map(x => ({ cls: 'primary', lines: [[[x, 1800], [x, 2300]]] })), // all of it stays high
+    ]);
+    const m = data.metersScale, s = data.bridgeSolids, tips = [];
+    for (let i = 0; i < s.length; i += 13) {
+      if (s[i + 12] || Math.abs(s[i + 9] - s[i + 8] - 0.7) > 1e-3) continue; // guards only
+      for (const j of [0, 2]) tips.push([(s[i + j] - 2048 * k) * m, (s[i + j + 1] - 2048 * k) * m]);
+    }
+    const torn = tips.filter(p => p[0] > -40 && p[0] < 90 && tips.filter(q => Math.hypot(p[0] - q[0], p[1] - q[1]) < 0.05).length === 1);
+    assert.ok(tips.length > 20);
+    assert.deepEqual(torn, [], `${arm} ${down}/${away}: the guard is torn`);
+  }
 });

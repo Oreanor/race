@@ -765,6 +765,43 @@ test('a real overpass sheds its extra height downhill across split streets in ei
   }
 });
 
+test('a street with crossroads comes down a hill from its bridge, not along it on walls', () => {
+  // 8% down along x, a bridge over a road at the top and a side street every 30 m.
+  const hill = { driveAt: (x: number) => 60 - 0.08 * x, groundAt: (x: number) => 60 - 0.08 * x, waterAt: () => null as number | null, toMerc: 1 };
+  const street = (x0: number, x1: number, bridge = false): RoadWay =>
+    ({ lines: [Array.from({ length: (x1 - x0) / 10 + 1 }, (_, i) => ({ x: x0 + 10 * i, y: 300 }))], bridge, level: bridge ? 1 : 0, foot: false, width: 10 });
+  const side = (x: number): RoadWay => ({ lines: [[{ x, y: 200 }, { x, y: 300 }, { x, y: 400 }]], bridge: false, level: 0, foot: false, width: 10 });
+  const ways = new Map<number, RoadWay>([[1, street(0, 80)], [2, street(80, 120, true)], [3, side(100)], [4, street(120, 600)]]);
+  const sides = Array.from({ length: 14 }, (_, i) => 10 + i);
+  for (const id of sides) ways.set(id, side(150 + 30 * (id - 10)));
+  const plan = planRoadNetwork(ways, 600, 600, hill);
+  const lift = Math.max(0, ...[4, ...sides].flatMap(id =>
+    plan.get(id)!.decks.flatMap(d => d.pts.map((p, i) => p[0] > 400 ? d.h[i] - d.bed[i] : 0))));
+  assert.ok(lift < 0.5, `the street is back on the ground 280 m from the bridge, not ${lift.toFixed(1)} m over it`);
+});
+
+test('a long boardwalk is a crossing only over the road, not a level gallery along the hill', () => {
+  // 600 m up a 5% slope, tagged a bridge from end to end; the road goes under it 100 m from the low end.
+  const hill = { driveAt: (x: number) => 10 + 0.05 * x, groundAt: (x: number) => 10 + 0.05 * x, waterAt: () => null as number | null, toMerc: 1 };
+  const walk = (x0: number, x1: number): RoadWay => ({ lines: [[{ x: x0, y: 300 }, { x: x1, y: 300 }]], bridge: true, level: 1, foot: true });
+  const road: RoadWay = { lines: [[{ x: 100, y: 200 }, { x: 100, y: 400 }]], bridge: false, level: 0, foot: false, width: 8 };
+  const lifts = (ways: [number, RoadWay][]) => {
+    const plan = planRoadNetwork(new Map([...ways, [9, road]]), 700, 700, hill);
+    return ways.flatMap(([id]) => plan.get(id)!.decks.flatMap(d => d.pts.map((p, i) => ({ x: p[0], up: d.h[i] - d.bed[i] }))));
+  };
+  // in one piece, and cut in two by the map
+  for (const ways of [[[1, walk(0, 600)]], [[1, walk(0, 250)], [2, walk(250, 600)]]] as [number, RoadWay][][]) {
+    const up = lifts(ways);
+    assert.ok(up.some(q => Math.abs(q.x - 100) < 9 && q.up >= ROAD_CLEARANCE_MIN), 'over the road it is a crossing');
+    assert.ok(up.every(q => q.up < ROAD_CLEARANCE + 5), 'no storeys over the low end');
+    assert.ok(up.every(q => q.x < 145 || q.up < 0.5), `on the ground past the road: ${up.filter(q => q.x > 145).map(q => q.up.toFixed(1))}`);
+  }
+  // a bridge between two roads close by stays whole
+  const pair = planRoadNetwork(new Map([[1, walk(60, 240)], [9, road], [10, { ...road, lines: [[{ x: 200, y: 200 }, { x: 200, y: 400 }]] }]]), 700, 700, hill);
+  assert.equal(pair.get(1)!.decks.length, 1);
+  assert.ok(pair.get(1)!.decks[0].length > 170);
+});
+
 test('a short connected loop cannot make the height solver diverge', () => {
   const ways = new Map([
     [1, line([[30, 30], [70, 30], [70, 70], [30, 70], [30, 30]])],
@@ -840,4 +877,51 @@ test('an overpass over bumpy ground is laid even, not along the bumps', () => {
   assert.ok(deckBend < groundBend / 2, `deck bends ${deckBend.toFixed(2)} m, ground ${groundBend.toFixed(2)} m`);
   // and still never under the ground
   deck.pts.forEach(([x], i) => assert.ok(deck.h[i] >= bumpy.driveAt(x) - 1e-6));
+});
+
+/** the height of a road's deck, or of the ground where it lies on it, nearest to a point */
+function heightAt(plan: ReturnType<typeof planRoadNetwork>, id: number, x: number, z: number, ground = 10) {
+  let best = 1, h = ground;
+  for (const deck of plan.get(id)?.decks ?? []) for (let i = 1; i < deck.pts.length; i++) {
+    const [a, b] = [deck.pts[i - 1], deck.pts[i]], dx = b[0] - a[0], dz = b[1] - a[1];
+    const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / (dx * dx + dz * dz)));
+    const d = Math.hypot(a[0] + dx * t - x, a[1] + dz * t - z);
+    if (d < best) { best = d; h = deck.h[i - 1] + (deck.h[i] - deck.h[i - 1]) * t; }
+  }
+  return h;
+}
+const road = (points: [number, number][], way: Partial<RoadWay> = {}): RoadWay => ({
+  lines: [points.map(([x, y]) => ({ x, y }))], bridge: false, level: 0, foot: false, width: 8, half: 4.5, ...way,
+});
+
+test('rails along a street share its asphalt all the way up to a bridge, whatever runs on them', () => {
+  for (const kind of [{ tram: true }, { lightRail: true }, {}]) {
+    const track = { rail: true, width: undefined, half: 3.4, ...kind };
+    const plan = planRoadNetwork(new Map<number, RoadWay>([
+      [1, road([[0, 500], [440, 500]])], [2, road([[440, 500], [560, 500]], { bridge: true, level: 1 })], [3, road([[560, 500], [1000, 500]])],
+      [4, road([[0, 501], [450, 501]], track)], [5, road([[450, 501], [550, 501]], { ...track, bridge: true, level: 1 })], [6, road([[550, 501], [1000, 501]], track)],
+      [7, road([[500, 400], [500, 600]])], // the street the bridge is there for
+    ]), 1000, 1000, flat);
+    for (const x of [250, 330, 400, 430, 445, 500, 555, 600, 700]) {
+      const street = heightAt(plan, x < 440 ? 1 : x < 560 ? 2 : 3, x, 500), rails = heightAt(plan, x < 450 ? 4 : x < 550 ? 5 : 6, x, 501);
+      assert.ok(Math.abs(street - rails) < 0.35, `${JSON.stringify(kind)} at ${x}: street ${street.toFixed(2)}, rails ${rails.toFixed(2)}`);
+    }
+  }
+});
+
+test('a tram lifted at one level crossing brings the next street up with it', () => {
+  // The ramp of the bridge lifts the tram where they cross. Only then
+  // does the tram stand above the second street, a few metres on.
+  const plan = planRoadNetwork(new Map<number, RoadWay>([
+    [1, road([[0, 500], [100, 500]])], [2, road([[100, 500], [140, 500]], { bridge: true, level: 1 })], [3, road([[140, 500], [400, 500]])],
+    [4, road([[120, 440], [120, 500], [120, 560]])],
+    [5, road([[150, 514], [400, 514]])],
+    [6, road([[165, 400], [165, 500], [165, 514], [165, 700]], { rail: true, tram: true, width: undefined, half: 2.1 })],
+  ]), 1000, 1000, flat);
+  const ramp = heightAt(plan, 3, 165, 500), street = heightAt(plan, 5, 165, 514);
+  assert.ok(ramp > 11.5, `the ramp is still up here, ${ramp.toFixed(2)}`);
+  assert.ok(Math.abs(ramp - heightAt(plan, 6, 165, 500)) < 0.05);
+  const rails = heightAt(plan, 6, 165, 514);
+  assert.ok(rails > 10.5, `and so is the tram, ${rails.toFixed(2)}`);
+  assert.ok(Math.abs(street - rails) < 0.05, `street ${street.toFixed(2)}, rails ${rails.toFixed(2)}`);
 });
