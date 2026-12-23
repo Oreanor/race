@@ -36,11 +36,11 @@ export function refreshSheen() {
  * Never brighter than by day (a showroom's stronger lamps leave the reflection as it was).
  */
 const DAY_SKY = [1.31, 1.21, 1.1];
-/** Face-on reflection. Clear lacquer lets more of the car's own colour through. */
-const COAT_FACE = 0.12;
-const CLEAR_FACE = 0.075;
+/** Face-on reflection. Clear lacquer lets more of the car's own colour through. (Uniforms: farCars measures the lacquer with them at 1.) */
+const COAT_FACE = { value: 0.12 };
+const CLEAR_FACE = { value: 0.075 };
 /** how much of the paint's own light the lacquer takes where it reflects (the reflection shows on bright paint) */
-const COAT_COVER = 0.55;
+export const COAT_COVER = 0.55;
 /** the sun itself in the lacquer: a small spot far brighter than white, so it blooms */
 const SUN_CORE = 9;
 const SUN_TIGHT = 700;
@@ -106,6 +106,7 @@ export function metalSheen<T extends THREE.Material>(material: T, amount: number
       shader.uniforms.uSheenMirror = mirrored;
     }
     shader.uniforms.uSheenCoat = coated;
+    shader.uniforms.uSheenFace = clear ? CLEAR_FACE : COAT_FACE;
     shader.uniforms.uSheenSnow = snow;
     if (matte) {
       shader.uniforms.uSheenFloor = floor;
@@ -126,6 +127,9 @@ export function metalSheen<T extends THREE.Material>(material: T, amount: number
           #ifdef USE_INSTANCING
             sheenLocal = instanceMatrix * sheenLocal;
           #endif
+          #ifdef USE_BATCHING
+            sheenLocal = batchingMatrix * sheenLocal;
+          #endif
           vec3 sheenAt = (modelMatrix * sheenLocal).xyz;
           ${eyeKnown ? 'vSheenEye = uCameraPos - sheenAt;' : `vec4 sheenEye = inverse(projectionMatrix * viewMatrix) * vec4(0.0, 0.0, 1.0, 0.0);
           vSheenEye = abs(sheenEye.w) > 1e-7 ? sheenEye.xyz / sheenEye.w - sheenAt : -sheenEye.xyz;`}
@@ -134,7 +138,12 @@ export function metalSheen<T extends THREE.Material>(material: T, amount: number
       .replace('#include <common>', /* glsl */ `#include <common>
         varying vec3 vSheenEye;
         uniform float uSheenCoat;
+        uniform float uSheenFace;
         uniform float uSheenSnow;
+        // how much of the lacquer this point has, for a surface of several finishes (farCars)
+        #ifndef SHEEN_SHARE
+          #define SHEEN_SHARE 1.0
+        #endif
         ${matte ? 'varying float vSheenHeight;\nuniform float uSheenTop;' : ''}
         ${sunSide}
         ${seen ? mirrorGlsl(12) : ''}
@@ -162,7 +171,7 @@ export function metalSheen<T extends THREE.Material>(material: T, amount: number
           sheenStreetSeen.a *= 0.85;` : ''}
           ${clear ? '' : metalReflection(chrome, seen)}
           if (uSheenCoat > 0.0) {
-            float sheenCoat = uSheenCoat * mix(${(clear ? CLEAR_FACE : COAT_FACE).toFixed(3)}, 1.0, grazing4);
+            float sheenCoat = uSheenCoat * SHEEN_SHARE * mix(uSheenFace, 1.0, grazing4);
             ${matte ? /* glsl */ `// rubber stays dull, and loses the lamps' glint as well
             float sheenDark = 1.0 - smoothstep(0.022, 0.06, dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722)));
             float sheenRubber = sheenDark * (1.0 - smoothstep(uSheenTop - 0.1, uSheenTop + 0.06, vSheenHeight));
@@ -224,9 +233,8 @@ const lacquerSky = /* glsl */ `
   }
 `;
 
-const metalSky = /* glsl */ `
-  uniform float uSheen;
-  uniform float uSheenMirror;
+/** The city in polished metal; it calls sunSide's function and reads uSheenSnow. */
+export const metalCity = /* glsl */ `
   // the city as a polished surface sees it, by the direction of the reflected ray (y up)
   vec3 sheenCity(vec3 r, vec3 sun) {
     float azimuth = atan(r.z, r.x);
@@ -243,6 +251,12 @@ const metalSky = /* glsl */ `
     vec3 heaven = mix(vec3(0.68, 0.74, 0.82), vec3(0.42, 0.5, 0.62), smoothstep(0.2, 0.9, r.y)) * side.x;
     return mix(ground, heaven, sky) + vec3(0.55, 0.53, 0.5) * glow * side.y;
   }
+`;
+
+const metalSky = /* glsl */ `
+  uniform float uSheen;
+  uniform float uSheenMirror;
+  ${metalCity}
   // Coated metal keeps its detailed skyline over the same base as the metal.
   vec3 sheenStreet(vec3 city, vec3 r, vec3 sun) {
     float tall = fract(sin(floor(atan(r.z, r.x) * 5.0) * 12.9898) * 43758.5453);
@@ -253,9 +267,8 @@ const metalSky = /* glsl */ `
   }
 `;
 
-const metalReflection = (chrome: boolean, seen: boolean) => /* glsl */ `
-  vec3 sheenAround = sheenCity(sheenR, sheenSun);
-  ${chrome ? `// A vertical cylinder reflects a single elevation all the way around.
+/** What chrome makes of `sheenAround` along the ray `sheenR`. */
+export const chromeWalls = /* glsl */ `// A vertical cylinder reflects a single elevation all the way around.
   // Give the street a few vertical walls and open gaps in the reflected azimuth.
   float wall = dot(sheenR.xz, vec2(0.8, 0.6));
   float width = clamp(0.55 * fwidth(wall), 0.025, 0.32);
@@ -263,7 +276,11 @@ const metalReflection = (chrome: boolean, seen: boolean) => /* glsl */ `
   float gap = 1.0 - smoothstep(0.05, 0.15 + width, abs(wall - 0.48));
   vec3 blocks = mix(vec3(0.035,0.043,0.06),vec3(0.72,0.78,0.86),shade);
   blocks = mix(blocks,vec3(1.45,1.49,1.54),gap);
-  sheenAround = mix(sheenAround, blocks, 0.93 * (1.0 - smoothstep(0.67,0.95,abs(sheenR.y))));` : ''}
+  sheenAround = mix(sheenAround, blocks, 0.93 * (1.0 - smoothstep(0.67,0.95,abs(sheenR.y))));`;
+
+const metalReflection = (chrome: boolean, seen: boolean) => /* glsl */ `
+  vec3 sheenAround = sheenCity(sheenR, sheenSun);
+  ${chrome ? chromeWalls : ''}
   outgoingLight -= (reflectedLight.directDiffuse + reflectedLight.indirectDiffuse) * uSheenMirror;
   vec3 sheenTint = mix(diffuseColor.rgb, vec3(1.0), grazing4 * grazing * 0.85);
   outgoingLight = outgoingLight * (1.0 - 0.45 * uSheen) + ${seen ? 'mix(sheenAround * sheenDay, sheenStreetSeen.rgb, sheenStreetSeen.a)' : 'sheenAround * sheenDay'} * sheenTint * uSheen;

@@ -123,6 +123,8 @@ export type FireWindow = {
 export type RenderArgs = { defaultProjectionData: { mainMatrix: ArrayLike<number> } };
 /** A layer drawn in our world (vehicles, stations …). */
 export type MapLayer = CustomLayer;
+/** One picture of drawPlain: where in the target it goes, how strong its white light is (1: paint as it is), and what points the camera for it. */
+export type PlainView = { x: number; y: number; width: number; height: number; light: number; finish: Record<string, number>; aim: () => void };
 type CustomLayer = {
   id: string;
   type: string;
@@ -841,6 +843,96 @@ export class ThreeMap {
     } finally {
       this.renderer.setRenderTarget(previous);
     }
+  }
+
+  /**
+   * What an object is painted, without the sun, shade or haze on it, drawn into `target` a view at a
+   * time. It is drawn by the very shaders the scene has for it (prepareObject first), under an even
+   * white light, so nothing new is linked. `finish`: values for the materials' own uniforms, by name.
+   */
+  drawPlain(object: THREE.Object3D, target: THREE.WebGLRenderTarget, camera: THREE.Camera, views: readonly PlainView[]) {
+    if (this.removed || this.contextLost) return false;
+    const renderer = this.renderer;
+    this.syncWarmLights(true);
+    const lights = this.gpuWarmLights.map(light => ({ light, intensity: light.intensity, color: light.color.clone(),
+      ground: (light as THREE.HemisphereLight).groundColor?.clone() }));
+    let even: THREE.Light | undefined;
+    for (const { light } of lights) {
+      const sky = light as THREE.HemisphereLight;
+      light.intensity = 0;
+      if (!sky.isHemisphereLight) continue;
+      even ??= sky;
+      sky.color.setScalar(1);
+      sky.groundColor.setScalar(1);
+    }
+    const uniforms = new Set<Record<string, THREE.IUniform>>();
+    object.traverse(part => {
+      if (!(part instanceof THREE.Mesh)) return;
+      for (const material of Array.isArray(part.material) ? part.material : [part.material]) {
+        const own = (renderer.properties.get(material) as { uniforms?: Record<string, THREE.IUniform> }).uniforms;
+        if (own) uniforms.add(own);
+      }
+    });
+    const changed = new Map<THREE.IUniform, unknown>();
+    const { uCameraPos, uFogNear, uFogFar } = this.uniforms;
+    const eye = uCameraPos.value.clone(), fog = [uFogNear.value, uFogFar.value];
+    const parent = object.parent, bound = renderer.getRenderTarget(), autoClear = renderer.autoClear;
+    try {
+      this.gpuWarmScene.add(object);
+      renderer.autoClear = false;
+      uFogNear.value = 1e6;
+      uFogFar.value = 2e6;
+      for (const view of views) {
+        for (const own of uniforms) for (const [name, value] of Object.entries(view.finish)) {
+          if (!own[name]) continue;
+          if (!changed.has(own[name])) changed.set(own[name], own[name].value);
+          own[name].value = value;
+        }
+        view.aim();
+        if (even) even.intensity = Math.PI * view.light;
+        uCameraPos.value.copy(camera.position);
+        target.viewport.set(view.x, view.y, view.width, view.height);
+        target.scissor.copy(target.viewport);
+        target.scissorTest = true;
+        renderer.setRenderTarget(target);
+        renderer.render(this.gpuWarmScene, camera);
+      }
+    } finally {
+      this.gpuWarmScene.remove(object);
+      parent?.add(object);
+      for (const [uniform, value] of changed) uniform.value = value;
+      for (const { light, intensity, color, ground } of lights) {
+        light.intensity = intensity;
+        light.color.copy(color);
+        if (ground) (light as THREE.HemisphereLight).groundColor.copy(ground);
+      }
+      uCameraPos.value.copy(eye);
+      [uFogNear.value, uFogFar.value] = fog;
+      renderer.autoClear = autoClear;
+      renderer.setRenderTarget(bound);
+    }
+    return true;
+  }
+
+  /** Empty the whole of `target`: no colour, nothing covered. */
+  clearPlain(target: THREE.WebGLRenderTarget) {
+    if (this.removed || this.contextLost) return;
+    const renderer = this.renderer, bound = renderer.getRenderTarget();
+    const color = renderer.getClearColor(new THREE.Color()), alpha = renderer.getClearAlpha();
+    target.viewport.set(0, 0, target.width, target.height);
+    target.scissorTest = false;
+    renderer.setRenderTarget(target);
+    renderer.setClearColor(0x000000, 0);
+    renderer.clear(true, true, false);
+    renderer.setClearColor(color, alpha);
+    renderer.setRenderTarget(bound);
+  }
+
+  /** The pixels of a half-float `target`, as they lie in it, once the graphics card has them. */
+  async readPlain(target: THREE.WebGLRenderTarget) {
+    const pixels = new Uint16Array(target.width * target.height * 4);
+    await this.renderer.readRenderTargetPixelsAsync(target, 0, 0, target.width, target.height, pixels);
+    return pixels;
   }
 
   /** Submit shader links, then poll on subsequent frames instead of blocking the first draw. */

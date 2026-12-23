@@ -45,7 +45,7 @@ export const exhausts: Record<string, Exhaust> = {
 export const exhaustOf = (path: string) => exhausts[path.slice(path.lastIndexOf('/') + 1)];
 
 /** brighter than white paint in the sun: a lit tube blooms in the game's frame */
-const GLOW = 1.9;
+export const GLOW = 1.9;
 /** The corners' colours as light of their own, day and night. It goes out with the material's colour (a burnt wreck). */
 function glowing(material: THREE.MeshPhongMaterial) {
   material.onBeforeCompile = (shader) => {
@@ -55,6 +55,7 @@ function glowing(material: THREE.MeshPhongMaterial) {
       diffuseColor.rgb = vec3(0.0);`);
   };
   material.customProgramCacheKey = () => 'car-glow';
+  material.userData.glow = true;
   return material;
 }
 

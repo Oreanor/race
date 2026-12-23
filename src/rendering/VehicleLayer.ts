@@ -37,6 +37,7 @@ import { metersBetween } from '@/game/meters';
 import { buildSpider, spiderShaderSample, SpiderRig, type SpiderMotion } from './vehicleLayer/spiderModel.ts';
 import { buildLizard } from './vehicleLayer/lizardModel.ts';
 import { trafficShaderSamples } from './vehicleLayer/trafficShaderSamples.ts';
+import { FarCars } from './vehicleLayer/farCars.ts';
 import { primeTrafficFade, useTrafficDither } from './vehicleLayer/trafficFade.ts';
 import { batchDragonParts } from './vehicleLayer/dragonBatches.ts';
 import { deckRise } from '../game/mech/craterRim.ts';
@@ -594,6 +595,8 @@ export function vehicleLayer(
    */
   const warmKept: THREE.Object3D[] = [];
   const startup = new StartupVehicles();
+  /** The traffic far off, all in one draw. */
+  const farCars = new FarCars();
   /** For the loading bar: the pieces of work under the loader, a set of shaders counting for several files. */
   const warmed = { done: 0, total: 1 };
   const SET_WEIGHT = 8, FIGHTER_WEIGHT = 3;
@@ -660,6 +663,7 @@ export function vehicleLayer(
         batch.add(model);
       }
       group.add(batch);
+      let ready = false;
       await startup.run(cars.map(car => car.name).join(', '), 'gpu', () => {
         const controller = new AbortController();
         const prepare = async () => {
@@ -672,10 +676,19 @@ export function vehicleLayer(
             if (disposed || controller.signal.aborted) return;
             if (traffic.has(car.id)) map.prepareTrafficBuffers(model, 0);
           }
+          ready = true;
         };
         return modelDeadline(prepare(), () => controller.abort());
       });
+      // (left undone, on a machine too slow for it, the far cars are drawn one by one)
+      if (level === 'far' && ready) {
+        packing = startup.run('far cars', 'gpu', async () => {
+          const packed = await farCars.build(map, models.map(({ car, model }) => ({ path: car.path, root: model })), nextAssetFrame, () => disposed);
+          if (packed && !disposed) scene.add(farCars.batch!);
+        });
+      }
     }
+    let packing: Promise<void> | undefined;
 
     // The loader waits for every vehicle: the selected car and the garage first (the carousel),
     // then the shop (leafed through in the menu) and the traffic with its middle and far models.
@@ -709,6 +722,7 @@ export function vehicleLayer(
       await warmSet(cars, level);
       warmed.done += SET_WEIGHT;
     }
+    await packing;
     await fighters;
     warmed.done = warmed.total;
   }
@@ -7088,6 +7102,7 @@ export function vehicleLayer(
       lastFrame = now;
       glowLights.begin();
       glowLights.frame = scene;
+      farCars.begin();
       const here = vehicle.position;
       const heading = vehicle.heading;
       const carAlt = height();
@@ -7550,6 +7565,7 @@ export function vehicleLayer(
         const shielded = updateRemoteShield(remote, now, dt);
         const flashing = now < remote.flashUntil && !shielded;
         if (flashing !== remote.flashing) { remote.flashing = flashing; tintVehicle(remote.body, flashing); }
+        if (!remote.flashing) farCars.take(remote.body);
         if (car.visible && spec.hp === 0 && Math.hypot(offset.x, offset.z) < 800) {
           const toCar = eastNorth(here, spec.position);
           fx.altitude = height();
@@ -8058,6 +8074,7 @@ export function vehicleLayer(
           guardBubble(target).update(now, dt, guarded, guardCenter, MECH_SHIELD_RADIUS);
         }
         tintTarget(target, !guarded && now < target.flashUntil);
+        if (target.loaded && !target.destroyed && !held && !target.flashing) farCars.take(target.root);
         if ((target.city || target.battleBreath) && !immobilized(target.id, now)) cityFire(target, here, carAlt, now, dt);
       }
       // Other players and enemy worms can add craters during their updates too.
@@ -8358,6 +8375,7 @@ export function vehicleLayer(
         for (const remote of remotes.values()) remote.rig?.model.setNightSteel?.(env);
       }
       nearCars.flush();
+      farCars.flush();
       if (fused || !renderer) return;
       camera.projectionMatrix.fromArray(args.defaultProjectionData.mainMatrix).multiply(placeMatrix);
       renderer.resetState();
@@ -8368,6 +8386,7 @@ export function vehicleLayer(
       disposed = true;
       for (const target of targets.values()) putOut(target);
       startup.dispose();
+      farCars.dispose();
       waterWake.dispose();
       for (const wake of soleWakes) wake.dispose();
       unsubscribeNear();
