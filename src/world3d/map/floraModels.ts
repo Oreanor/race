@@ -779,7 +779,10 @@ export function createFarFloraModels(near: THREE.BufferGeometry[], thinned = tru
     }
     if (!leaf.isEmpty()) {
       const c = leaf.getCenter(new THREE.Vector3()), size = leaf.getSize(new THREE.Vector3());
-      t.blob(c, size.x / 2, size.y / 2, size.z / 2, c, 0.12, 5, 2);
+      // a tree is seen from right above too, 150 m up (vegetation.ts: ALOFT): round there, a fir a cone
+      const tree = FLORA_MODELS[index].startsWith('tree_');
+      if (FLORA_MODELS[index] === 'tree_spruce') t.spindle(leaf.min.y, leaf.max.y, size.x / 2, 7, 4);
+      else t.blob(c, size.x / 2, size.y / 2, size.z / 2, c, 0.12, tree ? 8 : 5, 2);
     }
     return t.build();
   });

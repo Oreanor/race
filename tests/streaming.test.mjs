@@ -4763,7 +4763,7 @@ test('indexed crowns keep their silhouette and vertex budget in the existing ins
   }
   assert.ok(floraClose.every((model, i) => Boolean(model) === FLORA_MODELS[i].startsWith('tree_')));
   const floraDistant = createFarFloraModels(flora, false);
-  assert.equal(leafTriangles(floraDistant[index]), 20, 'past a kilometre, one bare lump on a post');
+  assert.equal(leafTriangles(floraDistant[index]), 32, 'past a kilometre or from high above, one round lump on a post');
   const renderer = Object.assign(Object.create(VegetationRenderer.prototype), { flora, floraClose, floraFar, floraDistant });
   const mesh = new THREE.InstancedMesh(normal.clone(), new THREE.MeshBasicMaterial(), 12);
   mesh.userData.floraIndex = index;

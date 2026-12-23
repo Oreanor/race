@@ -557,6 +557,11 @@ export class WorldTiles {
     }, delay));
   }
 
+  /** One draw for all the trees, one for all the small plants (forest.ts). Before the first tile. */
+  plantForests() {
+    for (const forest of this.vegetation.plantForests()) this.root.add(caster(forest));
+  }
+
   setMaterialSide(side: THREE.Side) {
     for (const m of [this.roadMat, this.railMat, this.standMat, this.farMat, this.perBuildingMat, this.distantMat, this.groundMat, this.waterMat, ...this.overlayMats]) m.side = side;
     this.vegetation.setSide(side);
@@ -1278,6 +1283,14 @@ export class WorldTiles {
       for (const mesh of meshes) {
         // Give the disposal queue a chance to yield between instanced batches.
         live.disposables.push(mesh);
+        if (this.vegetation.plant(mesh, group, live)) {
+          // drawn with every other tile's plants; here it stays for what shoots, burns and fells them
+          const list = live.props.get(mesh.name);
+          if (list) list.push(mesh); else live.props.set(mesh.name, [mesh]);
+          for (const index of this.charredTrees.get(live.key) ?? []) this.charTreeMesh(live, index, mesh);
+          this.onShape(mesh);
+          continue;
+        }
         this.lampLit(caster(mesh), live);
         if (mesh.castShadow && (mesh.userData.floraExtent || fadesByInstance(mesh))) (live.fadeProps ??= []).push(mesh);
         mesh.visible = true;
@@ -1444,6 +1457,7 @@ export class WorldTiles {
     for (const [id, f] of this.fallen) if (f.live === live) this.fallen.delete(id);
     for (const [id, g] of this.shattered) if (g.live === live) this.shattered.delete(id);
     this.root.remove(live.group);
+    this.vegetation?.clearPlants(live.group);
     this.onShape(live.group);
     live.waiting.length = 0; // never uploaded
     live.deferred = null;
@@ -1479,6 +1493,7 @@ export class WorldTiles {
     // buildings and props still use the real view on every frame.
     const margin = sweeping ? this.sweepFrustum.setFromProjectionMatrix(
       this.sweepClip.makeScale(0.65, 0.8, 1).multiply(clip)) : undefined;
+    for (const forest of this.vegetation?.forests ?? []) forest.choose(this.frustum, u.uFogFar.value);
     const box = this.buildingBox, scale = this.sceneScale, relief = this.uniforms.uExag.value;
     for (const live of this.tiles.values()) {
       if (!live.group.visible) continue;
@@ -1555,6 +1570,11 @@ export class WorldTiles {
    */
   updateFloraDetail(eye: THREE.Vector3, above: number, flight = 0) {
     this.groundContact.update(eye, above, this.sceneScale, this.contactTiles());
+    // (from the air the small plants and the clutter go sooner: eased every frame, not in the steps below)
+    const floraScale = 1 + 1.5 * flight;
+    this.vegetation.setFloraScale(floraScale);
+    this.vegetation.setAloft(flight);
+    this.vegetation.aimForests(eye, above, floraScale);
     // only after 4 m of camera travel (or a new tile, the lamps going on, half a second):
     // the thresholds are hundreds of metres, and the walk over every batch took ~6% of a frame
     const d = this.detailAt, now = performance.now(), beams = this.vegetation.beamsShown;
@@ -1567,8 +1587,6 @@ export class WorldTiles {
     Object.assign(d, { x: eye.x, z: eye.z, above, flight, revision: this.revision, beams, time: now });
     const detail = this.lodScale ?? 1;
     const roadReach = ROAD_DETAIL * (1 - 0.44 * flight) * detail;
-    const floraScale = (1 + 0.75 * flight);
-    this.vegetation.setFloraScale(floraScale);
     for (const live of this.tiles.values()) {
       if (!live.group.visible) continue;
       // small props by the tile's nearest point: across the ground only (a roof prop may be

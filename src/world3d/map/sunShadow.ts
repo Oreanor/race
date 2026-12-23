@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { fadesByInstance, visiblePropCount } from './propCulling.ts';
+import { Forest } from './forest.ts';
 
 /**
  * The sun's shadows around the car: one depth map from the sun over a few hundred metres of
@@ -593,6 +594,7 @@ export class SunShadow {
     const previous = renderer.getRenderTarget();
     const swapped = this.staticMeshes, materials = this.staticMaterials, culled = this.staticCulled;
     const skipped = this.hiddenParts;
+    const forests: Forest[] = [];
     let leavesOnly = true;
     const waiting: Program[] = [];
     try {
@@ -602,6 +604,12 @@ export class SunShadow {
         if (!mesh.isMesh || !mesh.visible || !mesh.layers.isEnabled(SHADOW_LAYER)) return;
         // Most casters are outside the map. Reject them before inspecting their names and materials.
         if (mesh.frustumCulled && !this.frustum.intersectsObject(mesh)) return;
+        if (mesh instanceof Forest) {
+          // it picks which of its plants stand in this map
+          const any = mesh.cast(this.frustum);
+          forests.push(mesh);
+          if (!any) { mesh.visible = false; skipped.push(mesh); return; }
+        }
         if (this.role === 'near' && WIDE_ONLY.has(mesh.name.replace(/\d+$/, ''))) {
           mesh.visible = false;
           skipped.push(mesh);
@@ -660,6 +668,7 @@ export class SunShadow {
         swapped[i].frustumCulled = culled[i];
       }
       for (const object of skipped) object.visible = true;
+      for (const forest of forests) forest.castDone();
       for (let i = 0; i < this.trimmed.length; i++) this.trimmed[i].count = this.originalCounts[i];
       this.trimmed.length = this.originalCounts.length = 0;
       swapped.length = materials.length = culled.length = skipped.length = 0;

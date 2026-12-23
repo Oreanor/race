@@ -106,6 +106,27 @@ export function instrument(gl: WebGL2RenderingContext): Counters {
   wrap('drawRangeElements', (a) => [a[0], a[3], 1]);
   wrap('drawArraysInstanced', (a) => [a[0], a[2], a[3]]);
   wrap('drawElementsInstanced', (a) => [a[0], a[1], a[4]]);
+  // a whole list in one call (three's batches, the forest): one draw for the main thread
+  const multi = gl.getExtension('WEBGL_multi_draw') as unknown as Record<string, (...args: never[]) => void> | null;
+  if (multi) {
+    type List = Int32Array;
+    const wrapList = (name: string, instanced: boolean) => {
+      const original = multi[name] as unknown as (...args: unknown[]) => void;
+      if (typeof original !== 'function') return;
+      multi[name] = ((...args: unknown[]) => {
+        const n = args[1] as List, instances = instanced ? args[6] as List : null, draws = args[instanced ? 8 : 6] as number;
+        counters.calls++;
+        for (let i = 0; i < draws; i++) {
+          counters.instances += instances?.[i] ?? 1;
+          counters.triangles += trianglesFor(args[0] as number, n[i], instances?.[i] ?? 1);
+        }
+        return original.apply(multi, args);
+      }) as (...args: never[]) => void;
+    };
+    // (mode, counts, 0, type, offsets, 0, [instances, 0,] draws)
+    wrapList('multiDrawElementsWEBGL', false);
+    wrapList('multiDrawElementsInstancedWEBGL', true);
+  }
   INSTRUMENTED.set(gl, counters);
   return counters;
 }

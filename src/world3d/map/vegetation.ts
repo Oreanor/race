@@ -12,6 +12,7 @@ import type { AccentData } from '../tiles/buildTile.ts';
 import { LAMP_HEAD, lampGeometry, railMastGeometry, STREET_PAINT } from './streetModels.ts';
 import { instanceGroups } from './instanceGroups.ts';
 import { floraExtent } from './propCulling.ts';
+import { Forest, forestUniforms } from './forest.ts';
 
 type RoofGroup = { mask: number; bounds: number[]; data: InstanceSet; shown?: boolean; slot: number };
 const roofGroups = new WeakMap<THREE.InstancedMesh, RoofGroup[]>();
@@ -85,6 +86,17 @@ const FLORA_SMALL_FAR = 170;
  */
 export const FLORA_SMALL_HIDE = 900;
 const FLORA_SMALL_SHRINK = 0.62;
+/**
+ * The same levels where each plant has its own (forest.ts): [from, to] metres over which a tree
+ * goes to its street shape, to its far one and to the plain crown, a small plant to its plain one.
+ */
+const TREE_NORMAL = [120, 160] as const, TREE_FAR = [520, 650] as const, TREE_DISTANT = [900, 1100] as const;
+const SMALL_PLAIN = [170, 230] as const;
+/**
+ * From this high over the ground (m) the trees below start to turn into plain round crowns too,
+ * and from the second height on all are: seen from above a tree is a round top and little else.
+ */
+const ALOFT = [90, 260] as const;
 /** batches sorted into their cells in one upload step, before any is shown (see buildSteps) */
 const FLORA_SORT_STEP = 12;
 const SMALL = new Set(FLORA_MODELS.map((id, i) => (/^(bush|grass|succulent|hedge)/.test(id) ? i : -1)).filter((i) => i >= 0));
@@ -97,6 +109,8 @@ import { createFenceModels } from './fenceModels.ts';
 
 /** where the bronze of a statue shrinks away (m from the camera) */
 const STATUE_FADE = [380, 560] as const;
+/** and its stone base, three pixels by then: a tile draws every monument it has by itself */
+const PLINTH_FADE = [800, 1100] as const;
 
 /** One of something for every fence shape. */
 function fenceParts<T>(make: (id: FencePart) => T) {
@@ -119,11 +133,19 @@ export const PROP_FADE: Partial<Record<string, readonly [number, number]>> = {
   chimney: [300, 420], shelter: [400, 550], shelterGlass: [400, 550],
   // tall: the lamps shrink into their heads, so a row of lit heads at night does not sink
   lamp: [650, 900], lampBeam: [350, 500], railMast: [650, 900],
-  // the bronze of a statue (its pedestal stays to the fog, a few boxes): a sculpture is tens
+  // the bronze of a statue (its pedestal stays longer, a few boxes): a sculpture is tens
   // of thousands of triangles and ten pixels tall by then — from a plane over a city they
   // were a third of every triangle drawn
-  ...Object.fromEntries(MONUMENTS.map((_, i) => [`statue${i}`, STATUE_FADE])),
+  ...Object.fromEntries(MONUMENTS.flatMap((_, i) => [[`statue${i}`, STATUE_FADE], [`statueBase${i}`, PLINTH_FADE]])),
 };
+/**
+ * From the air the clutter of streets and roofs goes at this share of its distances: bins, fences,
+ * vents, chimneys and shelters are specks from up there. It eases in with the height (and back on
+ * the way down). Lamps, masts and statues keep theirs: a row of lit lamps, a monument read from a
+ * plane (a plinth goes soon after its bronze).
+ */
+const ALOFT_FADE = 0.6;
+const KEEPS_ALOFT = /^(lamp|railMast|statue(?!Base))/;
 const pieces = createPieceGeometries();
 
 // Draws the per-tile vegetation planned in the worker: one InstancedMesh per
@@ -365,7 +387,53 @@ export class VegetationRenderer {
   /** Multiplies existing LOD and prop-fade distances. 1 keeps Medium. */
   private lodScale = 1;
   private floraScale = 1;
-  private readonly fades: { uniform: THREE.Vector2; from: number; to: number }[] = [];
+  private readonly fades: { uniform: THREE.Vector2; from: number; to: number; clutter: boolean }[] = [];
+  /** 0 on the ground, 1 high in the air (WorldTiles.updateFloraDetail) */
+  private aloft = 0;
+  /** all the trees in one draw, all the small plants in another (none: batch by batch, see plantForests) */
+  forests: Forest[] = [];
+  private readonly forestUniforms = [forestUniforms(), forestUniforms()];
+
+  /**
+   * Draw the plants of every tile together from now on (forest.ts): the browser must have
+   * WEBGL_multi_draw. Without it each batch is drawn by itself, at the level floraDetail gives it.
+   */
+  plantForests() {
+    if (this.forests.length) return this.forests;
+    const shapes = (small: boolean) => FLORA_MODELS.map((_, i) => (SMALL.has(i) !== small ? []
+      : small ? [undefined, this.flora[i], this.floraFar[i]] : [this.floraClose[i], this.flora[i], this.floraFar[i], this.floraDistant[i]]));
+    const [trees, undergrowth] = this.forestUniforms;
+    const treeMat = floraLit(this.uniforms, undefined, trees), smallMat = floraLit(this.uniforms, this.smallFade, undergrowth);
+    treeMat.side = smallMat.side = this.floraMat.side;
+    return this.forests = [new Forest(shapes(false), treeMat, trees), new Forest(shapes(true), smallMat, undergrowth, this.smallFade)];
+  }
+
+  /** Hand a tile's batch of plants to the forest; false when it is to be drawn by itself. */
+  plant(mesh: THREE.InstancedMesh, group: THREE.Object3D, owner: { fade: number }) {
+    const kind = mesh.userData.floraIndex as number | undefined;
+    if (!this.forests.length || kind === undefined) return false;
+    return this.forests[SMALL.has(kind) ? 1 : 0].plant(mesh, kind, group, owner);
+  }
+
+  /** A tile is taken out: its plants with it, at once. */
+  clearPlants(group: THREE.Object3D) {
+    for (const forest of this.forests) forest.clearTile(group);
+  }
+
+  /**
+   * Where the plants are seen from, every frame: each takes its own level of detail by it.
+   * `above`: the camera's height over the ground (m), `scale` as in floraDetail.
+   */
+  aimForests(eye: THREE.Vector3, above: number, scale: number) {
+    if (!this.forests.length) return;
+    const [trees, undergrowth] = this.forestUniforms, lod = this.lodScale || 1;
+    for (const { uViewer } of this.forestUniforms) uViewer.value.set(eye.x, eye.z, above, scale);
+    trees.uToNormal.value.set(...TREE_NORMAL).multiplyScalar(lod);
+    trees.uToFar.value.set(...TREE_FAR).multiplyScalar(lod);
+    trees.uToDistant.value.set(...TREE_DISTANT).multiplyScalar(lod);
+    trees.uAloft.value = TREE_DISTANT[1] * lod * THREE.MathUtils.smoothstep(above, ALOFT[0] * Math.sqrt(lod), ALOFT[1] * Math.sqrt(lod));
+    undergrowth.uToFar.value.set(...SMALL_PLAIN).multiplyScalar(lod);
+  }
 
   /**
    * How much sooner the plants lose detail (WorldTiles: flying, every distance counts for more):
@@ -381,7 +449,22 @@ export class VegetationRenderer {
   setLodScale(scale: number) {
     this.lodScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
     this.setFloraScale(this.floraScale);
-    for (const fade of this.fades ?? []) fade.uniform.set(fade.from * this.lodScale, fade.to * this.lodScale);
+    this.placeFades();
+  }
+
+  /** How high the camera flies (0..1), every frame: the clutter below shrinks away sooner by it. */
+  setAloft(aloft: number) {
+    if (aloft === this.aloft) return;
+    this.aloft = aloft;
+    this.placeFades();
+  }
+
+  /** what a kind's fade distances are multiplied by now */
+  private fadeScale(clutter: boolean) {
+    return (this.lodScale || 1) * (clutter ? 1 - (1 - ALOFT_FADE) * (this.aloft || 0) : 1);
+  }
+  private placeFades() {
+    for (const { uniform, from, to, clutter } of this.fades ?? []) uniform.set(from, to).multiplyScalar(this.fadeScale(clutter));
   }
   /** the soft cone of light under every classic lamp head, shown at night */
   private beam: THREE.BufferGeometry;
@@ -392,7 +475,10 @@ export class VegetationRenderer {
   private skinBit = 1;
   private readonly ventMap = ventTexture();
 
+  private readonly uniforms: BaseUniforms;
+
   constructor(uniforms: BaseUniforms) {
+    this.uniforms = uniforms;
     const lamp = lampGeometry('original');
     this.lampShapes.set('original', lamp);
     const paint = STREET_PAINT.original;
@@ -438,7 +524,7 @@ export class VegetationRenderer {
     (this.materials.lamp as THREE.ShaderMaterial).uniforms.uFadePivot.value.set(...LAMP_HEAD);
     // statues: pale stone under dark bronze (cast, mottled)
     // (each monument's own stone and metal come per instance: tiles/monuments)
-    this.statueStone = lambert(0xffffff, undefined, { m: ATLAS.stone, strength: 0.9 });
+    this.statueStone = simpleLit(0xffffff, uniforms, { fade: PLINTH_FADE, surface: { m: ATLAS.stone, strength: 0.9 } });
     this.statueBronze = simpleLit(0xffffff, uniforms, { shiny: true, fade: STATUE_FADE, surface: { m: ATLAS.plaster, tile: 0.8, strength: 0.6 } });
     this.statueShapes = MONUMENTS.map(statueStandIn);
     this.flora = createFloraModels();
@@ -458,15 +544,16 @@ export class VegetationRenderer {
 
   private collectFades() {
     const seen = new Set<THREE.Material>();
-    const take = (material: THREE.Material | undefined) => {
+    const take = (kind: string, material: THREE.Material | undefined) => {
       if (!material || seen.has(material)) return;
       seen.add(material);
       const fade = (material as THREE.ShaderMaterial).uniforms?.uFade?.value as THREE.Vector2 | undefined;
-      if (fade) this.fades.push({ uniform: fade, from: fade.x, to: fade.y });
+      if (fade) this.fades.push({ uniform: fade, from: fade.x, to: fade.y, clutter: !KEEPS_ALOFT.test(kind) });
     };
-    for (const material of Object.values(this.materials)) take(material);
-    take(this.statueBronze);
-    take(this.beamMat);
+    for (const [kind, material] of Object.entries(this.materials)) take(kind, material);
+    take('statue', this.statueBronze);
+    take('statueBase', this.statueStone);
+    take('lampBeam', this.beamMat);
   }
 
   /** Chimneys and vents of a tile (colours per instance). */
@@ -614,7 +701,7 @@ export class VegetationRenderer {
    */
   /**
    * `nearest`, when given: how far (m) the camera is from the nearest instance of a batch. The
-   * bronze of the statues goes by it rather than by the tile: it shrinks to nothing by
+   * statues go by it rather than by the tile: the bronze shrinks to nothing by
    * STATUE_FADE[1] in the shader, but a tile within reach drew every vertex of every figure in
    * it (from a plane, half the frame's triangles for statues no bigger than a dot).
    */
@@ -622,9 +709,9 @@ export class VegetationRenderer {
     for (const [name, meshes] of props) {
       const fade = PROP_FADE[name];
       if (!fade) continue;
-      const far = fade[1] * (this.lodScale || 1);
+      const far = fade[1] * this.fadeScale(!KEEPS_ALOFT.test(name));
       const show = distance < far && (name !== 'lampBeam' || this.beamsLit);
-      const figure = nearest && fade === STATUE_FADE;
+      const figure = nearest && (fade === STATUE_FADE || fade === PLINTH_FADE);
       for (const mesh of meshes) {
         const groups = roofGroups.get(mesh);
         if (show && groups) selectRoofGroups(mesh, groups, far + 20, this.skinBit ?? 1, nearest);
@@ -736,6 +823,7 @@ export class VegetationRenderer {
   releaseMesh(mesh: THREE.InstancedMesh) {
     this.lampMeshes.delete(mesh);
     this.statueLive.delete(mesh);
+    for (const forest of this.forests ?? []) forest.pull(mesh);
     const geometry = mesh.geometry;
     // shared shape attributes stay; the per-tile instance attributes go with the geometry
     for (const name of Object.keys(geometry.attributes)) if (!(geometry.getAttribute(name) instanceof THREE.InstancedBufferAttribute)) geometry.deleteAttribute(name);
@@ -748,6 +836,7 @@ export class VegetationRenderer {
     for (const m of Object.values(this.materials)) m.side = side;
     this.floraMat.side = side;
     this.floraSmallMat.side = side;
+    for (const forest of this.forests) (forest.material as THREE.Material).side = side;
     this.statueStone.side = side;
     this.statueBronze.side = side;
   }
@@ -766,6 +855,7 @@ export class VegetationRenderer {
     this.ventMap.dispose();
     this.floraMat.dispose();
     this.floraSmallMat.dispose();
+    for (const forest of this.forests) { (forest.material as THREE.Material).dispose(); forest.dispose(); }
     this.disposed = true;
     for (const s of this.statueShapes) { s.base.dispose(); s.figure.dispose(); }
     this.statueStone.dispose(); this.statueBronze.dispose();

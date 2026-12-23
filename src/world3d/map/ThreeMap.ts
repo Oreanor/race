@@ -39,6 +39,7 @@ import type { PerfMonitor } from '../perf/PerfMonitor.ts';
 import { FlightResolution } from '../perf/FlightResolution.ts';
 import { COVER_MARGIN_M, DensityReach } from './densityReach.ts';
 import { SunShadow, type ShadowMode } from './sunShadow.ts';
+import { Forest } from './forest.ts';
 import type { WorldDamage } from '@/net/worldDamage';
 import { placeSeed, seededRandom } from './sharedRandom.ts';
 
@@ -472,6 +473,7 @@ export class ThreeMap {
       this.gpuWarmQueue.push(mesh);
     };
     this.world.onShape = object => this.shadowTouched(object);
+    if (Forest.supported(this.renderer)) this.world.plantForests();
     this.world.onTile = (key) => {
       // `tile` ("z/x/y") lets listeners skip tiles far from what they care about
       this.emit('tile', { tile: key });
@@ -2802,11 +2804,12 @@ export class ThreeMap {
     this.contextLost = false;
     flatFromFirstVertex(this.renderer.getContext() as WebGL2RenderingContext);
     this.renderer.setClearColor(new THREE.Color(SKY));
+    this.world.root.traverse(object => { if (object instanceof Forest) object.forget(); });
     if (this.starting) {
       // Re-upload previously completed tiles under the loader. Pending ones
       // already have their original layer mask saved and must stay queued once.
       this.world.root.traverse(object => {
-        if (object instanceof THREE.Mesh && !this.gpuWarmLayers.has(object)) this.world.onMesh(object);
+        if (object instanceof THREE.Mesh && !(object instanceof Forest) && !this.gpuWarmLayers.has(object)) this.world.onMesh(object);
       });
       this.gpuWarmSortedLength = -1;
     }
