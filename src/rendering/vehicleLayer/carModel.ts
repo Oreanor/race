@@ -286,7 +286,11 @@ function glossy(material: THREE.Material, lacquer: number, matte: SheenMatte, bo
   });
   source.map = null;
   source.dispose();
-  if (paint.map || body?.procedural) applyPaint(paint, matteAtlas, body);
+  if (paint.map || body?.procedural) {
+    applyPaint(paint, matteAtlas, body);
+    // (farCars: of many colours, unlike the glass, the wheels and the trim)
+    paint.userData.livery = true;
+  }
   metalSheen(cityHaze(paint), ...metal, lacquer, matte);
   if (body) {
     const priorKey = paint.customProgramCacheKey.bind(paint);
@@ -309,6 +313,7 @@ function glossy(material: THREE.Material, lacquer: number, matte: SheenMatte, bo
         #include <opaque_fragment>`);
     };
     paint.customProgramCacheKey = () => priorKey() + '|matte-paint';
+    if (body?.matte !== 'diffuse') paint.userData.flatMatte = true;
   }
   return paint;
 }
@@ -718,6 +723,15 @@ export function showsNear(holder: THREE.Object3D) {
 export function showsFar(holder: THREE.Object3D) {
   for (const child of holder.children) if (detail.get(child)?.shown === 2) return true;
   return false;
+}
+
+/** The far stand-in the car model in `holder` shows, with the copy it stands in; null while it shows a nearer one. */
+export function farStandIn(holder: THREE.Object3D) {
+  for (const child of holder.children) {
+    const lod = detail.get(child);
+    if (lod) return lod.shown === 2 ? { model: lod.far, copy: child } : null;
+  }
+  return null;
 }
 
 /** The car's own model (level 0) or its middle one (1) into its copy, hidden: carDetail shows it on its next call. */

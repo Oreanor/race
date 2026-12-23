@@ -223,9 +223,9 @@ const SUN_TURN = 0.004;
 /** at most this often for things changing in the map (ms): a falling tree, streaming tiles */
 const CONTENT_EVERY = 300;
 
-/** A moving caster's material that casts: seen, solid, and drawn into the depth. */
+/** A moving caster's material that casts: seen (by itself or in a batch of far cars), solid, and drawn into the depth. */
 function casts(material: THREE.Material) {
-  return material.visible && !material.transparent && material.depthWrite;
+  return (material.visible || material.userData.batched === true) && !material.transparent && material.depthWrite;
 }
 
 /** drawn: in a scene still, it and everything it hangs from shown */
