@@ -1570,10 +1570,12 @@ export class WorldTiles {
    */
   updateFloraDetail(eye: THREE.Vector3, above: number, flight = 0) {
     this.groundContact.update(eye, above, this.sceneScale, this.contactTiles());
-    // (from the air the small plants and the clutter go sooner: eased every frame, not in the steps below)
-    const floraScale = 1 + 1.5 * flight;
+    // (from the air the small plants and the clutter go sooner: eased every frame, not in the steps
+    // below; High and Ultra are drawn whole, so there the clutter stays)
+    const whole = (this.lodScale ?? 1) > 1;
+    const floraScale = 1 + (whole ? 0.75 : 1.5) * flight;
     this.vegetation.setFloraScale(floraScale);
-    this.vegetation.setAloft(flight);
+    this.vegetation.setAloft(whole ? 0 : flight);
     this.vegetation.aimForests(eye, above, floraScale);
     // only after 4 m of camera travel (or a new tile, the lamps going on, half a second):
     // the thresholds are hundreds of metres, and the walk over every batch took ~6% of a frame

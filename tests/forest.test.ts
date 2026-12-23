@@ -1,9 +1,14 @@
+import './register-game.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { CLOSE, DISTANT, FAR, Forest, NORMAL, forestUniforms } from '../src/world3d/map/forest.ts';
 import { createCloseTreeModels, createFarFloraModels, createFloraModels } from '../src/world3d/map/floraModels.ts';
 import { FLORA_MODELS } from '../src/world3d/tiles/flora.ts';
+import { graphicsQuality } from '../src/game/graphicsQuality.ts';
+// (these two need the '@/' paths, so only after the loader)
+const { VegetationRenderer } = await import('../src/world3d/map/vegetation.ts');
+const { WorldTiles } = await import('../src/world3d/map/WorldTiles.ts');
 
 const flora = createFloraModels(), close = createCloseTreeModels(), far = createFarFloraModels(flora), distant = createFarFloraModels(flora, false);
 const shapes = FLORA_MODELS.map((id, i) => (id.startsWith('tree_') ? [close[i], flora[i], far[i], distant[i]] : []));
@@ -120,4 +125,31 @@ test('more plants than the table holds at first: it grows and forgets none', () 
   assert.equal(look(0).size, 20000);
   const data = uniforms.uPlants.value!.image.data as Float32Array;
   assert.ok(Math.abs(data[(19999) * 24 + 3] - 49.9) < 1e-4);
+});
+
+test('from the air Medium simplifies the trees and drops the clutter sooner, High and Ultra do not', () => {
+  const lamp = { uniform: new THREE.Vector2(), from: 100, to: 200, clutter: true };
+  const seen = (quality: 'medium' | 'high' | 'ultra', above: number, flight: number) => {
+    const uniforms = [forestUniforms(), forestUniforms()];
+    const vegetation = Object.assign(Object.create(VegetationRenderer.prototype), {
+      forests: [{}, {}], forestUniforms: uniforms, fades: [lamp], smallFade: { value: new THREE.Vector2() }, lodScale: 1, floraScale: 1, aloft: 0, beamsLit: false,
+    });
+    const world = Object.assign(Object.create(WorldTiles.prototype), {
+      vegetation, tiles: new Map(), groundContact: { update() {} }, contactTiles: () => [], sceneScale: 1, revision: 0,
+      detailAt: { x: 0, z: 0, above: 0, flight: 0, revision: -1, beams: false, time: 0 },
+    });
+    world.setLook(graphicsQuality(quality, 1));
+    world.updateFloraDetail(new THREE.Vector3(), above, flight);
+    return { round: uniforms[0].uAloft.value, clutter: lamp.uniform.y, small: vegetation.smallFade.value.y, sooner: uniforms[0].uViewer.value.w };
+  };
+  const street = seen('medium', 2, 0), air = seen('medium', 350, 1);
+  assert.equal(street.round, 0);
+  assert.ok(air.round >= 1100 && air.clutter < street.clutter && air.small < street.small);
+  for (const quality of ['high', 'ultra'] as const) {
+    const low = seen(quality, 2, 0), high = seen(quality, 350, 1);
+    assert.equal(high.round, 0, quality);
+    assert.equal(high.clutter, low.clutter, quality);
+    assert.equal(high.sooner, 1.75, quality);
+    assert.ok(high.clutter >= 2 * street.clutter);
+  }
 });

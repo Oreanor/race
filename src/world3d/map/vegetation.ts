@@ -95,6 +95,7 @@ const SMALL_PLAIN = [170, 230] as const;
 /**
  * From this high over the ground (m) the trees below start to turn into plain round crowns too,
  * and from the second height on all are: seen from above a tree is a round top and little else.
+ * Not on High and Ultra (a lodScale over 1): those are drawn whole.
  */
 const ALOFT = [90, 260] as const;
 /** batches sorted into their cells in one upload step, before any is shown (see buildSteps) */
@@ -431,7 +432,7 @@ export class VegetationRenderer {
     trees.uToNormal.value.set(...TREE_NORMAL).multiplyScalar(lod);
     trees.uToFar.value.set(...TREE_FAR).multiplyScalar(lod);
     trees.uToDistant.value.set(...TREE_DISTANT).multiplyScalar(lod);
-    trees.uAloft.value = TREE_DISTANT[1] * lod * THREE.MathUtils.smoothstep(above, ALOFT[0] * Math.sqrt(lod), ALOFT[1] * Math.sqrt(lod));
+    trees.uAloft.value = lod > 1 ? 0 : TREE_DISTANT[1] * lod * THREE.MathUtils.smoothstep(above, ALOFT[0], ALOFT[1]);
     undergrowth.uToFar.value.set(...SMALL_PLAIN).multiplyScalar(lod);
   }
 
