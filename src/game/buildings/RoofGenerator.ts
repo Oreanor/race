@@ -55,8 +55,12 @@ export const ROOF_GABLE = 1;
 export const ROOF_TRIM = 2;
 export const ROOF_DORMER = 3;
 
-/** How far the eaves stand out past the walls, and the slopes past a gable end (m). */
-export type RoofOverhang = { eaves: number; rake: number };
+/**
+ * How far the eaves stand out past the walls, and the slopes past a gable end (m). A `bare` roof is
+ * for a house seen from far off: its slopes, gable ends and dormers alone, without the soffits, the
+ * boards and the ridge's cap, all of them a few centimetres deep.
+ */
+export type RoofOverhang = { eaves: number; rake: number; bare?: boolean };
 
 export type RoofMesh = {
   positions: number[];
@@ -68,6 +72,8 @@ export type RoofMesh = {
   halfWidth: number;
   ridgeA: RoofPoint;
   ridgeB: RoofPoint;
+  /** triangles a bare roof goes without */
+  left: number;
 };
 
 /** Roof as a collision surface: flat (half ≤ 0) or pitched down from the ridge. */
@@ -185,6 +191,9 @@ class Mesh {
   positions: number[] = [];
   normals: number[] = [];
   parts: number[] = [];
+  left = 0;
+  bare: boolean;
+  constructor(bare = false) { this.bare = bare; }
   tri(a: V3, b: V3, c: V3, upward: boolean, center?: V3, part = ROOF_SLOPE) {
     pushTri(this.positions, this.normals, a, b, c, upward, center);
     this.parts.push(part);
@@ -195,18 +204,20 @@ class Mesh {
     this.tri(a, b, c, true);
     if (last) this.tri(a, c, d, true);
     if (!under) return;
+    if (this.bare) { this.left += last ? 2 : 1; return; }
     const above = { x: (a.x + c.x) / 2, y: Math.max(a.y, b.y, c.y, d.y) + 100, z: (a.z + c.z) / 2 };
     this.tri(a, b, c, false, above, ROOF_TRIM);
     if (last) this.tri(a, c, d, false, above, ROOF_TRIM);
   }
   /** a board hanging FASCIA below the edge a→b, facing away from `inside` */
   fascia(a: V3, b: V3, inside: V3) {
+    if (this.bare) { this.left += 2; return; }
     const a1 = { ...a, y: a.y - FASCIA }, b1 = { ...b, y: b.y - FASCIA };
     this.tri(a, b, b1, false, inside, ROOF_TRIM);
     this.tri(a, b1, a1, false, inside, ROOF_TRIM);
   }
-  done(rest: Omit<RoofMesh, 'positions' | 'normals' | 'parts'>): RoofMesh {
-    return { positions: this.positions, normals: this.normals, parts: this.parts, ...rest };
+  done(rest: Omit<RoofMesh, 'positions' | 'normals' | 'parts' | 'left'>): RoofMesh {
+    return { positions: this.positions, normals: this.normals, parts: this.parts, left: this.left, ...rest };
   }
 }
 
@@ -248,7 +259,7 @@ function pitched(ring: RoofPoint[], yBase: number, kind: 'gable' | 'hip' | 'tile
   const length = edgeLength(eave1a, eave1b);
   const width = Math.hypot((eave1a.x + eave1b.x) / 2 - (eave2a.x + eave2b.x) / 2, (eave1a.z + eave1b.z) / 2 - (eave2a.z + eave2b.z) / 2);
   const rise = Math.min(riseCap, Math.max(0.75, Math.min(3.3, width * (kind === 'hip' ? 0.34 : 0.38))));
-  const mesh = new Mesh();
+  const mesh = new Mesh(over?.bare);
   const center = {
     x: ring.reduce((sum, point) => sum + point.x, 0) / ring.length,
     y: yBase,
@@ -323,7 +334,7 @@ function buildMansard(ring: RoofPoint[], yBase: number, seed: number, over?: Roo
     const ul = edgeLength(p, next) || 1, vl = edgeLength(p, prev) || 1;
     return { x: p.x + ((next.x - p.x) / ul + (prev.x - p.x) / vl) * d, z: p.z + ((next.z - p.z) / ul + (prev.z - p.z) / vl) * d };
   });
-  const mesh = new Mesh();
+  const mesh = new Mesh(over?.bare);
   const y1 = yBase + h1;
   // the steep slopes only just past the walls: their pitch would take a wider eave far down
   const eaves = over ? Math.min(0.18, over.eaves) : 0;
@@ -425,6 +436,7 @@ function buildCompound(ring: RoofPoint[], yBase: number, over?: RoofOverhang): R
     normals: [...main.normals, ...arm.normals],
     parts: [...main.parts, ...arm.parts],
     ridgeY: main.ridgeY, eavesY: yBase, halfWidth: main.halfWidth, ridgeA: main.ridgeA, ridgeB: main.ridgeB,
+    left: main.left + arm.left,
   };
 }
 
@@ -454,6 +466,7 @@ function pushTri(positions: number[], normals: number[], a: V3, b: V3, c: V3, up
 }
 
 function addRidge(mesh: Mesh, a: V3, b: V3) {
+  if (mesh.bare) { mesh.left += 6; return; }
   const dx = b.x - a.x;
   const dz = b.z - a.z;
   const length = Math.hypot(dx, dz) || 1;

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { SUN_SHADOW, type ShadowUniforms } from '@/world3d/map/sunShadow';
 import { snowCover } from '@/world3d/map/simpleLit';
-import { SKY_LIGHT, skyUniforms } from '@/world3d/map/shaders/skyLight';
+import { HAZE_SHARE, SKY_LIGHT, skyUniforms } from '@/world3d/map/shaders/skyLight';
 import { bindSheenSnow } from './metalSheen.ts';
 
 type HazeUniforms = {
@@ -92,7 +92,7 @@ export function cityHaze<T extends THREE.Material>(material: T): T {
         #endif
         vHazeWorld = (modelMatrix * hazePosition).xyz;`);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vHazeWorld;\nuniform vec3 uCameraPos;\nuniform vec3 uFogColor;\nuniform float uFogNear;\nuniform float uFogFar;\n' + SKY_LIGHT)
+      .replace('#include <common>', '#include <common>\nvarying vec3 vHazeWorld;\nuniform vec3 uCameraPos;\nuniform vec3 uFogColor;\n' + SKY_LIGHT + HAZE_SHARE)
       .replace('#include <common>', shadowed ? `#include <common>
 uniform vec3 uSun;
 // how much of the sun reaches this point (1 in the open), for the patches that come after (metalSheen)
@@ -105,7 +105,7 @@ ${SUN_SHADOW}` : '#include <common>')
           reflectedLight.directSpecular *= sunVis;
           citySunSeen = sunVis;
         }` : '#include <lights_fragment_end>')
-      .replace('#include <tonemapping_fragment>', `float hazeAmt = smoothstep(uFogNear, uFogFar, distance(vHazeWorld, uCameraPos));
+      .replace('#include <tonemapping_fragment>', `float hazeAmt = hazeShare(distance(vHazeWorld, uCameraPos), vHazeWorld.y);
         gl_FragColor.rgb = mix(gl_FragColor.rgb, skyLight(normalize(vHazeWorld - uCameraPos)), hazeAmt);
         #include <tonemapping_fragment>`);
   };

@@ -36,5 +36,7 @@ export function metersBetween(
   b: readonly [number, number],
 ) {
   const cos = Math.cos(((a[1] + b[1]) / 2) * DEG_TO_RAD);
-  return Math.hypot((b[0] - a[0]) * METERS_PER_DEGREE * cos, (b[1] - a[1]) * METERS_PER_DEGREE);
+  const east = (b[0] - a[0]) * METERS_PER_DEGREE * cos, north = (b[1] - a[1]) * METERS_PER_DEGREE;
+  // (thousands of times a frame: a root, for Math.hypot is a call that makes garbage)
+  return Math.sqrt(east * east + north * north);
 }

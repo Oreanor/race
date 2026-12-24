@@ -2,7 +2,12 @@ import { MECH_JET_SWING } from './tuning.ts';
 
 export type Position = [number, number];
 const radius = 6378137;
-export function offsetPosition(origin: Position, east: number, north: number): Position { return [origin[0]+east/(radius*Math.cos(origin[1]*Math.PI/180))*180/Math.PI, origin[1]+north/radius*180/Math.PI]; }
+/** The point `east`, `north` metres off; `out`: a pair to put it in, for what is looked up many times a frame and not kept. */
+export function offsetPosition(origin: Position, east: number, north: number, out: Position = [0, 0]): Position {
+  out[0] = origin[0]+east/(radius*Math.cos(origin[1]*Math.PI/180))*180/Math.PI;
+  out[1] = origin[1]+north/radius*180/Math.PI;
+  return out;
+}
 export type VehicleBody = { position: Position; heading: number; speed: number; length: number; width?: number; /** kg; left out: nobody outweighs anybody */ mass?: number };
 /** Long vehicles grow in length, not proportionally in width. */
 export function vehicleWidth(length: number) { return Math.min(2.6, Math.max(1.6, length * 0.45)); }

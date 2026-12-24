@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { UFO_BEAM_RADIUS, UFO_RADIUS, type UfoPhase } from '@/game/events/Invasion';
-import { SKY_LIGHT, skyUniforms } from '@/world3d/map/shaders/skyLight';
+import { HAZE_SHARE, SKY_LIGHT, skyUniforms } from '@/world3d/map/shaders/skyLight';
 import { cityHazeUniforms } from '../cityHaze.ts';
 import { registerPaint } from '../vehicleLayer/garagePaint.ts';
 
@@ -79,8 +79,7 @@ export function buildUfo(paint?: { primary: string; accent: string }, bolts = 2)
       uniform vec3 uCameraPos;
       uniform vec3 uFogColor;
       ${SKY_LIGHT}
-      uniform float uFogNear;
-      uniform float uFogFar;
+      ${HAZE_SHARE}
       uniform float uGlitch;
       uniform float uGlitchTime;
       varying vec3 surfaceNormal;
@@ -113,7 +112,7 @@ export function buildUfo(paint?: { primary: string; accent: string }, bolts = 2)
           gl_FragColor.rgb = mix(gl_FragColor.rgb, field, uGlitch * (0.25 + 0.65 * tear));
           gl_FragColor.rgb += 0.25 * uGlitch * step(0.5, fract(gl_FragCoord.y * 0.5));
         }
-        float hazeAmt = smoothstep(uFogNear, uFogFar, distance(vHazeWorld, uCameraPos));
+        float hazeAmt = hazeShare(distance(vHazeWorld, uCameraPos), vHazeWorld.y);
         gl_FragColor.rgb = mix(gl_FragColor.rgb, skyLight(normalize(vHazeWorld - uCameraPos)), hazeAmt);
         #include <colorspace_fragment>
       }
@@ -174,7 +173,10 @@ export function buildUfo(paint?: { primary: string; accent: string }, bolts = 2)
   aura.scale.set(UFO_RADIUS + 16, 26, UFO_RADIUS + 16);
   hull.add(aura);
 
-  const lamps = new THREE.InstancedMesh(new THREE.BoxGeometry(3.2, 0.76, 0.53), stripe, 32);
+  // (a material of their own with the stripes' colour: one in an instanced mesh and in plain ones is
+  // another program at every change between them)
+  const lampLight = Object.assign(stripe.clone(), { color: stripe.color });
+  const lamps = new THREE.InstancedMesh(new THREE.BoxGeometry(3.2, 0.76, 0.53), lampLight, 32);
   const lamp = new THREE.Object3D();
   for (let i = 0; i < lamps.count; i++) {
     const angle = (i + 0.5) * Math.PI * 2 / lamps.count;
@@ -187,7 +189,7 @@ export function buildUfo(paint?: { primary: string; accent: string }, bolts = 2)
 
   const beam = new THREE.Group();
   const light = (color: THREE.ColorRepresentation) => new THREE.MeshBasicMaterial({
-    color, transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+    color, transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, forceSinglePass: true,
   });
   const halo = light(new THREE.Color(0.21, 0.75, 1.85));
   const bright = light(new THREE.Color(1.55, 1.98, 2.7));

@@ -1145,6 +1145,7 @@ test('surface indices never use the WebGL2 restart value for a vertex', async ()
 test('world tile: terrain, roads facing up, gameplay features and raw data kept', async () => {
   const { buildWorldTile, GAMEPLAY_LAYERS, worldTransferables } = await import('../src/world3d/tiles/worldTile.ts');
   const { unpackLayer } = await import('../src/world3d/tiles/packedLayer.ts');
+  const { unpackHouses } = await import('../src/world3d/tiles/housePack.ts');
   const raw = pbf.buffer.slice(pbf.byteOffset, pbf.byteOffset + pbf.byteLength) as ArrayBuffer;
   const dem = new Float32Array(256 * 256).fill(50);
   const data = buildWorldTile(raw, tile, { dem, chunks: 4, inset: 0, grid: 32, region: 'Portugal', facadeSkin: 4 });
@@ -1172,7 +1173,12 @@ test('world tile: terrain, roads facing up, gameplay features and raw data kept'
   }
   // detailed look: window grids on walls, roof props exist
   let withWindows = 0;
-  for (const c of data.buildings.chunks) {
+  for (const chunk of data.buildings.chunks) {
+    const c = { ...chunk, ...unpackHouses(chunk) };
+    for (const words of [c.place, c.paint, c.grid]) {
+      assert.ok(buffers.has(words.buffer as ArrayBuffer));
+      assert.equal(words.buffer.byteLength, c.ground.length * 16, 'nothing sent but the vertices');
+    }
     const quads: number[] = [];
     for (let v = 0; v < c.ground.length; v++) if (c.win[4 * v] >= 1) {
       quads.push(v);
@@ -1223,7 +1229,7 @@ test('world tile: terrain, roads facing up, gameplay features and raw data kept'
   // roads follow the ground or sit just above nearby water; bridge decks stand a few meters over it
   assert.ok(r.ground.every((g) => g >= 47 && g <= 62), `road ground out of range`);
   // flat DEM is 50; seam easing can pull a hair below at tile edges
-  assert.ok(data.buildings.chunks.every((c) => c.ground.every((g) => g >= 49.7 && g <= 50.1)));
+  assert.ok(data.buildings.chunks.every((c) => unpackHouses(c).ground.every((g) => g >= 49.7 && g <= 50.1)));
   // vector ground: land use drawn as polygons, flat water at bank level, beds carved below
   const g = data.ground;
   assert.ok(g.layers.reduce((n, l) => n + l.index.length, 0) > 3000);

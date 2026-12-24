@@ -241,6 +241,8 @@ type Bed = { mesh: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMateria
 /** A tile's surfaces, as the map draws them: what kind each is, and its street-light map. */
 export type CoverSurface = { mesh: THREE.Mesh; kind: 'ground' | 'overlay' | 'water' | 'road'; lamp: THREE.Texture | null };
 
+/** lifts the surfaces' own orders (-4 the land … -0.95 the road paint) to 0 and over */
+const MAP_ORDER = 10;
 /** the eye may go this far (m) before the map is drawn again round it */
 const MARGIN = 14;
 
@@ -301,7 +303,7 @@ export class GroundCover {
     const mesh = new THREE.Mesh(geometry, material);
     mesh.frustumCulled = false;
     mesh.matrixAutoUpdate = false;
-    // over the ground, streets and houses already drawn: what they hide is not shaded
+    // after the houses, which hide some of it, and before the ground it hides (opaqueOrder.ts)
     mesh.renderOrder = 0.5;
     this.root.add(mesh);
     this.beds.push({ mesh, step, reach, side });
@@ -343,7 +345,9 @@ export class GroundCover {
       twin.matrixAutoUpdate = twin.matrixWorldAutoUpdate = false;
       twin.matrixWorld.copy(mesh.matrixWorld);
       twin.frustumCulled = false;
-      twin.renderOrder = mesh.renderOrder;
+      // painted from the land up, without depth: from 0 on nothing is reordered (opaqueOrder.ts draws the
+      // scene's ground, below 0, from the streets down, and here the land would cover them)
+      twin.renderOrder = mesh.renderOrder + MAP_ORDER;
       twin.onBeforeRender = () => {
         material.uniforms.uLampMap.value = lamp;
         material.uniformsNeedUpdate = true;

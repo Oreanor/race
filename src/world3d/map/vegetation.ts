@@ -26,7 +26,9 @@ export function roofBatches(mesh: THREE.InstancedMesh) {
 function selectRoofGroups(mesh: THREE.InstancedMesh, groups: RoofGroup[], reach: number, bit: number,
   nearest?: (mesh: THREE.InstancedMesh, bounds?: number[]) => number) {
   let changed = false;
-  for (const group of groups) {
+  // (thousands of roof cells at once: by number, for an iterator makes garbage at every step)
+  for (let i = 0; i < groups.length; i++) {
+    const group = groups[i];
     const shown = !!(group.mask & bit) && (!nearest || nearest(mesh, group.bounds) < reach);
     if (shown !== group.shown) changed = true;
     group.shown = shown;

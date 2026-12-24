@@ -576,9 +576,12 @@ export function landmarkSolidsNear(l: Landmark, lng: number, lat: number, radius
   return circles.filter((c) => Math.hypot(c.x - x, c.z - z) < radius + c.r).map((c) => c.solid);
 }
 
+const NO_SOLIDS: { landmark: Landmark; solids: LandmarkSolid[] }[] = [];
+
 /** Each landmark whose footprint covers a point (lng, lat), with its solids over it (holes left out), lowest first. */
 export function landmarkSolidsAt(lng: number, lat: number) {
-  const out: { landmark: Landmark; solids: LandmarkSolid[] }[] = [];
+  // (asked for every step of every beast and bot, and nearly always the answer is none)
+  let out = NO_SOLIDS;
   for (const l of LANDMARKS) {
     const reach = landmarkReach(l);
     if (Math.abs(lat - l.anchor[1]) * METERS_PER_DEGREE_LAT > reach) continue;
@@ -586,16 +589,23 @@ export function landmarkSolidsAt(lng: number, lat: number) {
     if (Math.abs(x) > reach || Math.abs(z) > reach) continue;
     const near = reach > 400 ? landmarkSolidsNear(l, lng, lat, 0) : l.collider;
     const solids = near.filter((s) => inside(x, z, s.rings[0]) && !s.rings.slice(1).some((ring) => inside(x, z, ring)));
-    if (solids.length) out.push({ landmark: l, solids: solids.sort((a, b) => (a.lift ?? 0) + a.base - (b.lift ?? 0) - b.base) });
+    if (!solids.length) continue;
+    if (out === NO_SOLIDS) out = [];
+    out.push({ landmark: l, solids: solids.sort((a, b) => (a.lift ?? 0) + a.base - (b.lift ?? 0) - b.base) });
   }
   return out;
 }
 
 /** How far a landmark's model reaches from its anchor (m, level). */
 export function landmarkReach(l: Landmark) {
+  const known = reaches.get(l);
+  if (known !== undefined) return known;
   const [x0, , z0, x1, , z1] = l.bounds;
-  return Math.max(Math.hypot(x0, z0), Math.hypot(x1, z0), Math.hypot(x1, z1), Math.hypot(x0, z1));
+  const reach = Math.max(Math.hypot(x0, z0), Math.hypot(x1, z0), Math.hypot(x1, z1), Math.hypot(x0, z1));
+  reaches.set(l, reach);
+  return reach;
 }
+const reaches = new WeakMap<Landmark, number>();
 
 /** The landmarks within `radius` metres of a point. */
 export function landmarksNear(lng: number, lat: number, radius: number) {

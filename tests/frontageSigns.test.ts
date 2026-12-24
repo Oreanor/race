@@ -9,6 +9,7 @@ import { planStreets } from '../src/world3d/tiles/streetscape.ts';
 import { SIGN_SURFACE, entrySignFits, fasciaCenter, roofSign, signBottom, signFronts } from '../src/world3d/tiles/frontageSigns.ts';
 import { doorSteps, SIGNED_ENTRY, SIGN_HEADROOM, STEP_RISE } from '../src/world3d/tiles/doorSteps.ts';
 import { buildWorldTile } from '../src/world3d/tiles/worldTile.ts';
+import { unpackHouses } from '../src/world3d/tiles/housePack.ts';
 
 const xy = (x: number, z: number) => [lngFromMercator(x), latFromMercator(-z)];
 const poi: PoiFeature = { geometry: { type: 'Point', coordinates: xy(48, 48) }, properties: { class: 'bank' } };
@@ -116,8 +117,9 @@ test('Coimbra has signed shop doors and roof signs, all in the near facade batch
   const { buildings } = buildWorldTile(Uint8Array.from(bytes).buffer, { x: 7808, y: 6190, z: 14 },
     { grid: 32, chunks: 4, dem: null, inset: 0, region: 'Portugal' });
   let entrances = 0, roof = 0, boards = 0;
-  for (const c of buildings.chunks) {
-    for (const q of c.wallQuads ?? []) if (c.facade[q * 3 + 2] & SIGNED_ENTRY) entrances++;
+  for (const chunk of buildings.chunks) {
+    const c = unpackHouses(chunk);
+    for (const q of chunk.wallQuads ?? []) if (c.facade[q * 3 + 2] & SIGNED_ENTRY) entrances++;
     for (let i = 0; i < c.win.length / 4; i++) {
       if (c.win[4 * i] >= 0 || c.win[4 * i + 2] !== SIGN_SURFACE) continue;
       assert.ok(c.winSize[4 * i] > 1.8);

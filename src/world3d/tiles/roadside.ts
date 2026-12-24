@@ -4,6 +4,7 @@ import { mercatorX, mercatorY } from '../mercator.ts';
 import { fillRings } from './groundVector.ts';
 import { solidPart } from './buildingForm.ts';
 import { SECTION } from './streetSections.ts';
+import { outlinePoints, outlinesOf } from './tileReader.ts';
 
 const TOWN = /^(residential|neighbourhood|suburb|quarter|commercial|retail|industrial|school|college|university|hospital|kindergarten|library)$/;
 const OPEN = /^(farmland|farmyard|meadow|orchard|vineyard|forest|wood|wetland|scrub|sand|beach|quarry)$/;
@@ -58,13 +59,9 @@ export function builtUpAt(features: Record<string, MapFeature[]>, corner: Point,
   const rim = neighbours.length ? Math.ceil(SECTION * toMerc / step) + 1 : 0, wide = grid + 2 * rim;
   const townland = rim ? new Uint8Array((wide + 1) ** 2) : town;
   if (rim) for (let j = 0; j <= grid; j++) townland.set(town.subarray(j * stride, (j + 1) * stride), (j + rim) * (wide + 1) + rim);
-  const outline = (ring: Point[], props: MapFeature['properties'], dx = 0, dy = 0) => {
-    if (ring.length < 3) return;
-    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
-    for (const [x, z] of ring) {
-      left = Math.min(left, x); right = Math.max(right, x);
-      top = Math.min(top, z); bottom = Math.max(bottom, z);
-    }
+  /** Counts a house by its box. True where it also stands near enough to line a street of this
+   * tile: only then are its walls asked for (`frontage`). */
+  const counts = (left: number, top: number, right: number, bottom: number, props: MapFeature['properties'], dx: number, dy: number) => {
     const area = (right - left) * (bottom - top) / toMerc ** 2;
     const column = (left + right) / 2 / span, row = (top + bottom) / 2 / span;
     if (area >= HOUSE_AREA && Math.floor(column) === dx && Math.floor(row) === dy) {
@@ -78,11 +75,14 @@ export function builtUpAt(features: Record<string, MapFeature[]>, corner: Point,
         }
       }
     }
+    return Math.max(0, Math.ceil(left / step + pad - context)) <= Math.min(size - 1, Math.floor(right / step + pad + context))
+      && Math.max(0, Math.ceil(top / step + pad - context)) <= Math.min(size - 1, Math.floor(bottom / step + pad + context));
+  };
+  const frontage = (ring: Point[], left: number, top: number, right: number, bottom: number, props: MapFeature['properties']) => {
     const minX = Math.max(0, Math.ceil(left / step + pad - context));
     const maxX = Math.min(size - 1, Math.floor(right / step + pad + context));
     const minZ = Math.max(0, Math.ceil(top / step + pad - context));
     const maxZ = Math.min(size - 1, Math.floor(bottom / step + pad + context));
-    if (minX > maxX || minZ > maxZ) return;
     // A row of supports or a free-standing barrier cannot establish an
     // urban frontage. A clipped fragment may belong to a much larger house.
     const height = Number(props?.render_height ?? props?.height ?? 10);
@@ -115,7 +115,16 @@ export function builtUpAt(features: Record<string, MapFeature[]>, corner: Point,
   const raised = (p: MapFeature['properties']) => Number(p?.render_min_height ?? p?.min_height ?? 0) > 3;
   for (const f of features.building ?? []) {
     if (raised(f.properties)) continue;
-    for (const poly of polygons(f)) if (poly[0]) outline(poly[0].map(local), f.properties);
+    for (const poly of polygons(f)) {
+      if (!poly[0] || poly[0].length < 3) continue;
+      const ring = poly[0].map(local);
+      let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+      for (const [x, z] of ring) {
+        left = Math.min(left, x); right = Math.max(right, x);
+        top = Math.min(top, z); bottom = Math.max(bottom, z);
+      }
+      if (counts(left, top, right, bottom, f.properties, 0, 0)) frontage(ring, left, top, right, bottom, f.properties);
+    }
   }
   for (const { dx, dy, vt } of neighbours) {
     const land = vt.layers.landuse;
@@ -128,17 +137,25 @@ export function builtUpAt(features: Record<string, MapFeature[]>, corner: Point,
         fillRings(poly.map(ring => ring.map((p): Point => [(p.x * scale + dx * span) + rim * step, (p.y * scale + dy * span) + rim * step])), wide, step, townland);
       }
     }
-    const layer = vt.layers.building;
-    if (!layer) continue;
+    const layer = vt.layers.building, shapes = outlinesOf(vt);
+    if (!layer || !shapes) continue;
     const k = span / layer.extent, margin = Math.max((context + pad) * step, around + SECTION * toMerc) / k;
+    const x0 = dx * span, z0 = dy * span;
     for (let i = 0; i < layer.length; i++) {
-      const f = layer.feature(i);
-      if (f.type !== 3 || raised(f.properties)) continue;
-      const [x, z, u, v] = f.bbox();
+      const from = shapes.polygons[i], to = shapes.polygons[i + 1];
+      if (from === to) continue;
+      const x = shapes.extents[i * 4], z = shapes.extents[i * 4 + 1], u = shapes.extents[i * 4 + 2], v = shapes.extents[i * 4 + 3];
       if ((dx < 0 && u < layer.extent - margin) || (dx > 0 && x > margin) ||
           (dy < 0 && v < layer.extent - margin) || (dy > 0 && z > margin)) continue;
-      for (const [ring] of classifyRings(f.loadGeometry())) {
-        outline(ring.map(p => [p.x * k + dx * span, p.y * k + dy * span]), f.properties, dx, dy);
+      const tags = layer.feature(i).properties;
+      if (raised(tags)) continue;
+      for (let p = from; p < to; p++) {
+        const r = shapes.rings[p];
+        if (shapes.points[r + 1] - shapes.points[r] < 3) continue;
+        const left = shapes.boxes[p * 4] * k + x0, top = shapes.boxes[p * 4 + 1] * k + z0;
+        const right = shapes.boxes[p * 4 + 2] * k + x0, bottom = shapes.boxes[p * 4 + 3] * k + z0;
+        if (!counts(left, top, right, bottom, tags, dx, dy)) continue;
+        frontage(outlinePoints(shapes, r).map((q): Point => [q.x * k + x0, q.y * k + z0]), left, top, right, bottom, tags);
       }
     }
   }

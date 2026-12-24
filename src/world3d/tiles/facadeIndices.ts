@@ -50,6 +50,19 @@ export function prepareFacadeIndex(source: Indices, win: Float32Array, base: num
   return active;
 }
 
+/** Where stretches of the source index that finish at `ends` (in order) finish in the active one. */
+export function activeEnds({ ranges, skin }: FacadeIndex, ends: Uint32Array, out: Uint32Array) {
+  const bit = 1 << skin;
+  let hidden = 0, i = 0;
+  for (let k = 0; k < ends.length; k++) {
+    const end = ends[k];
+    for (; i < ranges.length && ranges[i + 1] <= end; i += 3) if (!(ranges[i + 2] & bit)) hidden += ranges[i + 1] - ranges[i];
+    // a hidden range may run on into the next stretch
+    const cut = i < ranges.length && ranges[i] < end && !(ranges[i + 2] & bit) ? end - ranges[i] : 0;
+    out[k] = end - hidden - cut;
+  }
+}
+
 /** Skip hidden ranges, copying entire stretches of visible faces in order.
  * The near-only suffix stays contiguous, even for a run crossing the split. */
 export function fillFacadeIndex(active: FacadeIndex, source: Indices, base: number, skin: number) {

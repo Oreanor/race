@@ -6,7 +6,7 @@ import type { MapLayer, ThreeMap } from '@/world3d/map/ThreeMap';
 import { mercatorPerMeter, mercatorX01, mercatorY01 } from '@/world3d/map/camera';
 import { simpleLit, standaloneUniforms, type SimpleLitUniforms } from '@/world3d/map/simpleLit';
 import { MOVING_SHADOW_LAYER, SUN_SHADOW, shadowUniforms, type ShadowUniforms } from '@/world3d/map/sunShadow';
-import { SKY_LIGHT, skyUniforms } from '@/world3d/map/shaders/skyLight';
+import { HAZE_SHARE, SKY_LIGHT, skyUniforms } from '@/world3d/map/shaders/skyLight';
 import type { CarPose } from '@/game/Trains';
 import type { Position } from '@/game/VehicleController';
 import { asset } from '@/config/basePath';
@@ -111,13 +111,13 @@ function hazed(material: THREE.Material, world: SimpleLitUniforms, name: ModelNa
         #endif
         vHazeWorld = (modelMatrix * hazeAt).xyz;`);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vHazeWorld;\nuniform vec3 uCameraPos;\nuniform vec3 uFogColor;\nuniform float uFogNear;\nuniform float uFogFar;\nuniform vec3 uSun;\n' + SKY_LIGHT + SUN_SHADOW)
+      .replace('#include <common>', '#include <common>\nvarying vec3 vHazeWorld;\nuniform vec3 uCameraPos;\nuniform vec3 uFogColor;\nuniform vec3 uSun;\n' + SKY_LIGHT + HAZE_SHARE + SUN_SHADOW)
       .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
         float sunSeen = sunShadowStill(vHazeWorld, normalize(inverseTransformDirection(normal, viewMatrix)));
         reflectedLight.directDiffuse *= sunSeen;
         reflectedLight.directSpecular *= sunSeen;`)
       // in linear light before the colour-space write, as the city's fog (uFogColor is sRGB)
-      .replace('#include <tonemapping_fragment>', `float haze = smoothstep(uFogNear, uFogFar, distance(vHazeWorld, uCameraPos));
+      .replace('#include <tonemapping_fragment>', `float haze = hazeShare(distance(vHazeWorld, uCameraPos), vHazeWorld.y);
         gl_FragColor.rgb = mix(gl_FragColor.rgb, skyLight(normalize(vHazeWorld - uCameraPos)), haze);
         #include <tonemapping_fragment>`);
   };

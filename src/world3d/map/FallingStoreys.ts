@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { houseGround, houseRow, houseStorey, houseY, setHouseGround, setHouseRow, setHouseY } from '../tiles/housePack.ts';
+import { houseGeometry, houseVertices } from './houseGeometry.ts';
 
 type Run = { chunk: number; start: number; end: number };
 type Piece = { mesh: THREE.Mesh; y: Float32Array; v: Float32Array };
@@ -49,34 +51,33 @@ export class FallingStoreys {
     if (this.active.size >= 6 || !cut || height <= cut) return;
     const pieces: Piece[] = [];
     for (const { chunk, start, end } of runs) {
-      const source = meshes[chunk], original = source?.geometry;
-      if (!original?.index || !original.attributes.aWin) continue;
-      const { index, attributes } = original;
+      const source = meshes[chunk], original = source?.geometry, walls = houseVertices(original);
+      if (!original?.index || !walls) continue;
+      const { index } = original, { place } = walls;
       const indices: number[] = [];
       // Only triangles of this building and the selected facade skin.
       const limit = Math.min(index.count, original.userData.baseIndexCount ?? original.drawRange.count);
-      const { first, last } = this.triangleSpan(index, limit, attributes.position.count, start, end);
+      const { first, last } = this.triangleSpan(index, limit, place.length / 4, start, end);
       for (let i = first; i < last; i += 3) {
         const a = index.array[i];
         if (a < start || a >= end) continue;
         const c = index.array[i + 1], d = index.array[i + 2];
-        if (Math.max(attributes.position.getY(a), attributes.position.getY(c), attributes.position.getY(d)) <= cut) continue;
+        if (Math.max(houseY(place, a), houseY(place, c), houseY(place, d)) <= cut) continue;
         indices.push(a - start, c - start, d - start);
       }
       if (!indices.length) continue;
-      const geometry = new THREE.BufferGeometry();
+      const own = {
+        place: place.slice(start * 4, end * 4), paint: walls.paint.slice(start * 4, end * 4), grid: walls.grid.slice(start * 4, end * 4),
+      };
+      const geometry = houseGeometry(own);
       geometry.setIndex(indices);
-      for (const [name, attr] of Object.entries(attributes)) {
-        const { itemSize: n, normalized, array } = attr;
-        geometry.setAttribute(name, new THREE.BufferAttribute(array.slice(start * n, end * n), n, normalized));
-      }
-      const { position, aFacade, aGround } = geometry.attributes;
+      // sorted with the block it breaks off from
+      geometry.boundingSphere = original.boundingSphere;
       const y = new Float32Array(end - start), v = new Float32Array(end - start);
       for (let i = 0; i < y.length; i++) {
-        const offset = aGround.getX(i) - crest;
-        y[i] = position.getY(i) + offset;
-        v[i] = aFacade.getY(i);
-        aGround.setX(i, crest);
+        y[i] = houseY(own.place, i) + houseGround(own.place, i) - crest;
+        v[i] = houseRow(own, i);
+        setHouseGround(own.place, i, crest);
       }
       const mesh = new THREE.Mesh(geometry, source.material);
       mesh.onBeforeRender = source.onBeforeRender;
@@ -93,15 +94,15 @@ export class FallingStoreys {
 
   private move({ pieces, cut }: Fall, distance: number) {
     for (const { mesh, y, v } of pieces) {
-      const { position, aFacade, aWin } = mesh.geometry.attributes;
+      const { aPlace, aGrid } = mesh.geometry.attributes, walls = houseVertices(mesh.geometry)!;
       for (let i = 0; i < y.length; i++) {
         const bottom = y[i] - distance;
-        position.setY(i, Math.max(bottom, cut));
+        setHouseY(walls.place, i, Math.max(bottom, cut));
         // The lower edge disappears into the break. Keep window spacing fixed.
-        const step = aWin.getW(i);
-        if (bottom < cut && step > 0) aFacade.setY(i, v[i] + (cut - bottom) / step);
+        const step = houseStorey(walls, i);
+        if (bottom < cut && step > 0) setHouseRow(walls, i, v[i] + (cut - bottom) / step);
       }
-      position.needsUpdate = aFacade.needsUpdate = true;
+      aPlace.needsUpdate = aGrid.needsUpdate = true;
     }
   }
 

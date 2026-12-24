@@ -412,6 +412,9 @@ export class SharedTraffic {
   }
 
   /** Once a frame: drive or follow, and the cars to show as targets. */
+  /** The kerbs round us have their first cars (another player's cars come over the net). */
+  get settled() { return !this.leading() || this.parkedOnce && !this.toPark.length; }
+
   update(dt: number, now: number): TargetVehicle[] {
     if (!this.host.driving()) { this.driven = []; this.parked = []; this.toPark = []; this.parkedOnce = false; this.seen.clear(); return []; }
     if (this.leading()) {

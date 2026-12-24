@@ -3,7 +3,7 @@
 export const liveryTools = /* glsl */ `
   uniform float uFarBody;
   float fillShape(float edge) {
-    return paintBand(edge, -2000.0, 0.0);
+    return clamp(0.5 - edge / max(fwidth(edge), 0.00001), 0.0, 1.0);
   }
   float panel(vec2 p, vec2 centre, vec2 halfSize, float radius) {
     return fillShape(paneEdge(p, centre - halfSize, centre + halfSize, radius));

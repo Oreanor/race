@@ -9,6 +9,7 @@ import type { MapFeature } from '../../game/WaterCollisionController.ts';
 import type { Furniture, Spot, StreetFixture } from './furniture.ts';
 import { MONUMENTS, monumentAt } from './monuments.ts';
 import { builtUpAt, type BuiltUp } from './roadside.ts';
+import { hypot } from './hypot.ts';
 import { segmentDistance } from './roadNetwork.ts';
 import type { Lane } from './buildTile.ts';
 import type { MeshData } from './worldTile.ts';
@@ -64,19 +65,66 @@ function pickStyle(group: keyof typeof TABLE, roll: number): StreetSpecies | nul
 
 /** Simple uniform grid over tile-local points/segments. */
 class Grid<T> {
-  private cells = new Map<string, T[]>();
+  // Every lamp, tree, door and wall asks here, half a million times a tile: the cells of the tile
+  // and of half a tile round it are one plain list. What lies farther off goes by its number.
+  private cells: (T[] | undefined)[];
+  private far = new Map<number, T[]>();
   private size: number;
-  constructor(size: number) { this.size = size; }
-  private key(x: number, z: number) { return `${Math.floor(x / this.size)},${Math.floor(z / this.size)}`; }
+  private first: number;
+  private side: number;
+  private none: readonly T[] = [];
+  constructor(size: number, span: number) {
+    this.size = size;
+    this.first = Math.floor(-span / 2 / size);
+    this.side = Math.ceil(span * 2 / size) + 1;
+    this.cells = new Array(this.side * this.side);
+  }
   addBox(x0: number, z0: number, x1: number, z1: number, item: T) {
-    for (let gx = Math.floor(x0 / this.size); gx <= Math.floor(x1 / this.size); gx++)
-      for (let gz = Math.floor(z0 / this.size); gz <= Math.floor(z1 / this.size); gz++) {
-        const k = `${gx},${gz}`;
-        const list = this.cells.get(k);
-        if (list) list.push(item); else this.cells.set(k, [item]);
+    const { size, first, side, cells, far } = this;
+    const toX = Math.floor(x1 / size), fromZ = Math.floor(z0 / size), toZ = Math.floor(z1 / size);
+    for (let gx = Math.floor(x0 / size); gx <= toX; gx++)
+      for (let gz = fromZ; gz <= toZ; gz++) {
+        const cx = gx - first, cz = gz - first;
+        if (cx >= 0 && cz >= 0 && cx < side && cz < side) {
+          const k = cx * side + cz, list = cells[k];
+          if (list) list.push(item); else cells[k] = [item];
+        } else {
+          const k = gx * 65536 + gz, list = far.get(k);
+          if (list) list.push(item); else far.set(k, [item]);
+        }
       }
   }
-  at(x: number, z: number) { return this.cells.get(this.key(x, z)) ?? []; }
+  at(x: number, z: number): readonly T[] {
+    const { size, first, side } = this, gx = Math.floor(x / size), gz = Math.floor(z / size), cx = gx - first, cz = gz - first;
+    return (cx >= 0 && cz >= 0 && cx < side && cz < side ? this.cells[cx * side + cz] : this.far.get(gx * 65536 + gz)) ?? this.none;
+  }
+}
+
+/** Certainly farther from the line from a to b than `reach`: all of it is that far to one side.
+ * Of a cell's streets nine in ten are, and need no closer look. (The hair more than `reach` leaves
+ * whatever rounding could decide to the exact distance.) */
+function beyond(x: number, z: number, a: Pt, b: Pt, reach: number) {
+  const far = reach + 1e-5, ax = x - a[0], bx = x - b[0];
+  if (ax > far ? bx > far : ax < -far && bx < -far) return true;
+  const az = z - a[1], bz = z - b[1];
+  return az > far ? bz > far : az < -far && bz < -far;
+}
+
+/** Nearer than `reach` to the line from a to b. */
+function within(x: number, z: number, a: Pt, b: Pt, reach: number) {
+  if (beyond(x, z, a, b, reach)) return false;
+  const dx = b[0] - a[0], dz = b[1] - a[1];
+  const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / (dx * dx + dz * dz || 1)));
+  return hypot(x - a[0] - t * dx, z - a[1] - t * dz) < reach;
+}
+
+/** The outline of a house, a square or a pond, and the box round it. */
+type Block = { ring: Pt[]; x0: number; z0: number; x1: number; z1: number };
+
+/** Inside a block. A cell has a dozen of them and the box alone rules nearly all out (a hair past
+ * its east and west sides the outline still has the last word: rounding could decide there). */
+function insideBlock(x: number, z: number, { ring, x0, z0, x1, z1 }: Block) {
+  return x > x0 - 1e-6 && x < x1 + 1e-6 && z >= z0 && z <= z1 && insideRing(x, z, ring);
 }
 
 function insideRing(x: number, z: number, ring: Pt[]) {
@@ -166,8 +214,8 @@ type StreetContext = {
 
 /** Two parallel spans or a mapped bridge outline can put a wall on
  * what looks like a clear shoulder from the road centreline alone. */
-function bridgePosts({ surface, solids }: NonNullable<StreetContext['bridge']>, toMerc: number) {
-  const pad = 0.3 * toMerc, walls = new Grid<{ ring: Pt[]; low: number; high: number }>(12 * toMerc);
+function bridgePosts({ surface, solids }: NonNullable<StreetContext['bridge']>, toMerc: number, span: number) {
+  const pad = 0.3 * toMerc, walls = new Grid<{ ring: Pt[]; low: number; high: number }>(12 * toMerc, span);
   for (let i = 0; i < solids.length; i += 13) {
     if (solids[i+12]) continue;
     const ring: Pt[] = [];
@@ -186,8 +234,8 @@ function bridgePosts({ surface, solids }: NonNullable<StreetContext['bridge']>, 
 
 /** The streets houses have to leave open, as drawn: at a sharp turn the rounded
  * centre can be several metres inside the mapped corner. */
-export function streetLanes(toMerc: number) {
-  const lanes = new Grid<Lane>(12 * toMerc);
+export function streetLanes(toMerc: number, span: number) {
+  const lanes = new Grid<Lane>(12 * toMerc, span);
   const before = (p: Lane, q: Lane) => {
     for (const [u, v] of [[p.a, q.a], [p.b, q.b]]) for (const i of [0, 1])
       if (Math.abs(u[i] - v[i]) > 1e-6) return u[i] < v[i];
@@ -201,10 +249,11 @@ export function streetLanes(toMerc: number) {
     /** A main street here. A house it runs through goes, see onElevatedBridge. So does one over a
      * passage: a house has no gateway to drive through, its wall would close the street. */
     main: (x: number, z: number) => lanes.at(x, z).some(lane =>
-      lane.main && segmentDistance(x, z, lane.a, lane.b) < lane.carriage),
+      lane.main && within(x, z, lane.a, lane.b, lane.carriage)),
     at(x: number, z: number) {
       let nearest: Lane | undefined, overlap = 0;
       for (const lane of lanes.at(x, z)) {
+        if (beyond(x, z, lane.a, lane.b, lane.carriage)) continue;
         const depth = lane.carriage - segmentDistance(x, z, lane.a, lane.b);
         // The street joining a passage ends at the same wall.
         if (depth > 0 && lane.passage) return lane;
@@ -236,7 +285,7 @@ export function planStreets(
   const inTile = (x: number, z: number) => x >= 0 && z >= 0 && x < span && z < span;
 
   // Keep the open space of squares, platforms and sports fields clear too.
-  const blocks = new Grid<Pt[]>(40 * toMerc);
+  const blocks = new Grid<Block>(40 * toMerc, span);
   // A mapped artwork may be a relief on a wall. Only freestanding pieces
   // have room for the generic statue, its pedestal and their collision.
   const buildings = new Map<Pt[], Pt[][]>();
@@ -258,7 +307,7 @@ export function planStreets(
       let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
       for (const [x, z] of ring) { x0 = Math.min(x0, x); z0 = Math.min(z0, z); x1 = Math.max(x1, x); z1 = Math.max(z1, z); }
       const pad = BED_CLEARANCE * toMerc;
-      blocks.addBox(x0 - pad, z0 - pad, x1 + pad, z1 + pad, ring);
+      blocks.addBox(x0 - pad, z0 - pad, x1 + pad, z1 + pad, { ring, x0, z0, x1, z1 });
     }
   };
   for (const f of features.building ?? []) blockArea(f, true);
@@ -266,8 +315,8 @@ export function planStreets(
 
   // roads: lines with their half width (mercator meters)
   const roads: Road[] = [];
-  const segs = new Grid<{ a: Pt; b: Pt; half: number; street: boolean; pedestrianStreet: boolean; foot: boolean; walk: boolean; }>(30 * toMerc);
-  const tracks = new Grid<{ a: Pt; b: Pt; half: number }>(30 * toMerc);
+  const segs = new Grid<{ a: Pt; b: Pt; half: number; street: boolean; pedestrianStreet: boolean; foot: boolean; walk: boolean; }>(30 * toMerc, span);
+  const tracks = new Grid<{ a: Pt; b: Pt; half: number }>(30 * toMerc, span);
   for (const f of features.transportation ?? []) {
     const p = f.properties ?? {};
     if (p.brunnel === 'tunnel') continue;
@@ -314,7 +363,7 @@ export function planStreets(
   }
 
   const clearOfRails = (x: number, z: number, radius: number) => tracks.at(x, z)
-    .every(({ a, b, half }) => segmentDistance(x, z, a, b) >= half + radius * toMerc);
+    .every(({ a, b, half }) => !within(x, z, a, b, half + radius * toMerc));
 
   // Cast outward from the wall. A street running past the end of a block
   // serves its short front, even when both of the long sides are party walls.
@@ -334,7 +383,7 @@ export function planStreets(
         let blocked = false;
         for (let d = .35 * toMerc; d < distance - half; d += toMerc) {
           const px = x + d * nx, pz = z + d * nz;
-          if (blocks.at(px, pz).some(ring => insideRing(px, pz, ring))) { blocked = true; break; }
+          if (blocks.at(px, pz).some(block => insideBlock(px, pz, block))) { blocked = true; break; }
         }
         if (blocked) continue;
       }
@@ -348,7 +397,10 @@ export function planStreets(
     // still applies to the host road and parallel carriageways.
     const nx = Math.sin(yaw ?? 0), nz = Math.cos(yaw ?? 0);
     let frontage = false;
+    // (no street farther off than this decides anything below)
+    const reach = Math.max(kerb, footGap, (requireFrontage ? 18 : 5) * toMerc);
     for (const s of segs.at(x, z)) {
+      if (beyond(x, z, s.a, s.b, s.half + reach)) continue;
       const gap = segmentDistance(x, z, s.a, s.b) - s.half;
       if (gap < (s.foot ? footGap : kerb)) return false;
       if (s.street && gap <= 18 * toMerc) frontage = true;
@@ -357,14 +409,14 @@ export function planStreets(
       if (Math.abs(dx * nx + dz * nz) > 0.6 * Math.hypot(dx, dz)) return false;
     }
     if (requireFrontage && !frontage) return false;
-    for (const ring of blocks.at(x, z)) {
-      if (mast && railAccess.has(ring)) continue;
+    for (const { ring, x0, z0, x1, z1 } of blocks.at(x, z)) {
+      if (x + radius < x0 || x - radius > x1 || z + radius < z0 || z - radius > z1 || mast && railAccess.has(ring)) continue;
       if (insideRing(x, z, ring)) return false;
       for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
         const a = ring[j], b = ring[i];
         if (x + radius < Math.min(a[0], b[0]) || x - radius > Math.max(a[0], b[0])
           || z + radius < Math.min(a[1], b[1]) || z - radius > Math.max(a[1], b[1])) continue;
-        if (segmentDistance(x, z, a, b) < radius) return false;
+        if (within(x, z, a, b, radius)) return false;
       }
     }
     return true;
@@ -374,7 +426,7 @@ export function planStreets(
   const bins: Lamp[] = [], dumpsters: Lamp[] = [], shelters: Spot[] = [];
   // Clearance radii in ground metres. Reserve the boarding area and mapped
   // fixtures before fitting lighting and planting into the remaining space.
-  const occupied = new Grid<{ a: Pt; b: Pt; r: number; loose: boolean }>(12 * toMerc);
+  const occupied = new Grid<{ a: Pt; b: Pt; r: number; loose: boolean }>(12 * toMerc, span);
   // `loose`: room kept round something a railing can simply pass by.
   const reserveLine = (a: Pt, b: Pt, r: number, loose = false) => {
     const pad = (r + 4) * toMerc;
@@ -382,15 +434,16 @@ export function planStreets(
       Math.max(a[0], b[0]) + pad, Math.max(a[1], b[1]) + pad, { a, b, r, loose });
   };
   const reserve = (p: { x: number; z: number }, r: number, loose = false) => reserveLine([p.x, p.z], [p.x, p.z], r, loose);
-  // Only bridge lights and railway masts are meant to stand on a deck.
-  const available = (x: number, z: number, r: number, deck = false) => (deck || !pavedAt?.(x, z)) && occupied.at(x, z)
-    .every(o => segmentDistance(x, z, o.a, o.b) >= (o.r + r) * toMerc);
+  const roomAt = (x: number, z: number, r: number) => occupied.at(x, z).every(o => !within(x, z, o.a, o.b, (o.r + r) * toMerc));
+  // Only bridge lights and railway masts are meant to stand on a deck. (The paving is asked last,
+  // here and below: it goes through every triangle of the road surface in its cell.)
+  const available = (x: number, z: number, r: number, deck = false) => roomAt(x, z, r) && (deck || !pavedAt?.(x, z));
   for (const [a, b] of context.landings ?? []) reserveLine(a, b, ZEBRA_HALF);
   // Mapped pedestals and basins can stand in a pedestrian plaza, never in a
   // traffic lane. Use the same accepted list for geometry and collision.
   const fixed = (p: Spot, r: number) => {
     if (!inTile(p.x, p.z) || !clearOfRails(p.x, p.z, r) || !available(p.x, p.z, r)) return false;
-    if (segs.at(p.x, p.z).some(s => !s.foot && segmentDistance(p.x, p.z, s.a, s.b) < s.half + r * toMerc)) return false;
+    if (segs.at(p.x, p.z).some(s => !s.foot && within(p.x, p.z, s.a, s.b, s.half + r * toMerc))) return false;
     reserve(p, r);
     return true;
   };
@@ -401,7 +454,7 @@ export function planStreets(
     const gap = (radius + 1.2) * toMerc;
     const near = (ring: Pt[]) => ring.some((a, i) =>
       segmentDistance(p.x, p.z, a, ring[(i + 1) % ring.length]) < gap);
-    for (const ring of blocks.at(p.x, p.z)) {
+    for (const { ring } of blocks.at(p.x, p.z)) {
       const holes = buildings.get(ring);
       if (!holes) continue;
       if (near(ring)) return false;
@@ -411,8 +464,8 @@ export function planStreets(
   });
   const fountains = (context.furniture?.fountains ?? []).filter(p => fixed(p, 3.1));
   const fits = (p: Lamp, r: number, kerb: number, width: number, deck = false, footGap = kerb) =>
-    inTile(p.x, p.z) && available(p.x, p.z, r, deck) && clearOfRails(p.x, p.z, width)
-    && clear(p.x, p.z, kerb * toMerc, width * toMerc, p.yaw, false, footGap * toMerc);
+    inTile(p.x, p.z) && roomAt(p.x, p.z, r) && clearOfRails(p.x, p.z, width)
+    && clear(p.x, p.z, kerb * toMerc, width * toMerc, p.yaw, false, footGap * toMerc) && (deck || !pavedAt?.(p.x, p.z));
   // +Z faces the carriageway, +X runs along the pavement.
   const beside = (p: Lamp, along: number, inward = 0) => ({
     x: p.x + (Math.cos(p.yaw) * along + Math.sin(p.yaw) * inward) * toMerc,
@@ -422,7 +475,7 @@ export function planStreets(
   // Spacing between like objects is independent of their physical footprint.
   const spacing = (metres: number) => {
     const gap = metres * toMerc;
-    const grid = new Grid<Lamp>(gap);
+    const grid = new Grid<Lamp>(gap, span);
     return (p: Lamp) => {
       if (grid.at(p.x, p.z).some(q => Math.hypot(p.x - q.x, p.z - q.z) < gap)) return false;
       grid.addBox(p.x - gap, p.z - gap, p.x + gap, p.z + gap, p);
@@ -430,7 +483,7 @@ export function planStreets(
     };
   };
   const spacedLight = spacing(14), spacedWaste = spacing(30);
-  const clearOfWalls = context.bridge && bridgePosts(context.bridge, toMerc);
+  const clearOfWalls = context.bridge && bridgePosts(context.bridge, toMerc, span);
   // A stop stands by itself: first look along the kerb for a place with room all round
   // (lamps, trees, houses, the next corner), then for any place it fits at all.
   const openSite = (p: Lamp) => fits(p, 4.5, 1.9, 3.2) && [-6, 6].every(d => fits(beside(p, d), 0.8, 1, 0.8));
@@ -633,15 +686,16 @@ export function planStreets(
   /** Room for a park railing: behind the pavement and the back of a bus shelter. Lamps, bins
    * and street trees leave it alone. Null where no street runs past. */
   const fenceFits = (x: number, z: number) => {
-    if (!segs.at(x, z).some(s => s.street && segmentDistance(x, z, s.a, s.b) - s.half <= 10 * toMerc)) return null;
+    if (!segs.at(x, z).some(s => s.street && !beyond(x, z, s.a, s.b, s.half + 10 * toMerc)
+      && segmentDistance(x, z, s.a, s.b) - s.half <= 10 * toMerc)) return null;
     for (const s of shelters) {
       const dx = (x - s.x) / toMerc, dz = (z - s.z) / toMerc;
       if (Math.abs(dx) + Math.abs(dz) > 6) continue;
       const sin = Math.sin(s.yaw), cos = Math.cos(s.yaw);
       if (Math.abs(dx * cos - dz * sin) < 3.6 && Math.abs(dx * sin + dz * cos) < 1.9) return false;
     }
-    return !pavedAt?.(x, z) && occupied.at(x, z).every(o => o.loose || segmentDistance(x, z, o.a, o.b) >= (o.r + 0.5) * toMerc)
-      && clearOfRails(x, z, 1) && clear(x, z, (2 * WALK_WIDTH + 0.2) * toMerc, 0.5 * toMerc, undefined, false, 1.5 * toMerc);
+    return occupied.at(x, z).every(o => o.loose || !within(x, z, o.a, o.b, (o.r + 0.5) * toMerc)) && clearOfRails(x, z, 1)
+      && clear(x, z, (2 * WALK_WIDTH + 0.2) * toMerc, 0.5 * toMerc, undefined, false, 1.5 * toMerc) && !pavedAt?.(x, z);
   };
   // The cantilever can face either way. Check the existing street and rail grids
   // before reserving its foot, including the other track of a double line.
@@ -653,7 +707,7 @@ export function planStreets(
   };
   // Only connect to sidewalks actually built. Follow the back of their
   // flat top (streetKerbs.profile), so the join is hidden under its slope.
-  const sidewalks = new Grid<{ a: Pt; b: Pt; half: number; walk: boolean }>(24 * toMerc);
+  const sidewalks = new Grid<{ a: Pt; b: Pt; half: number; walk: boolean }>(24 * toMerc, span);
   const prepareCourts = ({ positions: p, index, colors }: MeshData) => {
     // Special uses take precedence over a residential district underneath.
     // Apply this only after the station, street and park plans are complete.
@@ -698,7 +752,7 @@ export function planStreets(
       for(let j=0;j<=samples;j++) {
         const side=half*(2*j/samples-1);
         const qx=px+nz*side, qz=pz-nx*side;
-        if(!inTile(qx,qz) || blocks.at(qx,qz).some(ring=>insideRing(qx,qz,ring)) ||
+        if(!inTile(qx,qz) || blocks.at(qx,qz).some(block=>insideBlock(qx,qz,block)) ||
           Math.abs(grade(qx,qz)-grade(x+nz*side,z-nx*side))>.05+.15*i*.25) {
           blocked=true;
           break;
@@ -742,10 +796,10 @@ export function planStreets(
     for (let d = step; d < end + step; d += step) {
       const px = x + nx * Math.min(end, d), pz = z + nz * Math.min(end, d);
       if (!clearOfRails(px, pz, width / 2) || !available(px, pz, width / 2, true)) return null;
-      if (segs.at(px, pz).some(s => !s.walk && segmentDistance(px, pz, s.a, s.b) < s.half + half)) return null;
+      if (segs.at(px, pz).some(s => !s.walk && within(px, pz, s.a, s.b, s.half + half))) return null;
       for (const side of [-half, 0, half]) {
         const qx = px + nz * side, qz = pz - nx * side;
-        if (!inTile(qx, qz) || blocks.at(qx, qz).some(ring => insideRing(qx, qz, ring))) return null;
+        if (!inTile(qx, qz) || blocks.at(qx, qz).some(block => insideBlock(qx, qz, block))) return null;
         if (court && d < edge && pavedAt?.(qx, qz)) return null;
       }
     }

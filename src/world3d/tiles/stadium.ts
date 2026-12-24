@@ -11,6 +11,7 @@
 
 import { classifyRings, type VectorTile } from '@mapbox/vector-tile';
 import { surfaceBounds, surfaceIndexType, type SurfaceBounds } from './surfaceGeometry.ts';
+import { outlinePoints, outlinesOf } from './tileReader.ts';
 
 type Pt = [number, number];
 type Rgb = [number, number, number];
@@ -165,23 +166,21 @@ function readAreas(sources: StadiumSource[], span: number, test: (cls: string) =
 function readBlocks(sources: StadiumSource[], span: number, near: (box: [number, number, number, number]) => boolean): Block[] {
   const out: Block[] = [];
   for (const { vt, dx, dy } of sources) {
-    const layer = vt.layers.building;
-    if (!layer) continue;
-    const k = span / layer.extent;
-    for (let f = 0; f < layer.length; f++) {
-      const feature = layer.feature(f), p = feature.properties;
-      if (feature.type !== 3 || p.hide_3d === true || p.hide_3d === 'true') continue;
-      const base = Math.max(0, Number(p.render_min_height ?? p.min_height ?? 0) || 0);
-      const height = Number(p.render_height ?? p.height) || 5;
-      classifyRings(feature.loadGeometry()).forEach((polygon, pi) => {
-        if (!polygon[0] || polygon[0].length < 4) return;
-        const rings = polygon.map(ring => ring.map((q): Pt => [q.x * k + dx * span, q.y * k + dy * span]));
-        const box: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
-        for (const [x, z] of rings[0]) {
-          box[0] = Math.min(box[0], x); box[1] = Math.min(box[1], z); box[2] = Math.max(box[2], x); box[3] = Math.max(box[3], z);
-        }
-        if (near(box)) out.push({ id: dx || dy ? null : `${f}:${pi}`, rings, box, height, base });
-      });
+    const layer = vt.layers.building, shapes = outlinesOf(vt);
+    if (!layer || !shapes) continue;
+    const k = span / layer.extent, x0 = dx * span, z0 = dy * span;
+    for (let f = 0; f < layer.length; f++) for (let p = shapes.polygons[f]; p < shapes.polygons[f + 1]; p++) {
+      const first = shapes.rings[p], last = shapes.rings[p + 1];
+      if (shapes.points[first + 1] - shapes.points[first] < 4) continue;
+      const box: Block['box'] = [shapes.boxes[p * 4] * k + x0, shapes.boxes[p * 4 + 1] * k + z0, shapes.boxes[p * 4 + 2] * k + x0, shapes.boxes[p * 4 + 3] * k + z0];
+      if (!near(box)) continue;
+      const tags = layer.feature(f).properties;
+      if (tags.hide_3d === true || tags.hide_3d === 'true') continue;
+      const base = Math.max(0, Number(tags.render_min_height ?? tags.min_height ?? 0) || 0);
+      const height = Number(tags.render_height ?? tags.height) || 5;
+      const rings: Pt[][] = [];
+      for (let r = first; r < last; r++) rings.push(outlinePoints(shapes, r).map((q): Pt => [q.x * k + x0, q.y * k + z0]));
+      out.push({ id: dx || dy ? null : `${f}:${p - shapes.polygons[f]}`, rings, box, height, base });
     }
   }
   return out;
@@ -435,10 +434,22 @@ export function planStadiums(sources: StadiumSource[], options: PlanOptions): St
   for (const ground of grounds) {
     if (!nearTile(ground.box.c)) continue;
     const metres = metersAt(ground.box.c[1]);
-    const contains = ([x, z]: Pt) => ground.rings.some(ring => inRing(x, z, ring));
+    const contains = (x: number, z: number) => ground.rings.some(ring => inRing(x, z, ring));
     const edge = 3 / metres;
-    const touches = ([x, z]: Pt) => contains([x, z]) || [[edge, 0], [-edge, 0], [0, edge], [0, -edge]].some(([a, b]) => contains([x + a, z + b]));
-    const own = pitches.filter(p => contains(p.box.c)).sort((a, b) => b.box.length * b.box.width - a.box.length * a.box.width);
+    // (every corner of every house of nine tiles is asked, and hardly one is near the ground: the
+    // box round it answers for the rest. A hair to spare, for what rounding could decide)
+    let west = Infinity, north = Infinity, east = -Infinity, south = -Infinity;
+    for (const ring of ground.rings) for (const p of ring) {
+      west = Math.min(west, p[0]); east = Math.max(east, p[0]);
+      north = Math.min(north, p[1]); south = Math.max(south, p[1]);
+    }
+    const reach = edge + 1e-3;
+    const touches = (p: Pt) => {
+      const x = p[0], z = p[1];
+      if (x < west - reach || x > east + reach || z < north - reach || z > south + reach) return false;
+      return contains(x, z) || contains(x + edge, z) || contains(x - edge, z) || contains(x, z + edge) || contains(x, z - edge);
+    };
+    const own = pitches.filter(p => contains(...p.box.c)).sort((a, b) => b.box.length * b.box.width - a.box.length * a.box.width);
     own.forEach(p => used.add(p));
     const main = own[0] && own[0].box.length * metres >= 45 ? own[0] : null;
     const [cx, cz] = (main ?? ground).box.c;
@@ -461,16 +472,29 @@ export function planStadiums(sources: StadiumSource[], options: PlanOptions): St
   return out;
 }
 
+/** How far from the middle the stands of a stadium go at most: measured once, asked for every house. */
+const areaReaches = new WeakMap<Stadium, number>();
+function areaReach(stadium: Stadium) {
+  let reach = areaReaches.get(stadium);
+  if (reach === undefined) {
+    reach = 0;
+    for (const area of stadium.area) for (const p of area) reach = Math.max(reach, dist(p, stadium.centre));
+    areaReaches.set(stadium, reach);
+  }
+  return reach;
+}
+
 /** Does a stand take this building part's place? `ring` in tile-local mercator metres. */
 export function standsReplace(stadiums: Stadium[], id: string, ring: Pt[]) {
   return stadiums.some(stadium => {
     if (stadium.replaced.has(id)) return true;
-    const pad = 2.5 * stadium.scale;
+    const pad = 2.5 * stadium.scale, reach = areaReach(stadium) + pad + 1e-3;
     return stadium.area.some(area => {
       let inside = 0;
-      for (const [x, z] of ring) {
+      for (const p of ring) {
         // (parts along the rim reach a little past the smoothed outline)
-        const d = dist([x, z], stadium.centre), t = d > pad ? 1 - pad / d : 1;
+        const x = p[0], z = p[1], d = dist(p, stadium.centre), t = d > pad ? 1 - pad / d : 1;
+        if (d > reach) continue; // most of a tile's houses: past every corner of the stands
         if (inRing(stadium.centre[0] + (x - stadium.centre[0]) * t, stadium.centre[1] + (z - stadium.centre[1]) * t, area)) inside++;
       }
       return inside >= ring.length * 0.7;

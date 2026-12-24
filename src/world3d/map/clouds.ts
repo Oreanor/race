@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { mercatorX, mercatorY } from '../mercator.ts';
 import { cellHash, cloudCover, smoothNoise, type CloudCover } from '../cloudCover.ts';
 import { BESIDE, cloudLife, cloudShape, CORE, FOOT, heapShape, PUFFS, STROKES, wispShape } from './cloudShape.ts';
-import { SKY_HALO, SKY_LIGHT, skyUniforms } from './shaders/skyLight.ts';
+import { SKY_HALO, SKY_LIGHT, SKY_PLACE, skyUniforms } from './shaders/skyLight.ts';
 import type { Lighting } from './lighting.ts';
 
 // The clouds: heaps low down and wisps high above them, each a drawing that slowly changes.
@@ -390,8 +390,9 @@ function cloudCards(picture: THREE.Texture) {
     uniforms: {
       ...skyUniforms,
       uWind: { value: new THREE.Vector2(...WISPS.wind).normalize() },
-      uFogColor: { value: new THREE.Color() }, uEye: { value: new THREE.Vector3() }, uPicture: { value: picture }, uSoft: { value: CLOUD_SOFT }, uThrough: { value: CLOUD_THROUGH },
+      uFogColor: { value: new THREE.Color() }, uPicture: { value: picture }, uSoft: { value: CLOUD_SOFT }, uThrough: { value: CLOUD_THROUGH },
       // (the sky dome's own, set by SkyBodies)
+      uEye: { value: new THREE.Vector3() }, uSkyReach: { value: 1e9 },
       uSunDir: { value: new THREE.Vector3(0, 1, 0) }, uSunDisc: { value: new THREE.Color() }, uMoonDir: { value: new THREE.Vector3(0, 1, 0) }, uMoon: { value: new THREE.Vector3() },
       uLit: { value: new THREE.Color() }, uRim: { value: new THREE.Color() }, uTint: { value: 0.1 },
       uBehind: { value: new THREE.Color() }, uLightDir: { value: new THREE.Vector3(0, 1, 0) },
@@ -402,7 +403,7 @@ function cloudCards(picture: THREE.Texture) {
       attribute vec3 aUp;
       attribute vec4 aSlot;
       attribute float aSun;   // 1: all in the sun
-      uniform vec3 uEye;
+      ${SKY_PLACE}
       uniform vec2 uWind;     // the way the wisps' wind blows: east, north
       varying vec3 vRay;
       varying vec2 vUv;
@@ -425,9 +426,11 @@ function cloudCards(picture: THREE.Texture) {
         vRay = aSlot.w > 0.5 ? onFlow(position.xy) : aMiddle + position.x * aAcross + position.y * aUp;
         vUv = (aSlot.xy + position.xy * 0.498 + 0.5) / vec2(${COLUMNS}.0, ${ROWS}.0);
         vKind = vec3(aSlot.zw, aSun);
-        gl_Position = projectionMatrix * viewMatrix * vec4(uEye + vRay * 0.1, 1.0);
-        // behind everything, and never cut by the far plane
-        gl_Position.z = 0.0;
+        float far = length(vRay);
+        vec3 seen = skyPlace(vRay / far);
+        gl_Position = projectionMatrix * viewMatrix * vec4(uEye + seen * far * 0.1, 1.0);
+        // where the haze has closed, as the sky: never cut by the far plane
+        gl_Position.z = skyDepth(seen) * gl_Position.w;
       }
     `,
     fragmentShader: /* glsl */ `
@@ -460,7 +463,7 @@ function cloudCards(picture: THREE.Texture) {
         toward *= toward; toward *= toward;
         // the edge shines where the light is behind it (not along the shade: it would be drawn round)
         float thin = c.b * 0.7 + smoothstep(-0.03, 0.0, d) * smoothstep(0.1, 0.5, c.g) * 0.5;
-        vec3 behind = skyLight(ray);
+        vec3 behind = skyAt(ray);
         // the shade is the sky's own colour at any hour, only a touch lighter: in the very colour of the
         // sky the cloud was an empty arch
         vec3 color = mix(behind, uLit, c.g < 0.1 ? uTint * c.g * 10.0 : mix(uTint, 1.0, (c.g - 0.1) / 0.9));
@@ -476,10 +479,10 @@ function cloudCards(picture: THREE.Texture) {
         gl_FragColor = vec4(linearToOutputTexel(vec4(color, 1.0)).rgb * a + linearToOutputTexel(vec4(sky, 1.0)).rgb * (1.0 - a - through), 1.0 - through);
       }
     `,
-    // (not `transparent`, as the stars: those are drawn after the land)
+    // (not `transparent`, as the stars: smoke, glass and flames in front of the sky are drawn after it)
     blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
     blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
-    depthWrite: false, depthTest: false, side: THREE.DoubleSide,
+    depthWrite: false, side: THREE.DoubleSide,
   }));
   mesh.frustumCulled = false;
   mesh.renderOrder = -18;
@@ -557,7 +560,6 @@ export class Clouds {
     const sun = THREE.MathUtils.smoothstep(light.sunPos.altitude * 180 / Math.PI, 4, 20);
     this.paint(view.renderer, shown, seconds, lightHeight(light), sun);
     this.place(shown, sun);
-    this.mesh.material.uniforms.uEye.value.copy(view.eye);
     this.colour(light);
   }
 

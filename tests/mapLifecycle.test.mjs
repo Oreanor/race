@@ -6,6 +6,7 @@ import * as THREE from 'three';
 const { Spawn } = await import('../src/game/world/Spawn.ts');
 const { ThreeMap, WebGLUnavailableError } = await import('../src/world3d/map/ThreeMap.ts');
 const { WarmBatch } = await import('../src/world3d/map/WarmBatch.ts');
+const { FramesAhead } = await import('../src/world3d/perf/FramesAhead.ts');
 const { WorldTiles, defaultWorldOptions } = await import('../src/world3d/map/WorldTiles.ts');
 const { SHADOW_LAYER, SunShadow, shadowUniforms } = await import('../src/world3d/map/sunShadow.ts');
 const { propInView, fadesByInstance, floraExtent } = await import('../src/world3d/map/propCulling.ts');
@@ -331,7 +332,7 @@ function uploadMap(t, meshes, render) {
     gpuWarmScene: new THREE.Scene(), gpuWarmLayers: layers, warmBatch: new WarmBatch(),
     gpuWarmQueue: meshes.slice(), gpuWarmSubmitted: [], gpuWarmSortedLength: meshes.length,
     gpuWarmSortedAt: 1, gpuWarmMapOrder: false, screenStream: false,
-    startupWarmVariants: new WeakMap(),
+    startupWarmVariants: new WeakMap(), ahead: new FramesAhead(),
     syncWarmLights() {}, linkPrograms: () => [], compileTarget: () => 'warm',
     renderer: { getContext: () => gl, getRenderTarget: () => 'original', render,
       setRenderTarget(target) { this.target = target; } },
@@ -374,7 +375,12 @@ test('a GPU reset discards stale fences and requeues only already uploaded tiles
   for (const key of ['sunShadow', 'nearShadow', 'movingShadow']) map[key] = new SunShadow(shadowUniforms());
   let forgotten = 0;
   map.sky = { clouds: { forget: () => { forgotten++; } } };
+  map.ahead.add(gl, 1);
   map.loseContext();
+  const poll = gl.clientWaitSync;
+  gl.clientWaitSync = () => assert.fail('asked about a mark of the lost context');
+  assert.equal(map.ahead.full(gl, 2), false);
+  gl.clientWaitSync = poll;
   assert.equal(forgotten, 1, 'the clouds are painted anew');
   assert.equal(map.contextLost, true);
   assert.equal(map.bootDrawReady(), false);

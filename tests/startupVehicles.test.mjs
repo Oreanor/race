@@ -238,6 +238,58 @@ test('boot is held by every vehicle, the garage first, and the mech file is aske
   assert.ok(asked.some(url => url.endsWith('/mech/walker.glb')));
 });
 
+test('the far cars are packed into one beside the rest of the fleet, and the drive waits for that too', async t => {
+  const { vehicleLayer } = await import('../src/rendering/VehicleLayer.ts');
+  const { VehicleController } = await import('../src/game/VehicleController.ts');
+  const { cars } = await import('../src/config/vehicle.config.ts');
+  const ctx = { createRadialGradient: () => ({addColorStop(){}}), fillRect(){},
+    beginPath(){}, moveTo(){}, lineTo(){}, closePath(){}, fill(){}, save(){}, restore(){} };
+  tab(t);
+  document.createElement = () => ({getContext:() => ctx});
+  globalThis.requestAnimationFrame = fn => setImmediate(fn);
+  t.after(() => { delete globalThis.requestAnimationFrame; });
+  t.mock.method(console,'warn',()=>{});
+  t.mock.method(console,'error',()=>{});
+  t.mock.method(globalThis, 'fetch', async () => { throw Error('offline'); });
+  const events = [], picture = Promise.withResolvers();
+  t.mock.method(GLTFLoader.prototype, 'loadAsync', async url => {
+    events.push(url.slice(url.indexOf('/models/') + 8));
+    return mockModel();
+  });
+  const [own, owned, shop] = ['own', 'owned', 'shop'].map((name, i) => ({ ...cars[i], path:`/models/${name}-pack.glb` }));
+  const layer = vehicleLayer(own, new VehicleController([0,0],0), () => 0, () => 0, () => 0, () => {});
+  t.after(() => layer.onRemove());
+  layer.fuse();
+  layer.onAdd({ triggerRepaint(){}, prepareTrafficBuffers(){}, clearPlain(){}, drawPlain: () => true,
+    async prepareObject(object) {
+      const car = object.getObjectByName('car-model');
+      if (car) events.push(`${car.userData.detail} shaders`);
+    },
+    async readPlain(target) {
+      events.push('packing');
+      await picture.promise;
+      return new Uint16Array(target.width * target.height * 4);
+    } });
+  await turn();
+  events.length = 0; // (the player's own car is loaded for the map's sake as well)
+  let ready = false;
+  const work = layer.warmCars([own, owned, shop], [owned, shop], 2).then(() => { ready = true; });
+  for (let i = 0; i < 300 && !events.includes('mid shaders'); i++) await turn();
+  const at = event => { assert.ok(events.includes(event), `${event}: ${events}`); return events.indexOf(event); };
+  assert.ok(at('lod/owned-pack.glb') > at('near shaders'), 'the car we drive goes first');
+  for (const lower of ['lod/owned-pack.glb', 'lod/shop-pack.glb']) assert.ok(at(lower) < at('shop-pack.glb'));
+  assert.ok(at('owned-pack.glb') < at('shop-pack.glb'), 'the garage before the shop');
+  assert.ok(at('packing') < events.lastIndexOf('near shaders'), 'the other cars are prepared meanwhile');
+  assert.equal(events.indexOf('packing'), events.lastIndexOf('packing'));
+  for (let i = 0; i < 50; i++) await turn();
+  assert.equal(ready, false, 'everything else is in, and still the drive waits for the far cars');
+  assert.equal(layer.scene.getObjectByName('far-cars'), undefined);
+  picture.resolve();
+  await work;
+  assert.ok(layer.scene.getObjectByName('far-cars'));
+  assert.equal(layer.warmShare(), 1);
+});
+
 test('a persistent failure gets a single automatic retry and cannot strand the next vehicle', async t => {
   t.mock.method(console,'warn',()=>{});
   const { advance, hide, listeners } = tab(t);

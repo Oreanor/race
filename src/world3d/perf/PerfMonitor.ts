@@ -18,10 +18,11 @@ export type PerfSnapshot = {
   /** percentiles of the game's frame intervals (stats on only, hidden-tab pauses left out) */
   frames?: FrameStats | null;
   scene?: SceneInfo | null;
+  /** frames drawn a second */
   fps: number;
-  /** average interval between animation frames, ms */
+  /** average interval between drawn frames, ms */
   frameMs: number;
-  /** worst frame interval in the window, ms */
+  /** worst interval between drawn frames in the window, ms */
   worstMs: number;
   /** JS time spent in the app frame (update + render submit), ms; -1 if unknown */
   cpuMs: number;
@@ -64,15 +65,20 @@ export class FrameRing {
 
   constructor(capacity = 1800) { this.values = new Float64Array(capacity); }
 
-  /** A game frame began at `now` (ms); `hidden` when the page is not shown. */
+  /**
+   * A game frame began at `now` (ms); `hidden` when the page is not shown.
+   * Returns the interval it closed, 0 for the first of a chain.
+   */
   frame(now: number, hidden = false) {
-    if (hidden) { this.last = 0; return; }
+    if (hidden) { this.last = 0; return 0; }
+    const interval = this.last ? now - this.last : 0;
     if (this.last) {
-      this.values[this.next] = now - this.last;
+      this.values[this.next] = interval;
       this.next = (this.next + 1) % this.values.length;
       this.filled = Math.min(this.values.length, this.filled + 1);
     }
     this.last = now;
+    return interval;
   }
 
   /** The chain starts anew: the next frame gives no interval (the tab was hidden or paused). */
@@ -131,18 +137,29 @@ export function instrument(gl: WebGL2RenderingContext): Counters {
   return counters;
 }
 
+/** nothing drawn for so long (ms): nobody is going to (the menu covers the map) */
+const NOT_DRAWING_MS = 1000;
+
 /**
  * Samples once per animation frame and publishes averages every `windowMs`.
- * Per-frame numbers are window totals divided by frames, so it does not
+ * Per-frame numbers are window totals divided by the frames drawn in it, so it does not
  * matter in which order rAF callbacks run.
+ *
+ * Not every animation frame is drawn: the game leaves some out while the graphics card is
+ * behind (FramesAhead), and a paused one draws twenty a second. Counted by the page's own
+ * frames the panel showed the screen's rate and spread the draw calls over frames without any.
  */
 export class PerfMonitor {
   private counters: Counters;
   private raf = 0;
   private last = 0;
   private windowStart = 0;
+  /** the page's own frames, and those the map drew (reportFrame) */
   private frames = 0;
   private worst = 0;
+  private drawn = 0;
+  private drawnWorst = 0;
+  private drawnAt = -Infinity;
   private base: Counters = { calls: 0, triangles: 0, instances: 0 };
   private cpuTotal = 0;
   private cpuFrames = 0;
@@ -171,9 +188,11 @@ export class PerfMonitor {
     this.raf = requestAnimationFrame(this.tick);
   }
 
-  /** The game drew a frame (call at its start): its interval goes into the percentiles. */
+  /** The game drew a frame (call at its start): it is counted, and its interval goes into the percentiles. */
   reportFrame(now = performance.now()) {
-    this.frameRing.frame(now, typeof document !== 'undefined' && document.hidden);
+    this.drawn++;
+    this.drawnAt = now;
+    this.drawnWorst = Math.max(this.drawnWorst, this.frameRing.frame(now, typeof document !== 'undefined' && document.hidden));
   }
 
   /** How the frame was drawn: its scale, format, samples and post passes. */
@@ -230,7 +249,7 @@ export class PerfMonitor {
 
   resumeAfterBenchmark() {
     this.frameRing.pause();
-    this.last = this.frames = this.worst = 0;
+    this.last = this.frames = this.worst = this.drawn = this.drawnWorst = 0;
     this.cpuTotal = this.cpuFrames = this.gpuTotal = this.gpuFrames = 0;
     this.stages = {};
     this.base = { ...this.counters };
@@ -242,20 +261,25 @@ export class PerfMonitor {
       const delta = now - this.last;
       this.worst = Math.max(this.worst, delta);
       this.frames++;
-    } else this.windowStart = now;
+    } else {
+      this.windowStart = now;
+      this.drawn = this.drawnWorst = 0;
+    }
     this.last = now;
     this.pollGpu();
     const span = now - this.windowStart;
     if (span < this.windowMs || !this.frames) return;
+    const drawing = now - this.drawnAt < NOT_DRAWING_MS;
+    if (drawing && !this.drawn) return; // none yet in this window: a frame that hangs is waited for
     const c = this.counters;
-    const frames = this.frames;
+    const frames = drawing ? this.drawn : this.frames;
     this.latest = {
       stages: this.stages,
       frames: this.frameRing.stats(),
       scene: this.scene ? { ...this.scene } : null,
       fps: Math.round(frames * 1000 / span),
       frameMs: span / frames,
-      worstMs: this.worst,
+      worstMs: drawing ? this.drawnWorst : this.worst,
       cpuMs: this.cpuFrames ? this.cpuTotal / this.cpuFrames : -1,
       gpuMs: this.gpuFrames ? this.gpuTotal / this.gpuFrames : -1,
       drawCalls: Math.round((c.calls - this.base.calls) / frames),
@@ -264,8 +288,8 @@ export class PerfMonitor {
     };
     this.base = { ...c };
     this.stages = {};
-    this.frames = 0;
-    this.worst = 0;
+    this.frames = this.drawn = 0;
+    this.worst = this.drawnWorst = 0;
     this.cpuTotal = this.cpuFrames = 0;
     this.gpuTotal = this.gpuFrames = 0;
     this.windowStart = now;

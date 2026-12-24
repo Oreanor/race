@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { SUN_SHADOW } from '../sunShadow.ts';
 import { headlightShader } from './headlights.ts';
 import { JUDGMENT_DAY } from '../judgmentDay.ts';
-import { SKY_LIGHT } from './skyLight.ts';
+import { HAZE_SHARE, SKY_LIGHT } from './skyLight.ts';
 
 /** bullet-hit windows the facade shader knows about at once */
 export const MAX_SHOTS = 128;
@@ -70,17 +70,16 @@ ${SUN_SHADOW}
 float sunLight(vec3 w, vec3 n) { return cloudSun(w) * sunShadow(w, n); }
 
 uniform vec3 uFogColor;
-uniform float uFogNear;
-uniform float uFogFar;
 /** 0..1: new tiles ease in from fog colour so they don't pop onto empty ground */
 uniform float uTileFade;
 uniform vec3 uCameraPos;
 vec3 toLinear(vec3 c) { return pow(c, vec3(2.2)); }
 ${SKY_LIGHT}
+${HAZE_SHARE}
 // into the sky that is behind it, not into one colour: see skyLight
 vec3 fogged(vec3 color, vec3 world) {
   float far = distance(world, uCameraPos);
-  float f = 1.0 - (1.0 - smoothstep(uFogNear, uFogFar, far)) * uTileFade;
+  float f = 1.0 - (1.0 - hazeShare(far, world.y)) * uTileFade;
   return f > 0.0 ? mix(color, skyLight((world - uCameraPos) / max(far, 0.01)), f) : color;
 }
 `;

@@ -17,7 +17,7 @@ function rawDem(dem: Float32Array | null): Float32Array | null {
  * bridge solve different profiles even when they saw the same road geometry.
  * Only height grids are built for neighbours; no throwaway render meshes.
  */
-export function roadTerrain(vt: VectorTile, corner: [number, number], dem: Float32Array | null, neighbours: TerrainSource[], span: number, grid: number, metersScale: number) {
+export function roadTerrain(vt: VectorTile, corner: [number, number], dem: Float32Array | null, neighbours: TerrainSource[], span: number, grid: number, metersScale: number, far = false) {
   const sources = new Map(neighbours.map(n => [`${n.dx},${n.dy}`, n]));
   const dems = new Map(neighbours.map(n => [`${n.dx},${n.dy}`, rawDem(n.dem ?? null)]));
   dems.set('0,0', rawDem(dem));
@@ -37,9 +37,12 @@ export function roadTerrain(vt: VectorTile, corner: [number, number], dem: Float
   const grids = new Map(surveys.map(({dx, dy, survey}) => [dx + ',' + dy, carveGround(survey)]));
   const prepared = (dx: number, dy: number) => grids.get(dx + ',' + dy);
   const { onBeach, ...own } = buildGround(vt, span, grid, dem, metersScale, false, corner,
-    grids.size ? prepared : undefined, (dx, dy) => sources.get(dx + ',' + dy)?.vt);
+    grids.size ? prepared : undefined, (dx, dy) => sources.get(dx + ',' + dy)?.vt, far);
   const heights = new Map<string, GroundHeights>([['0,0', own]]);
+  // Every height of every road comes through here, nearly always for the tile of the one before.
+  let lastX = 0, lastY = 0, last: GroundHeights | undefined = own;
   const groundFor = (dx: number, dy: number) => {
+    if (dx === lastX && dy === lastY) return last;
     const key = dx + ',' + dy;
     let ground = heights.get(key);
     const source = sources.get(key);
@@ -49,6 +52,7 @@ export function roadTerrain(vt: VectorTile, corner: [number, number], dem: Float
         (x, y) => prepared(dx+x, dy+y));
       heights.set(key, ground);
     }
+    lastX = dx; lastY = dy; last = ground;
     return ground;
   };
   const terrainAt = (x: number, z: number) => {

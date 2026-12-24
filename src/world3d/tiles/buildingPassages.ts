@@ -1,5 +1,6 @@
-import { classifyRings, type VectorTile } from '@mapbox/vector-tile';
+import type { VectorTile } from '@mapbox/vector-tile';
 import { isPedestrian, roadStyle } from './roadStyle.ts';
+import { outlinesOf } from './tileReader.ts';
 
 /** a passage through a building is short: a longer "tunnel" is a real one */
 const PASSAGE_MAX_M = 80;
@@ -7,7 +8,8 @@ const PASSAGE_MAX_M = 80;
 const STUB_MAX_M = 12;
 
 type Ring = { x: number; y: number }[];
-type Footprint = { ring: Ring; x0: number; y0: number; x1: number; y1: number };
+/** Is there a building over this point? */
+type Covered = (x: number, y: number) => boolean;
 
 function street(p: Record<string, unknown>) {
   const cls = String(p.class ?? ''), sub = String(p.subclass ?? '');
@@ -127,15 +129,6 @@ function junctionsOver(roads: VectorTile['layers'][string], lines: Map<Ring, num
   return found;
 }
 
-function inside(x: number, y: number, ring: Ring) {
-  let hit = false;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const a = ring[i], b = ring[j];
-    if ((a.y > y) !== (b.y > y) && x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x) hit = !hit;
-  }
-  return hit;
-}
-
 /**
  * A road through a building (OSM tunnel=building_passage: a gateway through a block, a road under a
  * house on posts) comes in the tiles as `brunnel: tunnel`, like a real tunnel, and was left out: the
@@ -151,8 +144,8 @@ export function openBuildingPassages(vt: VectorTile, tileMeters: number) {
   const roads = vt.layers.transportation, houses = vt.layers.building;
   if (!roads) return;
   const metres = tileMeters / roads.extent;
-  let footprints: Footprint[] | null = null;
-  let joints: Map<string, Set<string>> | null = null;
+  let covered: Covered | null = null;
+  let joints: Map<number, number> | null = null;
   const open = new Set<number>();
   const underpasses = new Map<number, Ring[]>();
   for (let i = 0; i < roads.length; i++) {
@@ -162,11 +155,11 @@ export function openBuildingPassages(vt: VectorTile, tileMeters: number) {
     const lines = f.loadGeometry().filter((line) => line.length > 1);
     if (!lines.length || lines.some(line => length(line) * metres > PASSAGE_MAX_M)) continue;
     if (houses && !(Number(p.layer) < 0)) {
-      footprints ??= collect(houses, roads.extent / houses.extent);
+      covered ??= underHouses(vt, roads.extent / houses.extent);
       if (p.class === 'path') {
         // Simplified footpaths often stop short. There are no garage ramps on foot.
-        if (lines.some(line => isPassage(line, footprints!))) open.add(i);
-      } else if (lines.every(line => isPassage(line, footprints!))) {
+        if (lines.some(line => isPassage(line, covered!))) open.add(i);
+      } else if (lines.every(line => isPassage(line, covered!))) {
         joints ??= vertices(roads);
         if (lines.every((line, part) => joined(line[0], i, part, joints!, roads.extent)
           && joined(line[line.length - 1], i, part, joints!, roads.extent))) open.add(i);
@@ -208,7 +201,7 @@ function length(line: Ring) {
 }
 
 /** Short, and half way along it is under a building. */
-function isPassage(line: Ring, footprints: Footprint[]) {
+function isPassage(line: Ring, covered: Covered) {
   const total = length(line);
   if (!total) return false;
   let left = total / 2;
@@ -217,7 +210,7 @@ function isPassage(line: Ring, footprints: Footprint[]) {
     if (left <= d) {
       const t = d ? left / d : 0;
       const mx = line[k - 1].x + (line[k].x - line[k - 1].x) * t, my = line[k - 1].y + (line[k].y - line[k - 1].y) * t;
-      return footprints.some((h) => mx >= h.x0 && mx <= h.x1 && my >= h.y0 && my <= h.y1 && inside(mx, my, h.ring));
+      return covered(mx, my);
     }
     left -= d;
   }
@@ -227,48 +220,54 @@ function isPassage(line: Ring, footprints: Footprint[]) {
 /** a road end within this (tile units) of another road's point meets it */
 const JOIN = 3;
 
-/** Every road's points, by grid cell: which ways (feature:part) pass there. */
+/** One part of a merged feature, as a number. */
+const way = (i: number, part: number) => i * 0x100000 + part;
+/** More than one way passes a cell, so one of them is another way whoever asks. */
+const SEVERAL = -1;
+
+/** Every road's points, by grid cell: the only way that passes there, or SEVERAL. */
 function vertices(roads: VectorTile['layers'][string], wanted = (_: Record<string, unknown>) => true) {
-  const cells = new Map<string, Set<string>>();
+  const cells = new Map<number, number>();
   for (let i = 0; i < roads.length; i++) {
     const f = roads.feature(i);
     if (f.type !== 2 || !wanted(f.properties)) continue;
     f.loadGeometry().forEach((line, part) => { for (const pt of line) {
-      const key = `${Math.floor(pt.x / JOIN)},${Math.floor(pt.y / JOIN)}`;
-      let set = cells.get(key);
-      if (!set) cells.set(key, set = new Set());
-      set.add(`${i}:${part}`);
+      const key = Math.floor(pt.x / JOIN) * 65536 + Math.floor(pt.y / JOIN), known = cells.get(key);
+      if (known === undefined) cells.set(key, way(i, part));
+      else if (known !== way(i, part)) cells.set(key, SEVERAL);
     } });
   }
   return cells;
 }
 
 /** Another road meets this end (or it runs off the tile, where we cannot tell: taken as met). */
-function joined(end: { x: number; y: number }, self: number, part: number, cells: Map<string, Set<string>>, extent: number) {
+function joined(end: { x: number; y: number }, self: number, part: number, cells: Map<number, number>, extent: number) {
   return end.x <= 0 || end.y <= 0 || end.x >= extent || end.y >= extent || meets(end, self, part, cells);
 }
 
-function meets(end: { x: number; y: number }, self: number, part: number, cells: Map<string, Set<string>>) {
+function meets(end: { x: number; y: number }, self: number, part: number, cells: Map<number, number>) {
   const cx = Math.floor(end.x / JOIN), cy = Math.floor(end.y / JOIN);
   for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
-    const set = cells.get(`${cx + dx},${cy + dy}`);
-    if (set) for (const other of set) if (other !== `${self}:${part}`) return true;
+    const other = cells.get((cx + dx) * 65536 + cy + dy);
+    if (other !== undefined && other !== way(self, part)) return true;
   }
   return false;
 }
 
-function collect(houses: VectorTile['layers'][string], scale: number) {
-  const out: Footprint[] = [];
-  for (let i = 0; i < houses.length; i++) {
-    const f = houses.feature(i);
-    if (f.type !== 3) continue;
-    for (const polygon of classifyRings(f.loadGeometry())) {
-      const ring = polygon[0]?.map((pt) => ({ x: pt.x * scale, y: pt.y * scale }));
-      if (!ring || ring.length < 3) continue;
-      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-      for (const pt of ring) { x0 = Math.min(x0, pt.x); y0 = Math.min(y0, pt.y); x1 = Math.max(x1, pt.x); y1 = Math.max(y1, pt.y); }
-      out.push({ ring, x0, y0, x1, y1 });
+/** Inside the outline of any house, in the roads' units (`scale` of them to one of the houses'). */
+function underHouses(vt: VectorTile, scale: number): Covered {
+  const { rings, points, xy, boxes } = outlinesOf(vt)!;
+  return (x, y) => {
+    for (let p = 0; p + 1 < rings.length; p++) {
+      if (x < boxes[p * 4] * scale || x > boxes[p * 4 + 2] * scale || y < boxes[p * 4 + 1] * scale || y > boxes[p * 4 + 3] * scale) continue;
+      const from = points[rings[p]], to = points[rings[p] + 1];
+      let hit = false;
+      for (let i = from, j = to - 1; i < to; j = i++) {
+        const ax = xy[i * 2] * scale, ay = xy[i * 2 + 1] * scale, bx = xy[j * 2] * scale, by = xy[j * 2 + 1] * scale;
+        if ((ay > y) !== (by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax) hit = !hit;
+      }
+      if (hit) return true;
     }
-  }
-  return out;
+    return false;
+  };
 }

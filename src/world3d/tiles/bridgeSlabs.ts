@@ -53,7 +53,7 @@ export type SlabWorld = {
   /** Parts of this outline occupied by the actual adjoining carriageways. */
   openings: (a: Pt, b: Pt, ha: number, hb: number) => [number, number][];
   pavement?: (x: number, z: number, h: number) => number;
-  pieces?: (x: number, z: number) => { deck: Deck; n: number }[];
+  pieces?: (x: number, z: number) => readonly { deck: Deck; n: number }[];
 };
 
 /** True where a deck at height h lies on one of the slabs (its own parapets and piers are the slab's). */

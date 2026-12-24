@@ -159,7 +159,10 @@ export default function IntroMovie({ onClose, volume, preview, take, loadingLogo
         const to = target.getBoundingClientRect();
         const dx = from.x - to.x + (from.width - to.width) / 2;
         const dy = from.y - to.y + (from.height - to.height) / 2;
-        cover.classList.add('is-releasing');
+        // (on the page's root, for the menu under us: see globals.css)
+        const shell = cover.closest('.game-shell');
+        shell?.setAttribute('data-intro-leaving', '');
+        life.signal.addEventListener('abort', () => shell?.removeAttribute('data-intro-leaving'), { once: true });
         title.style.opacity = '0';
         animations.push(target.animate([
           { transform: `translate(${dx}px,${dy}px) scale(${from.width / to.width})`, color: '#fff', textShadow: 'none' },

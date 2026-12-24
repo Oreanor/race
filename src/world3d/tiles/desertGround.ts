@@ -25,6 +25,12 @@ const DESERTS: readonly [number, number, number, number][] = [
 /** how far in from a box's edge (degrees) the ground is wholly sand: it fades from grass over this */
 const FADE = 0.35;
 
+/** Whether a tile's box (degrees) reaches any of them; a hair over, for the last bits of its points' places. */
+export function nearDesert(west: number, south: number, east: number, north: number) {
+  const hair = 1e-3;
+  return DESERTS.some(([w, s, e, n]) => east + hair > w && west - hair < e && north + hair > s && south - hair < n);
+}
+
 /** 0 (grass) to 1 (desert) at a point. */
 export function desertness(lng: number, lat: number) {
   let best = 0;

@@ -1,9 +1,12 @@
+import './register-game.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { pickSceneFormat, PostFx } from '../src/world3d/map/postFx.ts';
 import { JUDGMENT_DAY } from '../src/world3d/map/judgmentDay.ts';
 import { decalAlpha } from '../src/world3d/map/darkDecal.ts';
+
+const { baseUniforms, groundMaterial, overlayMaterial } = await import('../src/world3d/map/materials.ts');
 
 const RGBA16F = 0x881a, R11F_G11F_B10F = 0x8c3a, SRGB8_ALPHA8 = 0x8c43;
 /** A context whose renderbuffers can be multisampled as `samples` says, per format. */
@@ -182,6 +185,30 @@ test('only the cinema lens samples depth, on both the live and the multisampled 
   movie.dispose();
 });
 
+test('the frame has a stencil where the scene marks its land, in one texture with the depth, and is made anew when that changes', () => {
+  const r = rendererFor({ ext: true, complete: true, samples: ALL });
+  const fx = Object.assign(new PostFx(), { water: true, stencil: true });
+  fx.begin(r);
+  const marked = r.getRenderTarget()!;
+  assert.equal(marked.stencilBuffer, true);
+  assert.equal(marked.resolveStencilBuffer, false);
+  assert.equal(marked.depthTexture?.format, THREE.DepthStencilFormat);
+  assert.equal(marked.depthTexture?.type, THREE.UnsignedInt248Type);
+  fx.begin(r);
+  assert.equal(r.getRenderTarget(), marked);
+  fx.stencil = false;
+  fx.begin(r);
+  assert.equal(r.getRenderTarget()!.stencilBuffer, false);
+  assert.equal(r.getRenderTarget()!.depthTexture?.format, THREE.DepthFormat);
+  fx.dispose();
+
+  const land = groundMaterial(baseUniforms('#ffffff')), lawn = overlayMaterial(baseUniforms('#ffffff'));
+  assert.deepEqual([land.stencilWrite, land.stencilFunc, land.stencilZPass], [true, THREE.AlwaysStencilFunc, THREE.ReplaceStencilOp]);
+  assert.deepEqual([lawn.stencilWrite, lawn.stencilFunc, lawn.stencilWriteMask], [true, THREE.EqualStencilFunc, 0]);
+  assert.equal(lawn.stencilRef, land.stencilRef);
+  assert.notEqual(land.stencilRef, 0, 'a cleared stencil is not land');
+});
+
 test('no float targets: no bloom targets, one final pass, a frame all the same', () => {
   const r = rendererFor({ ext: false, complete: false, samples: { [SRGB8_ALPHA8]: [4] } });
   const fx = new PostFx();
@@ -286,4 +313,10 @@ test('a new size remakes the glow targets at a quarter of it', () => {
   assert.equal(freed, 1);
   assert.deepEqual([inside.bloomA!.width, inside.bloomA!.height], [960, 540]);
   fx.dispose();
+});
+
+test('no material can write more light than the frame has numbers for', () => {
+  const [, most] = THREE.ShaderChunk.opaque_fragment.match(/gl_FragColor = vec4\( min\( outgoingLight, vec3\( ([\d.]+) \) \)/) ?? [];
+  assert.ok(Number(most) > 8, 'the bloom still tells a lamp from a white wall');
+  assert.ok(THREE.DataUtils.fromHalfFloat(THREE.DataUtils.toHalfFloat(Number(most))) < 65504);
 });

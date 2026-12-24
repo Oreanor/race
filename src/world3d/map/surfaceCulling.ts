@@ -8,6 +8,8 @@ type Indices = Uint16Array | Uint32Array;
 export class SurfaceSelection {
   private readonly visible = new Uint8Array(64);
   private readonly next = new Uint8Array(64);
+  /** indices a cell */
+  private readonly sizes = new Uint32Array(64);
   private count = 0;
   private partial = false;
 
@@ -17,14 +19,23 @@ export class SurfaceSelection {
   constructor(cells: SurfaceCells, source: Indices) {
     this.cells = cells;
     this.source = source;
+    let start = 0;
+    for (const packed of cells.ends) {
+      this.sizes[packed & 63] += (packed >>> 6) - start;
+      start = packed >>> 6;
+    }
   }
 
-  /** Return the change in resident CPU buffer bytes for this tile. */
+  /**
+   * Return the change in resident CPU buffer bytes for this tile. With a `margin` the list also
+   * takes the cells in it, and is written again only when a cell that is not in it comes into view,
+   * or when more than the `spare` share of it has gone out.
+   */
   update(geometry: THREE.BufferGeometry, frustum: THREE.Frustum, box: THREE.Box3,
-    origin: THREE.Vector3, scale: number, relief: number, margin?: THREE.Frustum, compact = true) {
+    origin: THREE.Vector3, scale: number, relief: number, margin?: THREE.Frustum, compact = true, spare = 1) {
     const { boxes, ends } = this.cells;
-    const { visible, next, source } = this;
-    let changed = false, entering = false, all = true, any = false;
+    const { visible, next, source, sizes } = this;
+    let changed = false, entering = false, all = true, any = false, gone = 0;
     for (let b = 0; b < boxes.length; b += 8) {
       if (boxes[b] === Infinity) continue;
       box.min.set(origin.x + boxes[b] * scale, boxes[b + 1] + boxes[b + 6] * relief, origin.z + boxes[b + 2] * scale);
@@ -40,6 +51,7 @@ export class SurfaceSelection {
       next[cell] = hit || margin?.intersectsBox(box) ? 1 : 0;
       if (!next[cell]) all = false;
       if (visible[cell] !== next[cell]) changed = true;
+      if (visible[cell] > next[cell]) gone += sizes[cell];
     }
     // Use the original index until there's time to trim a newly exposed tile.
     // For a partial buffer, always restore missing visible cells immediately.
@@ -47,7 +59,7 @@ export class SurfaceSelection {
       geometry.setDrawRange(0, any ? source.length : 0);
       return 0;
     }
-    if (!changed || ((margin || !compact) && !entering)) {
+    if (!changed || ((margin || !compact) && !entering && gone <= this.count * spare)) {
       geometry.setDrawRange(0, any ? this.count : 0);
       return 0;
     }

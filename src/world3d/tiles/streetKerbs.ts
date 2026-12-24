@@ -1,6 +1,7 @@
 import earcut from 'earcut';
 import { asphaltOutline, edgeNormal, edgePoint, isArc, nearRoads, outlineRings, type Capsule, type Edge } from './asphaltOutline.ts';
 import { clipSegment } from './groundVector.ts';
+import { hypot } from './hypot.ts';
 
 type EdgeMesh = {
   positions: number[];
@@ -25,9 +26,13 @@ export const WALK_CLEARANCE = WALK_WIDTH / 2 + 0.85;
 type Section = { x: number; z: number; ox: number; oz: number };
 export type Crossing = { x: number; z: number; ux: number; uz: number; junction?: boolean };
 
+/** The ground under the kerb, the middle and the back edge of a section. */
+type Bed = { h: number; wh: number; oh: number };
+const bedOf = (out: EdgeMesh, { x, z, ox, oz }: Section): Bed =>
+  ({ h: out.groundAt(x, z), wh: out.groundAt((x + ox) / 2, (z + oz) / 2), oh: out.groundAt(ox, oz) });
+
 /** One common profile for the straight runs and the curves between them. */
-function profile(out: EdgeMesh, s: Section, top: number, material: number, across = 1,
-  h = out.groundAt(s.x, s.z), wh = out.groundAt((s.x + s.ox) / 2, (s.z + s.oz) / 2), oh = out.groundAt(s.ox, s.oz)) {
+function profile(out: EdgeMesh, s: Section, top: number, material: number, across = 1, { h, wh, oh } = bedOf(out, s)) {
   const { x, z, ox, oz } = s;
   const v = out.ground.length;
   out.positions.push(x, -0.02, z, x, top, z, (x + ox) / 2, top, (z + oz) / 2, ox, 0, oz);
@@ -111,17 +116,23 @@ function apart(a: Section, b: Section, span: number) {
  * cuts the same triangles, and drop what lies outside with its vertices. */
 function clipToTile(out: EdgeMesh, firstIndex: number, firstVertex: number) {
   const { positions: p, ground, colors, index } = out, span = out.cell * out.grid;
-  const sides: ((v: number) => number)[] = [v => p[3*v], v => span - p[3*v], v => p[3*v+2], v => span - p[3*v+2]];
-  const kept: number[] = [];
+  // Nearly everything lies inside. A triangle across an edge leaves five of them at most.
+  const outside = new Uint8Array(ground.length);
+  for (let v = 0; v < outside.length; v++) outside[v] = +!(p[3*v] >= 0 && span - p[3*v] >= 0 && p[3*v+2] >= 0 && span - p[3*v+2] >= 0);
+  let across = 0;
+  for (let i = firstIndex; i < index.length; i += 3) across += outside[index[i]] | outside[index[i + 1]] | outside[index[i + 2]];
+  const kept = new Int32Array(index.length - firstIndex + across * 12);
+  let count = 0;
+  const room = (side: number, v: number) => side === 0 ? p[3*v] : side === 1 ? span - p[3*v] : side === 2 ? p[3*v+2] : span - p[3*v+2];
   // Triangles that share an edge share the point where it is cut.
-  const cut = sides.map(() => new Map<string, number>());
-  for (let i = firstIndex; i < index.length; i += 3) {
-    let face = [index[i], index[i + 1], index[i + 2]];
-    for (const [side, room] of sides.entries()) {
-      if (face.every(v => room(v) >= 0)) continue;
+  const cut = [0, 1, 2, 3].map(() => new Map<string, number>());
+  const clip = (a: number, b: number, c: number) => {
+    let face = [a, b, c];
+    for (let side = 0; side < 4; side++) {
+      if (face.every(v => room(side, v) >= 0)) continue;
       const next: number[] = [];
       face.forEach((a, j) => {
-        const b = face[(j + 1) % face.length], ra = room(a), rb = room(b);
+        const b = face[(j + 1) % face.length], ra = room(side, a), rb = room(side, b);
         if (ra >= 0) next.push(a);
         if ((ra >= 0) === (rb >= 0)) return;
         const key = a < b ? `${a},${b}` : `${b},${a}`, known = cut[side].get(key);
@@ -139,42 +150,58 @@ function clipToTile(out: EdgeMesh, firstIndex: number, firstVertex: number) {
       face = next;
       if (face.length < 3) break;
     }
-    for (let k = 2; k < face.length; k++) kept.push(face[0], face[k - 1], face[k]);
+    for (let k = 2; k < face.length; k++) { kept[count++] = face[0]; kept[count++] = face[k - 1]; kept[count++] = face[k]; }
+  };
+  for (let i = firstIndex; i < index.length; i += 3) {
+    const a = index[i], b = index[i + 1], c = index[i + 2];
+    if (outside[a] | outside[b] | outside[c]) clip(a, b, c);
+    else { kept[count++] = a; kept[count++] = b; kept[count++] = c; }
   }
   // Close up the ranks of the vertices still in use.
   const place = new Int32Array(ground.length - firstVertex).fill(-1);
-  for (const v of kept) if (v >= firstVertex) place[v - firstVertex] = 0;
+  for (let i = 0; i < count; i++) if (kept[i] >= firstVertex) place[kept[i] - firstVertex] = 0;
   let n = firstVertex;
-  place.forEach((used, i) => {
-    if (used < 0) return;
+  for (let i = 0; i < place.length; i++) {
+    if (place[i] < 0) continue;
     const v = firstVertex + i;
-    for (let k = 0; k < 3; k++) { p[3*n+k] = p[3*v+k]; colors[3*n+k] = colors[3*v+k]; }
-    ground[n] = ground[v];
+    if (v !== n) {
+      for (let k = 0; k < 3; k++) { p[3*n+k] = p[3*v+k]; colors[3*n+k] = colors[3*v+k]; }
+      ground[n] = ground[v];
+    }
     place[i] = n++;
-  });
+  }
   p.length = colors.length = 3 * n;
   ground.length = n;
-  index.length = firstIndex;
-  for (const v of kept) index.push(v < firstVertex ? v : place[v - firstVertex]);
+  while (index.length < firstIndex + count) index.push(0);
+  index.length = firstIndex + count;
+  for (let i = 0; i < count; i++) index[firstIndex + i] = kept[i] < firstVertex ? kept[i] : place[kept[i] - firstVertex];
 }
 
-/** Split the kerb, back of the walk and tie-in to the ground at terrain creases. */
+/** Split the kerb, back of the walk and tie-in to the ground at terrain creases: the places between
+ * the two sections, from the first to the last. Mostly there are none. */
 function cuts(a: Section, b: Section, cell: number) {
-  const ts = [0, 1];
-  const split = (p: number, q: number) => {
-    const last = Math.max(p, q) / cell;
-    for (let i = Math.floor(Math.min(p, q) / cell) + 1; i < last; i++) ts.push((i * cell - p) / (q - p));
-  };
-  split(a.x, b.x);
-  split(a.z, b.z);
-  split(a.x + a.z, b.x + b.z);
-  split((a.x + a.ox) / 2, (b.x + b.ox) / 2);
-  split((a.z + a.oz) / 2, (b.z + b.oz) / 2);
-  split((a.x + a.z + a.ox + a.oz) / 2, (b.x + b.z + b.ox + b.oz) / 2);
-  split(a.ox, b.ox);
-  split(a.oz, b.oz);
-  split(a.ox + a.oz, b.ox + b.oz);
+  const ts: number[] = [];
+  split(ts, a.x, b.x, cell);
+  split(ts, a.z, b.z, cell);
+  split(ts, a.x + a.z, b.x + b.z, cell);
+  split(ts, (a.x + a.ox) / 2, (b.x + b.ox) / 2, cell);
+  split(ts, (a.z + a.oz) / 2, (b.z + b.oz) / 2, cell);
+  split(ts, (a.x + a.z + a.ox + a.oz) / 2, (b.x + b.z + b.ox + b.oz) / 2, cell);
+  split(ts, a.ox, b.ox, cell);
+  split(ts, a.oz, b.oz, cell);
+  split(ts, a.ox + a.oz, b.ox + b.oz, cell);
   return ts;
+}
+
+function split(ts: number[], p: number, q: number, cell: number) {
+  const last = Math.max(p, q) / cell;
+  for (let i = Math.floor(Math.min(p, q) / cell) + 1; i < last; i++) {
+    const t = (i * cell - p) / (q - p);
+    if (!(t > 1e-6 && t < 1 - 1e-6)) continue;
+    let k = ts.length;
+    for (; k > 0 && ts[k - 1] > t; k--) ts[k] = ts[k - 1];
+    ts[k] = t;
+  }
 }
 
 /** Can people walk here? `median`: on the strip between two carriageways of one avenue. */
@@ -325,7 +352,7 @@ function layBand(edges: readonly Edge[], ids: readonly number[], closed: boolean
     const from = parts[n].stations, to = parts[m].stations, p = roads[a.road], q = roads[b.road];
     if (turn < MITRE) {
       const [vx, vz] = edgePoint(a, a.to), [ax, az] = edgeNormal(a, a.to), [bx, bz] = edgeNormal(b, b.from);
-      const d = Math.hypot(ax + bx, az + bz), nx = (ax + bx) / d, nz = (az + bz) / d, stretch = 1 / Math.cos(turn / 2);
+      const d = hypot(ax + bx, az + bz), nx = (ax + bx) / d, nz = (az + bz) / d, stretch = 1 / Math.cos(turn / 2);
       const x = vx - nx * CORNER_RADIUS * stretch, z = vz - nz * CORNER_RADIUS * stretch, back = 2 * WALK_WIDTH * stretch;
       const shared = { x, z, ox: x + nx * back, oz: z + nz * back, lift: (p.lift + q.lift) / 2, s: 0 };
       from[from.length - 1] = shared;
@@ -366,7 +393,7 @@ function layBand(edges: readonly Edge[], ids: readonly number[], closed: boolean
 function measure(stations: Station[]) {
   for (let i = 0; i < stations.length; i++) {
     const p = stations[i - 1], q = stations[i];
-    q.s = p ? p.s + Math.hypot(q.x - p.x, q.z - p.z) : 0;
+    q.s = p ? p.s + hypot(q.x - p.x, q.z - p.z) : 0;
   }
 }
 
@@ -466,16 +493,16 @@ function circle({ stations, bays, closed, edges }: Band, size: number, under: (x
 function trimEnds(roads: readonly WalkRoad[], near: readonly number[][]) {
   const pulls: (() => void)[] = [];
   roads.forEach((r, i) => {
-    const len = Math.hypot(r.bx - r.ax, r.bz - r.az);
+    const len = hypot(r.bx - r.ax, r.bz - r.az);
     for (const end of [0, 1]) {
       const x = end ? r.bx : r.ax, z = end ? r.bz : r.az, sign = end ? 1 : -1;
       const ux = sign * (r.bx - r.ax) / len, uz = sign * (r.bz - r.az) / len;
       let least = Infinity;
       for (const j of near[i]) {
-        const o = roads[j], dx = o.bx - o.ax, dz = o.bz - o.az, long = Math.hypot(dx, dz);
+        const o = roads[j], dx = o.bx - o.ax, dz = o.bz - o.az, long = hypot(dx, dz);
         const side = -dz * ux + dx * uz < 0 ? -1 : 1, nx = -dz / long * side, nz = dx / long * side, across = nx * ux + nz * uz;
         // As wide a street that goes on from here needs this end whole.
-        const from = Math.hypot(x - o.ax, z - o.az) < 0.01 ? 1 : Math.hypot(x - o.bx, z - o.bz) < 0.01 ? -1 : 0;
+        const from = hypot(x - o.ax, z - o.az) < 0.01 ? 1 : hypot(x - o.bx, z - o.bz) < 0.01 ? -1 : 0;
         if (from && o.half > r.half - 0.01 && from * (dx * ux + dz * uz) > -0.2 * long) { least = Infinity; break; }
         const along = ((x - o.ax) * dx + (z - o.az) * dz) / long, off = (x - o.ax) * nx + (z - o.az) * nz;
         if (across < 0.5 || along < -0.01 || along > long + 0.01 || Math.abs(off) > o.half) continue;
@@ -548,7 +575,7 @@ export function streetWalks(out: EdgeMesh, input: readonly WalkRoad[], toMerc: n
       const p = stations[i], q = stations[i + 1];
       if (state !== 'paved' || road === undefined || q.s - p.s < 25) return;
       const clip = clipSegment(p.x, p.z, q.x, q.z, size);
-      if (!clip || Math.hypot(clip[2] - clip[0], clip[3] - clip[1]) < 25) return;
+      if (!clip || hypot(clip[2] - clip[0], clip[3] - clip[1]) < 25) return;
       const [ax, az, bx, bz] = clip.map(v => v * toMerc);
       plan.frontage!(road, ax, az, bx, bz);
     });
@@ -573,19 +600,21 @@ function dips({ stations, bays }: Part, paths: Buckets<Capsule>, landings: Bucke
     const count = pieces(stations[i + 1].s - stations[i].s, 8);
     for (let n = 0; n < count; n++) {
       const a = between(stations[i], stations[i + 1], n / count), b = between(stations[i], stations[i + 1], (n + 1) / count);
-      const dx = b.x - a.x, dz = b.z - a.z, len = Math.hypot(dx, dz);
+      const marked = landings.at((a.x + b.x) / 2, (a.z + b.z) / 2), trodden = paths.at((a.x + b.x) / 2, (a.z + b.z) / 2);
+      if (!marked.length && !trodden.length) continue;
+      const dx = b.x - a.x, dz = b.z - a.z, len = hypot(dx, dz);
       if (len < 1e-4) continue;
-      for (const [x, z] of landings.at((a.x + b.x) / 2, (a.z + b.z) / 2)) {
+      for (const [x, z] of marked) {
         const u = ((x - a.x) * dx + (z - a.z) * dz) / (len * len);
         if (u < -1e-3 || u > 1.001 || Math.abs((x - a.x) * dz - (z - a.z) * dx) > 0.35 * len) continue;
         found.push({ s: a.s + u * (b.s - a.s), flat: ZEBRA_HALF, ramp: RAMP });
       }
       // Paths are met on the middle of the walk.
       const cx = a.x + (a.ox - a.x) / 4, cz = a.z + (a.oz - a.z) / 4;
-      const ex = b.x + (b.ox - b.x) / 4 - cx, ez = b.z + (b.oz - b.z) / 4 - cz, reach = Math.hypot(ex, ez);
+      const ex = b.x + (b.ox - b.x) / 4 - cx, ez = b.z + (b.oz - b.z) / 4 - cz, reach = hypot(ex, ez);
       if (reach < 1e-4) continue;
-      for (const p of paths.at((a.x + b.x) / 2, (a.z + b.z) / 2)) {
-        const px = p.bx - p.ax, pz = p.bz - p.az, long = Math.hypot(px, pz), cross = ex * pz - ez * px;
+      for (const p of trodden) {
+        const px = p.bx - p.ax, pz = p.bz - p.az, long = hypot(px, pz), cross = ex * pz - ez * px;
         // A parallel mapped footway can share the pavement.
         const sin = Math.abs(cross) / (reach * long);
         if (sin < 0.5) continue;
@@ -654,7 +683,7 @@ function pave(out: EdgeMesh, { stations, bays }: Part, low: Dip[], toMerc: numbe
       let straight = true;
       for (let j = held + 1; j <= i && straight; j++) {
         const p = line[j].at, t = (p.s - a.at.s) / (b.at.s - a.at.s || 1), m = between(a.at, b.at, t);
-        straight = Math.hypot(p.x - m.x, p.z - m.z) < 0.004 && Math.hypot(p.ox - m.ox, p.oz - m.oz) < 0.004 &&
+        straight = hypot(p.x - m.x, p.z - m.z) < 0.004 && hypot(p.ox - m.ox, p.oz - m.oz) < 0.004 &&
           Math.abs(p.lift + up(p.s) - m.lift - (up(a.at.s) + (up(b.at.s) - up(a.at.s)) * t)) < 5e-4;
       }
       if (straight) continue;
@@ -664,8 +693,8 @@ function pave(out: EdgeMesh, { stations, bays }: Part, low: Dip[], toMerc: numbe
   }
 
   const span = out.cell * out.grid, rim: number[] = [];
-  const place = (p: Station, top: number, material: number) => {
-    const v = profile(out, p, top, material, across * share(p.s));
+  const place = (p: Station, top: number, material: number, bed?: Bed) => {
+    const v = profile(out, p, top, material, across * share(p.s), bed);
     if (filled) {
       out.positions[3 * v + 10] = top;
       out.colors[3 * v + 9] = 128;
@@ -690,21 +719,24 @@ function pave(out: EdgeMesh, { stations, bays }: Part, low: Dip[], toMerc: numbe
       if (dropped && i === 0) cap(prev, true);
     }
     // Follow the ground between the sections, wherever it isn't level already.
-    const ts = cuts(a, b, out.cell).filter(t => t > 1e-6 && t < 1 - 1e-6).sort((l, r) => l - r);
-    let held = 0;
-    ts.forEach((t, j) => {
-      const p = between(a, b, t), q = between(a, b, ts[j + 1] ?? 1), o = between(a, b, held);
-      if (t - held < 1e-6) return;
-      const ratio = (t - held) / ((ts[j + 1] ?? 1) - held);
-      const bent = ([[p.x, p.z, o.x, o.z, q.x, q.z], [p.ox, p.oz, o.ox, o.oz, q.ox, q.oz],
-        [(p.x + p.ox) / 2, (p.z + p.oz) / 2, (o.x + o.ox) / 2, (o.z + o.oz) / 2, (q.x + q.ox) / 2, (q.z + q.oz) / 2]])
-        .some(([x, z, ox, oz, qx, qz]) => Math.abs(out.groundAt(x, z) - out.groundAt(ox, oz) * (1 - ratio) - out.groundAt(qx, qz) * ratio) >= 0.0005);
-      if (!bent) return;
-      const v = place(p, from + (to - from) * t, material);
-      connect(out, prev, v, -1);
-      prev = v;
-      held = t;
-    });
+    const ts = cuts(a, b, out.cell);
+    if (ts.length) {
+      let held = 0, before = bedOf(out, a), here = between(a, b, ts[0]), bed = bedOf(out, here);
+      for (let j = 0; j < ts.length; j++) {
+        const t = ts[j], p = here, under = bed, next = ts[j + 1] ?? 1;
+        here = between(a, b, next);
+        bed = bedOf(out, here);
+        if (t - held < 1e-6) continue;
+        const ratio = (t - held) / (next - held);
+        const bent = (at: 'h' | 'wh' | 'oh') => Math.abs(under[at] - before[at] * (1 - ratio) - bed[at] * ratio) >= 0.0005;
+        if (!bent('h') && !bent('oh') && !bent('wh')) continue;
+        const v = place(p, from + (to - from) * t, material, under);
+        connect(out, prev, v, -1);
+        prev = v;
+        held = t;
+        before = under;
+      }
+    }
     const v = place(b, to, material);
     connect(out, prev, v, -1);
     prev = v;
@@ -777,10 +809,10 @@ function fillCorners(out: EdgeMesh, roads: readonly WalkRoad[], edges: readonly 
     const flat: Spot[] = [];
     for (const p of ring) {
       const last = flat[flat.length - 1];
-      if (last && Math.hypot(last.x - p.x, last.z - p.z) < 1e-3) { last.lift = Math.max(last.lift, p.lift); continue; }
+      if (last && hypot(last.x - p.x, last.z - p.z) < 1e-3) { last.lift = Math.max(last.lift, p.lift); continue; }
       flat.push({ ...p });
     }
-    while (flat.length > 1 && Math.hypot(flat[0].x - flat[flat.length - 1].x, flat[0].z - flat[flat.length - 1].z) < 1e-3) flat.pop();
+    while (flat.length > 1 && hypot(flat[0].x - flat[flat.length - 1].x, flat[0].z - flat[flat.length - 1].z) < 1e-3) flat.pop();
     if (flat.length < 3) return;
     const vertex = (x: number, z: number, lift: number) => {
       out.positions.push(x, lift, z);
@@ -796,7 +828,7 @@ function fillCorners(out: EdgeMesh, roads: readonly WalkRoad[], edges: readonly 
     }
     for (let i = 1; i < ring.length; i++) {
       const p = ring[i - 1], q = ring[i];
-      if (Math.abs(p.lift - q.lift) < 0.005 || Math.hypot(p.x - q.x, p.z - q.z) > 1e-3) continue;
+      if (Math.abs(p.lift - q.lift) < 0.005 || hypot(p.x - q.x, p.z - q.z) > 1e-3) continue;
       const other = p.lift < q.lift ? ring[i - 2] : ring[i + 1];
       if (!other) continue;
       const low = vertex(p.x * toMerc, p.z * toMerc, Math.min(p.lift, q.lift)), high = vertex(p.x * toMerc, p.z * toMerc, Math.max(p.lift, q.lift));
@@ -819,7 +851,7 @@ function fillCorners(out: EdgeMesh, roads: readonly WalkRoad[], edges: readonly 
     refuge(ring, roads[e.road].material);
   }
   function refuge(ring: Spot[], material: number) {
-    const clean = ring.filter((p, i) => Math.hypot(p.x - ring[(i || ring.length) - 1].x, p.z - ring[(i || ring.length) - 1].z) > 1e-3);
+    const clean = ring.filter((p, i) => hypot(p.x - ring[(i || ring.length) - 1].x, p.z - ring[(i || ring.length) - 1].z) > 1e-3);
     if (clean.length < 3) return;
     const first = out.ground.length;
     for (const p of clean) {

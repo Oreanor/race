@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
 
-const { buildTile, transferables } = await import('../src/world3d/tiles/buildTile.ts');
+const { buildTile } = await import('../src/world3d/tiles/buildTile.ts');
+const { houseTransferables, packHouses, packVertices, plainVertices, unpackHouses } = await import('../src/world3d/tiles/housePack.ts');
+const { houseGeometry, houseVertices } = await import('../src/world3d/map/houseGeometry.ts');
 const { DamagedTile, Destruction, wallDistance, StreetDamage, keyFor } = await import('../src/world3d/map/destruction.ts');
 const { WindowFires } = await import('../src/rendering/WindowFires.ts');
 const { FallingPanels } = await import('../src/rendering/effects/FallingPanels.ts');
@@ -30,12 +32,21 @@ test('Purgatron health and the prize for defeating it', () => {
   assert.equal(DRAGON_PRIZE, 100_000);
 });
 
+/** Walls as the game holds them, from the plain values a test is about. */
+function walls(values) {
+  const count = values.positions.length / 3, words = count * 4, from = plainVertices(count);
+  const to = { place: new Uint32Array(words), paint: new Uint32Array(words), grid: new Uint32Array(words) };
+  for (const [name, list] of Object.entries(values)) from[name].set(list);
+  packVertices(from, count, to);
+  return to;
+}
+
 function block(height) {
   const tile = { z: 14, x: 8192, y: 8192 };
   const at = [lngFromMercator(100), latFromMercator(-100)];
   const positions = Float32Array.from([90,0,90, 90,height,90, 110,height,90, 110,0,90]);
   const buildings = { tile, corner:[0,0], metersScale:1, accents:{},
-    chunks: [{ positions, buildingRuns: Uint32Array.of(0,4) }],
+    chunks: [{ ...walls({ positions }), buildingRuns: Uint32Array.of(0,4) }],
     footprints: {
       coords: [90,90, 110,90, 110,110, 90,110], bounds:[90,90,110,110], buildingStart:[0,1], ringStart:[0,4],
       heights:[height], bases:[0], roofs:[height,height,0,0,0,0,0,0],
@@ -54,7 +65,7 @@ function block(height) {
     destruction.hit({at, altitude:(bottom+top)/2, radius:12, power:1, arrival:0, contact:{kind, bottom, top}});
     world.updateDestruction(0);
   };
-  return {at, world, hit, positions, destruction, live, roof:()=>world.roofAt(...at,1)};
+  return {at, world, hit, positions:()=>unpackHouses(buildings.chunks[0]).positions, destruction, live, roof:()=>world.roofAt(...at,1)};
 }
 
 test('restoring ruins filters equal minX by the full outline and clears exactly the same roof props as a full scan', () => {
@@ -81,12 +92,12 @@ test('restoring ruins filters equal minX by the full outline and clears exactly 
       ids.push(b);
     } else saved.buildings.set(keyFor(f,b), {heat:0.1});
   }
-  tile.chunks[0] = {positions:new Float32Array(count * 12).fill(1), buildingRuns:Uint32Array.from(runs)};
+  tile.chunks[0] = {...walls({positions:new Float32Array(count * 12).fill(1)}), buildingRuns:Uint32Array.from(runs)};
   const damage = new DamagedTile(tile, saved, live.group, [], world.rubbleMat, () => 0, undefined, true);
   assert.equal(damage.pendingRubble, count - 2);
   assert.equal(f.heights[0], 5);
   assert.equal(f.heights[1], 0);
-  assert.ok(tile.chunks[0].positions.subarray(12,24).every(v => v === 0));
+  assert.ok(unpackHouses(tile.chunks[0]).positions.subarray(12,24).every(v => v === 0));
   const rubble = live.group.children[0];
   assert.equal(rubble.geometry.drawRange.count, 0);
   const mesh = new THREE.InstancedMesh(undefined, world.rubbleMat, points.length);
@@ -229,7 +240,7 @@ test('a tile upgrade mirrors each cut to retiring geometry and old collision hei
   assert.equal(first.rubble.mesh.visible, false);
   directHit(scene, 'dig', 1);
   assert.equal(heights[0], 0);
-  assert.ok(old.positions.every(v => v === 0));
+  assert.ok(old.positions().every(v => v === 0));
   assert.equal(scene.destruction.ruins, 1);
   assert.equal(scene.destruction.collapses.length, 2);
 });
@@ -244,10 +255,10 @@ function podium(reverse = false) {
   f.heights = reverse ? [30,8] : [8,30];
   f.bases = reverse ? [8,0] : [0,8];
   f.roofs = f.heights.flatMap(h => [h,h,0,0,0,0,0,0]);
-  const chunk = tile.chunks[0];
-  chunk.positions = Float32Array.from(f.heights.flatMap((h,i) => [90,f.bases[i],90, 90,h,90, 110,h,90, 110,f.bases[i],90]));
-  chunk.buildingRuns = Uint32Array.of(0,4,1,8);
-  chunk.style = new Float32Array(24).fill(reverse ? 9 : 2);
+  tile.chunks[0] = { ...walls({
+    positions: f.heights.flatMap((h,i) => [90,f.bases[i],90, 90,h,90, 110,h,90, 110,f.bases[i],90]),
+    style: Array(24).fill(reverse ? 3 : 2),
+  }), buildingRuns: Uint32Array.of(0,4,1,8) };
   return scene;
 }
 
@@ -274,7 +285,7 @@ test('street and aerial shots distinguish the tower from an identical podium acr
   s.world.damageTile(fresh.live);
   for (const live of [old.live,fresh.live]) {
     assert.deepEqual(live.data.buildings.footprints.heights,[0,8]);
-    const xyz = live.data.buildings.chunks[0].positions;
+    const xyz = unpackHouses(live.data.buildings.chunks[0]).positions;
     assert.ok(xyz.slice(0,12).every(v=>v===0));
     assert.equal(xyz[16],8);
   }
@@ -349,8 +360,7 @@ test('a raised span drops only after both capped piers, including a cut and repl
     f.bases=[0,0,8,0];
     f.roofs=f.heights.flatMap(h=>[h,h,0,0,0,0,0,0]);
     f.buildingStart=[0,1,2,3,4]; f.ringStart=[0,4,8,12,16];
-    tile.chunks[0].buildingRuns=Uint32Array.of(0,4,1,8,2,12,3,16);
-    tile.chunks[0].positions=new Float32Array(48);
+    tile.chunks[0]={...walls({positions:new Float32Array(48)}),buildingRuns:Uint32Array.of(0,4,1,8,2,12,3,16)};
     return tile;
   }
   for(const first of [0,1]){
@@ -416,8 +426,8 @@ test('a welded house loses the same floors on both tiles, even on late load, and
   scene.world.tiles.delete('B');
   directHit(scene,{...ref,cut:0},2);
   assert.equal(first.heights[0],0);
-  assert.ok(join('B','house').positions.every(v=>v===0));
-  assert.ok(join('D','house').positions.every(v=>v===0));
+  assert.ok(join('B','house').positions().every(v=>v===0));
+  assert.ok(join('D','house').positions().every(v=>v===0));
   assert.equal(neighbour.live.data.buildings.footprints.heights[0],30);
   assert.equal(scene.destruction.ruins,1);
   assert.equal(scene.destruction.collapses.length,2);
@@ -469,7 +479,7 @@ test('a burning seam propagates across a tile eviction before the floor fails', 
   directHit(scene,direct,2);
   directHit(scene,direct,2);
   assert.equal(scene.roof(),null);
-  assert.ok(scene.positions.every(v=>v===0));
+  assert.ok(scene.positions().every(v=>v===0));
   assert.equal(scene.destruction.ruins,1);
 });
 
@@ -541,24 +551,28 @@ test('a direct dragon hit survives eviction before arrival and never burns a str
 
 test('the upper wall falls vertically at constant window spacing and leaves no copy on a second hit or tile eviction', () => {
   const falls = new FallingStoreys();
-  const source = new THREE.BufferGeometry();
+  const source = houseGeometry(walls({
+    positions: [0,0,0, 10,0,0, 10,30,0, 0,30,0], ground: [10,10,10,10],
+    facade: [0,0,0, 2,0,0, 2,10,0, 0,10,0], win: Array(4).fill([2,10,5,3]).flat(),
+  }));
   source.setIndex([0,2,1, 0,3,2]);
-  source.setAttribute('position', new THREE.Float32BufferAttribute([0,0,0, 10,0,0, 10,30,0, 0,30,0],3));
-  source.setAttribute('aGround', new THREE.Float32BufferAttribute([10,10,10,10],1));
-  source.setAttribute('aFacade', new THREE.Float32BufferAttribute([0,0,0, 2,0,0, 2,10,0, 0,10,0],3));
-  source.setAttribute('aWin', new THREE.Float32BufferAttribute(Array(4).fill([2,10,5,3]).flat(),4));
   const mesh = new THREE.Mesh(source);
   const group = new THREE.Group();
   const drop = () => falls.drop(group, 1, 12, 30, 10, [mesh], [{chunk:0,start:0,end:4}]);
   falls.update(1000);
   drop();
-  const { position, aFacade } = group.children[0].geometry.attributes;
-  assert.equal(position.getY(0), 12);
-  assert.equal(position.getY(2), 30);
+  const drawn = geometry => {
+    const { positions, facade } = unpackHouses(houseVertices(geometry));
+    return { foot: positions[1], top: positions[7], row: facade[1] };
+  };
+  let wall = drawn(group.children[0].geometry);
+  assert.equal(wall.foot, 12);
+  assert.equal(wall.top, 30);
   falls.update(2000);
-  assert.ok(Math.abs(position.getY(2) - 25.095) < 1e-4);
-  assert.ok(Math.abs(position.getY(2) - 12 - (10-aFacade.getY(0))*3) < 1e-4);
-  assert.equal(source.attributes.position.getY(2), 30);
+  wall = drawn(group.children[0].geometry);
+  assert.ok(Math.abs(wall.top - 25.095) < 1e-4);
+  assert.ok(Math.abs(wall.top - 12 - (10-wall.row)*3) < 1e-3);
+  assert.equal(drawn(source).top, 30);
   falls.update(3100);
   assert.equal(group.children.length, 0);
   drop(); falls.forget(group, 1);
@@ -568,33 +582,33 @@ test('the upper wall falls vertically at constant window spacing and leaves no c
 });
 
 test('High and Ultra: the lost storeys come apart into window panels that fall outside the wall, lie on the street and go', () => {
-  const source = new THREE.BufferGeometry();
+  const source = houseGeometry(walls({
+    positions: [0,0,0, 12,0,0, 12,30,0, 0,30,0], normals: Array(4).fill([0,0,127]).flat(), ground: [10,10,10,10],
+    facade: [0,0,0, 4,0,0, 4,10,0, 0,10,0], win: Array(4).fill([4,10,3,3]).flat(),
+  }));
   source.setIndex([0,2,1, 0,3,2]);
-  source.setAttribute('position', new THREE.Float32BufferAttribute([0,0,0, 12,0,0, 12,30,0, 0,30,0],3));
-  source.setAttribute('normal', new THREE.Int8BufferAttribute(Array(4).fill([0,0,127]).flat(),3,true));
-  source.setAttribute('aGround', new THREE.Float32BufferAttribute([10,10,10,10],1));
-  source.setAttribute('aFacade', new THREE.Float32BufferAttribute([0,0,0, 4,0,0, 4,10,0, 0,10,0],3));
-  source.setAttribute('aWin', new THREE.Float32BufferAttribute(Array(4).fill([4,10,3,3]).flat(),4));
-  const mesh = new THREE.Mesh(source), group = new THREE.Group(), walls = new CrumblingWalls();
+  const mesh = new THREE.Mesh(source), group = new THREE.Group(), crumbling = new CrumblingWalls();
   const f = { heights:[30], bounds:[0,-10,12,0], roofs:[30,30,0,0,0,0,0,10], coords:[], ringStart:[0], buildingStart:[0,0] };
-  const shed = () => walls.shed(group, f, 0, 12, [mesh], [{chunk:0,start:0,end:4}], 1, () => 10);
-  walls.update(1000);
+  const shed = () => crumbling.shed(group, f, 0, 12, [mesh], [{chunk:0,start:0,end:4}], 1, () => 10);
+  crumbling.update(1000);
   shed();
   assert.equal(group.children.length, 0, 'nothing on Medium');
-  walls.look = { hit: 100, total: 110 };
+  crumbling.look = { hit: 100, total: 110 };
   shed();
-  const { position, aFacade, aWin } = group.children[0].geometry.attributes;
-  assert.equal(position.count, 4 * 6 * 24, 'every bay of the six storeys above the cut');
-  for (let k = 0; k < position.count; k += 24) {
-    assert.ok(position.getY(k) >= 12 && position.getY(k + 2) <= 30);
-    assert.ok(position.getZ(k) > 0, 'clear of the wall it came from');
+  const panels = () => unpackHouses(houseVertices(group.children[0].geometry));
+  const { positions, normals, facade, win } = panels(), count = positions.length / 3;
+  assert.equal(count, 4 * 6 * 24, 'every bay of the six storeys above the cut');
+  for (let k = 0; k < count; k += 24) {
+    assert.ok(positions[k * 3 + 1] >= 12 && positions[k * 3 + 7] <= 30);
+    assert.ok(positions[k * 3 + 2] > 0, 'clear of the wall it came from');
     // each shows the window it had
-    assert.ok(Math.abs(aFacade.getX(k + 1) - aFacade.getX(k) - 1) < 1e-6 && Math.abs(aFacade.getY(k) * 3 - position.getY(k)) < 0.05);
-    assert.equal(aWin.getX(k + 4), 0, 'no window on the back');
+    assert.ok(Math.abs(facade[k * 3 + 3] - facade[k * 3] - 1) < 1e-6 && Math.abs(facade[k * 3 + 1] * 3 - positions[k * 3 + 1]) < 0.05);
+    assert.equal(win[k * 4 + 16], 0, 'no window on the back');
+    assert.deepEqual([normals[k * 3 + 2], normals[k * 3 + 14]], [127, -127]);
   }
-  const heights = () => Array.from({ length: position.count }, (_, i) => position.getY(i));
+  const heights = () => panels().positions.filter((_, i) => i % 3 === 1);
   for (let now = 1000; now < 6000; now += 50) {
-    walls.update(now);
+    crumbling.update(now);
     assert.ok(heights().every(y => Number.isFinite(y) && y > -0.01), 'never under the street');
   }
   assert.ok(Math.max(...heights()) < 0.5, 'all lie flat');
@@ -602,10 +616,10 @@ test('High and Ultra: the lost storeys come apart into window panels that fall o
   assert.equal(group.children.length, 1, 'the panels on the ground make room for new ones');
   shed();
   assert.equal(group.children.length, 2);
-  walls.forget(group);
+  crumbling.forget(group);
   assert.equal(group.children.length, 0);
   shed();
-  walls.update(6000 + 12_000);
+  crumbling.update(6000 + 12_000);
   assert.equal(group.children.length, 0);
 });
 
@@ -744,7 +758,7 @@ test('a fly-through shears the tower at the belly, then the tail can shear lower
   player.ram(destruction,vehicle,95,true,0);
   world.updateDestruction(0);
   assert.equal(roof(),94);
-  assert.equal(positions[4], 94, 'the remaining facade meets the cut roof');
+  assert.equal(positions()[4], 94, 'the remaining facade meets the cut roof');
   assert.equal(destruction.collapses[0].floor,94);
   assert.equal(destruction.ruins,0);
   hit('tail',60,90);
@@ -755,7 +769,7 @@ test('a fly-through shears the tower at the belly, then the tail can shear lower
   world.updateDestruction(0);
   assert.equal(roof(), null);
   assert.equal(destruction.ruins,1);
-  assert.ok(positions.every(x=>x===0));
+  assert.ok(positions().every(x=>x===0));
 });
 
 test('a crushed house immediately stops supporting feet and blocking cars, even with cached walls', () => {
@@ -879,7 +893,7 @@ test('a hole through the road and deck widens under sustained fire and stops at 
 
 test('a real Coimbra facade keeps its lower windows at the original heights after burning and reloading', () => {
   const bytes = readFileSync(new URL('./fixtures/coimbra-14-7808-6190.pbf', import.meta.url));
-  const tile = buildTile(bytes, { z:14, x:7808, y:6190 }, { chunks:4, detailed:{region:'PT'}, facadeSkin:1 });
+  const tile = packHouses(buildTile(bytes, { z:14, x:7808, y:6190 }, { chunks:4, detailed:{region:'PT'}, facadeSkin:1 }));
   const clean = structuredClone(tile);
   const {live, world, destruction} = block(0);
   live.tile = tile.tile;
@@ -918,13 +932,13 @@ test('a real Coimbra facade keeps its lower windows at the original heights afte
 
 test('the Coimbra batch loses only the hit footprint across all skins, even on a reload', () => {
   const bytes = readFileSync(new URL('./fixtures/coimbra-14-7808-6190.pbf', import.meta.url));
-  const tile = buildTile(bytes, { z: 14, x: 7808, y: 6190 }, { chunks: 4, detailed: { region: 'PT' }, facadeSkin: 1 });
+  const tile = packHouses(buildTile(bytes, { z: 14, x: 7808, y: 6190 }, { chunks: 4, detailed: { region: 'PT' }, facadeSkin: 1 }));
   const clean = structuredClone(tile);
   const f = tile.footprints;
-  const packed = transferables(tile);
+  const packed = houseTransferables(tile);
   for (const chunk of tile.chunks) {
     assert.ok(packed.includes(chunk.buildingRuns.buffer));
-    assert.equal(chunk.buildingRuns.at(-1), chunk.positions.length / 3);
+    assert.equal(chunk.buildingRuns.at(-1), chunk.place.length / 4);
     for (let i = 0; i < chunk.buildingRuns.length; i += 2) {
       assert.ok(chunk.buildingRuns[i] < f.heights.length);
       assert.ok(chunk.buildingRuns[i + 1] > (chunk.buildingRuns[i - 1] ?? 0));
@@ -946,11 +960,10 @@ test('the Coimbra batch loses only the hit footprint across all skins, even on a
   const edges = soot.instanceCount;
   assert.ok(edges > 0);
   for (const [j, chunk] of tile.chunks.entries()) {
-    const runs = chunk.buildingRuns;
+    const runs = chunk.buildingRuns, { style } = unpackHouses(chunk), before = unpackHouses(clean.chunks[j]).style;
     for (let i = 0; i < runs.length; i += 2) {
       const first = 3 * (runs[i - 1] ?? 0);
-      const original = clean.chunks[j].style[first];
-      assert.equal(chunk.style[first], runs[i] === b ? -1 - original : original);
+      assert.equal(style[first], runs[i] === b ? -1 - before[first] : before[first]);
     }
   }
   assert.ok(drawn > 6);
@@ -962,12 +975,12 @@ test('the Coimbra batch loses only the hit footprint across all skins, even on a
   assert.equal(soot.instanceCount, edges, 'the second hit does not double the soot');
   assert.equal(group.children[0].geometry.drawRange.count, drawn);
   for (const [j, chunk] of tile.chunks.entries()) {
-    const runs = chunk.buildingRuns;
+    const runs = chunk.buildingRuns, { positions } = unpackHouses(chunk), before = unpackHouses(clean.chunks[j]).positions;
     for (let i = 0; i < runs.length; i += 2) {
       const lo = (runs[i - 1] ?? 0) * 3, hi = runs[i + 1] * 3;
-      const vertices = chunk.positions.subarray(lo, hi);
+      const vertices = positions.subarray(lo, hi);
       if (runs[i] === b) assert.ok(vertices.every(x => x === 0));
-      else assert.deepEqual(vertices, clean.chunks[j].positions.subarray(lo, hi));
+      else assert.deepEqual(vertices, before.subarray(lo, hi));
     }
   }
   assert.equal(clean.footprints.heights[b], height);

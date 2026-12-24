@@ -11,8 +11,10 @@ export type Indicator = { element: HTMLElement; arrow: HTMLElement; distance: HT
 /** On-screen pin only when the target is close enough to see; else always an edge arrow. */
 export const MARKER_PIN_METERS = 200;
 
+/** Every metre when close, tens from a hundred on: at speed nobody reads the last digit, and each change of it is a text laid out and painted. */
 function rangeValue(meters: number) {
-  if (meters < 1000) return Math.round(meters);
+  if (meters < 100) return Math.round(meters);
+  if (meters < 1000) return Math.round(meters / 10) * 10;
   return meters >= 100000 ? Math.round(meters / 1000) : Math.round(meters / 100) / 10;
 }
 
@@ -47,9 +49,16 @@ export type IndicatorView = {
   getBearing(): number;
 };
 
-/** Text into an element only when it changed: every write replaced its text node and re-laid the HUD. */
+/**
+ * Text into an element only when it changed, and into the text node it has: a new node (which is
+ * what writing textContent makes) counts as a change of the page's structure, and the browser
+ * looks again at every rule that depends on that.
+ */
 export function setText(element: HTMLElement, text: string) {
-  if (element.textContent !== text) element.textContent = text;
+  const node = element.firstChild;
+  if (text && node && node.nodeType === 3 && !node.nextSibling) {
+    if ((node as Text).data !== text) (node as Text).data = text;
+  } else if (element.textContent !== text) element.textContent = text;
 }
 
 /** A named indicator (bot, player): arrow, name, distance. */

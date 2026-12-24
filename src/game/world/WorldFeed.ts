@@ -70,6 +70,12 @@ export class WorldFeed {
     return this.game.map.startupShare(this.game.vehicle.position as [number, number]);
   }
 
+  /**
+   * What the landing map shows has been in once. The detail that then comes up round the spot
+   * replaces tiles one by one, and each would have held the map for as long again.
+   */
+  private streetsIn = false;
+  private blocksIn = false;
   private stalled = false;
   private terrainRetryAt = -Infinity;
 
@@ -166,6 +172,7 @@ export class WorldFeed {
       });
       this.game.bootChaseWarmed = true;
       this.settleFrames = 0;
+      this.streetsIn = this.blocksIn = false;
       this.game.say(t('status.streets'));
       this.note('streets', 0);
       return;
@@ -173,7 +180,8 @@ export class WorldFeed {
     const warmCap = 75000;
     const programsReady = this.game.map.startupProgramsReady();
     const streets = this.streetShare();
-    if (streets < 0.999 && waited < warmCap) {
+    this.streetsIn ||= streets >= 0.999;
+    if (!this.streetsIn && waited < warmCap) {
       this.game.say(t('status.streets'));
       this.note('streets', streets);
       return;
@@ -186,11 +194,12 @@ export class WorldFeed {
       this.game.say(t('status.block'));
       if (waited < 14000) { this.note('block'); return; }
     }
-    if (this.game.collisionDirty || this.worldWork) {
+    if (!this.blocksIn && (this.game.collisionDirty || this.worldWork)) {
       this.game.say(t('status.blocks'));
       this.note('blocks');
       return;
     }
+    this.blocksIn = true;
     if (this.settleFrames < 24) {
       this.settleFrames++;
       this.note('settle', this.settleFrames / 24);
@@ -392,7 +401,8 @@ export class WorldFeed {
     if (!this.worldWork) return;
     // A late tick will already have several fixed simulation steps to run.
     const late = this.game.driving && this.game.overview < 0.2 && performance.now() - now > 8;
-    const deadline = performance.now() + (late ? 0.65 : this.game.driving ? 1.4 : 2.2);
+    // Under the loader nothing moves that a longer step could hold up: at 2 ms a frame it stood there five seconds.
+    const deadline = performance.now() + (!this.game.mapShown ? 10 : late ? 0.65 : this.game.driving ? 1.4 : 2.2);
     while (this.worldWork && performance.now() < deadline) {
       if (this.worldWork.next().done) this.worldWork = null;
     }

@@ -69,9 +69,10 @@ function haloTexture(red = false) {
   g.fillRect(0, 0, 64, 64);
   return new THREE.CanvasTexture(c);
 }
+// (light adds up in any order: one pass, not the back and the front of each apart)
 const haloMats = {
-  red: new THREE.MeshBasicMaterial({ map: haloTexture(true), opacity: 0.48, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
-  blue: new THREE.MeshBasicMaterial({ map: haloTexture(), color: '#3d7bff', transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
+  red: new THREE.MeshBasicMaterial({ map: haloTexture(true), opacity: 0.48, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true }),
+  blue: new THREE.MeshBasicMaterial({ map: haloTexture(), color: '#3d7bff', transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true }),
 };
 const haloGeometry = new THREE.PlaneGeometry(1, 1);
 
@@ -360,6 +361,20 @@ function polish(object: THREE.Object3D, length: number, path = '') {
     const next = current.map((material) => partFinish(material.name, file) ?? glossy(material, lacquer, matte, body, METAL_OF[file]));
     child.material = Array.isArray(child.material) ? next : next[0];
   });
+}
+
+/**
+ * A stand-in wearing a car's paint, to compile its shader before the model is in: every painted body
+ * has one of its own, and they are the slowest of all to compile. The program goes by the paint and
+ * not by the shape. None for a car whose paint is a picture or a common finish.
+ */
+export function paintSample(path: string) {
+  const file = path.slice(path.lastIndexOf('/') + 1);
+  const body = bodyPaint(file, new THREE.Matrix4(), 1);
+  if (!body?.procedural) return null;
+  const paint = glossy(new THREE.MeshStandardMaterial({ side: THREE.DoubleSide }), LACQUER_OF[file] ?? LACQUER,
+    { floor: new THREE.Vector4(0, 1, 0, 0), top: 1 }, body, METAL_OF[file]);
+  return new THREE.Mesh(new THREE.PlaneGeometry(), paint);
 }
 
 /**
@@ -725,14 +740,17 @@ export function showsFar(holder: THREE.Object3D) {
   return false;
 }
 
-/** The far stand-in the car model in `holder` shows, with the copy it stands in; null while it shows a nearer one. */
-export function farStandIn(holder: THREE.Object3D) {
+/** The copy of a car model in `holder`, if it shows its far stand-in now; null while it shows a nearer one. */
+export function farCopyIn(holder: THREE.Object3D) {
   for (const child of holder.children) {
     const lod = detail.get(child);
-    if (lod) return lod.shown === 2 ? { model: lod.far, copy: child } : null;
+    if (lod) return lod.shown === 2 ? child : null;
   }
   return null;
 }
+
+/** The far stand-in in such a copy. */
+export const farStandIn = (copy: THREE.Object3D) => detail.get(copy)!.far;
 
 /** The car's own model (level 0) or its middle one (1) into its copy, hidden: carDetail shows it on its next call. */
 function loadLevel(root: THREE.Object3D, lod: Detail, car: Car, level: Level) {

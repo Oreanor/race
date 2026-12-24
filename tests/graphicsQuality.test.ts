@@ -74,4 +74,7 @@ test('the rich effects are off on Low and Medium and grow from High to Ultra', (
 
 test('High and Ultra are drawn whole; Low and Medium may thin a slow frame', () => {
   assert.deepEqual((['low', 'medium', 'high', 'ultra'] as const).map(q => graphicsQuality(q, 1).whole), [false, false, true, true]);
+  // (High smooths its edges in the last pass: four samples a pixel cost it more than all its effects)
+  assert.deepEqual((['low', 'medium', 'high', 'ultra'] as const).map(q => graphicsQuality(q, 1).multisample), [true, true, false, true]);
+  assert.deepEqual((['low', 'medium', 'high', 'ultra'] as const).map(q => graphicsQuality(q, 1).clutterAloft), [false, false, false, true]);
 });

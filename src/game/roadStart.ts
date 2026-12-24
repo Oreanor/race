@@ -4,6 +4,8 @@ import { METERS_PER_DEGREE, type Position } from './VehicleController.ts';
 const DRIVABLE_ROADS = new Set(['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor', 'service']);
 
 type Box = [number, number, number, number];
+/** a stretch of road from the origin (m) */
+type Line = { ax: number; ay: number; dx: number; dy: number; serviceRoad: boolean };
 /** a road feature's lng/lat box, worked out once (a tile's features are the same objects on every read) */
 const featureBoxes = new WeakMap<object, Box>();
 function featureBox(feature: { geometry: { type: string; coordinates: unknown } }): Box {
@@ -33,7 +35,10 @@ export function roadStart(
 ) {
   const scaleX = METERS_PER_DEGREE * Math.cos(origin[1] * Math.PI / 180);
   const scaleY = METERS_PER_DEGREE;
-  let best: { position: Position; heading: number; distance: number; serviceRoad: boolean } | undefined;
+  /** every place on a road within reach, asked about from the nearest out: `blocked` may cost a
+   * sweep of the houses round it (the jet's wings), and in the order of the map's data a hundred
+   * far places were swept before the near one that was taken */
+  const places: { t: number; distance: number; line: Line }[] = [];
 
   const reachX = maxDistance / scaleX, reachY = maxDistance / scaleY;
   for (const feature of map.features('transportation', origin)) {
@@ -59,21 +64,23 @@ export function roadStart(
         const dx = (b[0] - a[0]) * scaleX;
         const dy = (b[1] - a[1]) * scaleY;
         const along = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (dx * dx + dy * dy || 1)));
-        const heading = Math.atan2(dx, dy), stride = step ? step / (Math.hypot(dx, dy) || 1) : Infinity;
-        // the nearest point first, then out from it both ways, as long as it can be the best
+        const stride = step ? step / (Math.hypot(dx, dy) || 1) : Infinity, own = { ax, ay, dx, dy, serviceRoad: roadClass === 'service' };
+        // the nearest point, then out from it both ways
         for (const way of [0, 1, -1]) for (let n = way ? 1 : 0; ; n++) {
           const t = way ? along + way * n * stride : along;
           if (!(t >= 0 && t <= 1)) break;
-          const x = ax + t * dx;
-          const y = ay + t * dy;
-          const distance = Math.hypot(x, y);
-          if (distance > maxDistance || (best && distance >= best.distance)) break;
-          const position: Position = [origin[0] + x / scaleX, origin[1] + y / scaleY];
-          if (!blocked(position, heading)) { best = { position, heading, distance, serviceRoad: roadClass === 'service' }; break; }
+          const distance = Math.hypot(ax + t * dx, ay + t * dy);
+          if (distance > maxDistance) break;
+          places.push({ t, distance, line: own });
           if (!way) break;
         }
       }
     }
   }
-  return best;
+  places.sort((a, b) => a.distance - b.distance);
+  for (const { t, distance, line: { ax, ay, dx, dy, serviceRoad } } of places) {
+    const position: Position = [origin[0] + (ax + t * dx) / scaleX, origin[1] + (ay + t * dy) / scaleY], heading = Math.atan2(dx, dy);
+    if (!blocked(position, heading)) return { position, heading, distance, serviceRoad };
+  }
+  return undefined;
 }

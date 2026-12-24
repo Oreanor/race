@@ -1,13 +1,16 @@
 import * as THREE from 'three';
 import type { ChunkData } from '../tiles/buildTile.ts';
 import { fillFacadeIndex, prepareFacadeIndex, type FacadeIndex } from '../tiles/facadeIndices.ts';
+import { HouseRuns } from './houseRuns.ts';
 
-type Source = Pick<ChunkData, 'index' | 'win' | 'baseIndexCount' | 'facadeIndex'>;
+/** (a packed tile's vertices no longer hold `win`: its worker has always prepared the index) */
+type Source = Pick<ChunkData, 'index' | 'baseIndexCount' | 'facadeIndex' | 'blocks'> & Partial<Pick<ChunkData, 'win'>>;
 
 function applyRange(geometry: THREE.BufferGeometry, active: FacadeIndex) {
   const data = geometry.userData;
   data.baseIndexCount = active.baseCount;
   data.fullIndexCount = active.fullCount;
+  (data.runs as HouseRuns | undefined)?.follow(active);
   geometry.setDrawRange(0, data.facadeFar ? active.baseCount : active.fullCount);
 }
 
@@ -15,8 +18,9 @@ function applyRange(geometry: THREE.BufferGeometry, active: FacadeIndex) {
  * resident bytes: the worker already counted everything it transferred. */
 export function installFacadeIndex(geometry: THREE.BufferGeometry, chunk: Source, skin: number) {
   const { index, win, baseIndexCount = index.length, facadeIndex } = chunk;
-  const active = facadeIndex === undefined ? prepareFacadeIndex(index, win, baseIndexCount, skin) : facadeIndex;
+  const active = facadeIndex === undefined && win ? prepareFacadeIndex(index, win, baseIndexCount, skin) : facadeIndex;
   const data = geometry.userData;
+  if (chunk.blocks) data.runs = new HouseRuns(chunk.blocks);
   if (!active) {
     geometry.setIndex(new THREE.BufferAttribute(index, 1));
     data.baseIndexCount = baseIndexCount;

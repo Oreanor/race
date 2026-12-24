@@ -517,6 +517,30 @@ test('vehicles asked for before the run is read in take the garage from the save
   assert.equal(needed, 2);
 });
 
+test('the detail that comes up after the streets does not hold the landing map again', () => {
+  let covered = false, streets = 0.5;
+  const game = {
+    ready: true, bootAt: performance.now(), bootChaseWarmed: true, settings: { terrain: false }, collisionDirty: true,
+    vehicle: { position: [1, 2] }, spawn: { spawnResolved: true }, syncedAt: [1, 2],
+    say() {}, preloadStartupModels() {}, onLoadProgress() {},
+    map: { startupShare: () => streets, startupProgramsReady: () => true, startupUploadsPending: () => false,
+      finishStartup() { covered = true; } },
+  };
+  const feed = new WorldFeed(game);
+  feed.settleFrames = 23;
+  feed.settleBoot();
+  streets = 1;
+  feed.settleBoot();
+  assert.equal(feed.settleFrames, 23, 'the blocks are not in');
+  game.collisionDirty = false;
+  feed.settleBoot();
+  assert.equal(feed.settleFrames, 24);
+  streets = 0.9; // a tile is being replaced by its full one
+  game.collisionDirty = true;
+  feed.settleBoot();
+  assert.equal(covered, true);
+});
+
 test('an arrival by ticket drives off at once, so its loader waits for the vehicles, half a minute at most', t => {
   let now = 80000;
   t.mock.method(performance, 'now', () => now);

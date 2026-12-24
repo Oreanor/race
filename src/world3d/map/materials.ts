@@ -329,17 +329,24 @@ const GROUND_FRAGMENT = /* glsl */ `
 /** Reset missing attributes to solid, ordinary ground after drawing a city tile. */
 const SOLID_GROUND = { color: [1, 1, 1] as [number, number, number], uv: [0, 0] as [number, number], uv1: [0, 0] as [number, number], aEdge: [0], aYard: [0] };
 
+/** The stencil's value where the land itself is what shows. */
+const BARE_LAND = 1;
+
 /** Terrain: vertex-coloured ground (bank colour next to water). */
 export function groundMaterial(u: BaseUniforms, contact?: GroundContact) {
   return new THREE.ShaderMaterial({
     uniforms: { ...u, ...lampMapUniform(), ...contactUniforms(contact), uSeason: seasonWeights, uSnow: snowCover, uMown: { value: 0 }, uSurface: { value: surfaceNoise() }, uYard: yardTexture, uPaving: pavingTexture, ...groundDetail, ...mirrorUniforms },
     vertexShader: GROUND_VERTEX, fragmentShader: GROUND_FRAGMENT, defaultAttributeValues: SOLID_GROUND,
+    stencilWrite: true, stencilRef: BARE_LAND, stencilZPass: THREE.ReplaceStencilOp,
   });
 }
 
 /**
  * Land-use polygons lying exactly on the terrain triangles; their layers are
  * stacked in draw order (landuse < landcover < park < airfield paving).
+ * Drawn only where the land under them shows: the houses and streets are there before them
+ * (opaqueOrder.ts), and by depth alone, pulled forward as they are, the lawns crept two pixels
+ * up the walls and over the kerbs. (Without a stencil in the target the test always passes.)
  */
 export function overlayMaterial(u: BaseUniforms, contact?: GroundContact) {
   return new THREE.ShaderMaterial({
@@ -348,6 +355,7 @@ export function overlayMaterial(u: BaseUniforms, contact?: GroundContact) {
     // overlapping land-use polygons lie in the same plane: no depth writes, so they never
     // fight each other; the draw order (renderOrder per layer) decides which is on top
     depthWrite: false,
+    stencilWrite: true, stencilFunc: THREE.EqualStencilFunc, stencilRef: BARE_LAND, stencilWriteMask: 0,
     polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
     // soft ground edges blend into what lies under them; kept in the opaque pass (renderOrder)
     // and the canvas's own alpha left as it is

@@ -21,6 +21,7 @@ import type { LngLat } from '../mercator.ts';
 import { seasonWeights, snowCover, worldTime, type SimpleLitUniforms } from './simpleLit.ts';
 import { MAX_GLOWS, MAX_HEADLIGHT_PAIRS } from './shaders/headlights.ts';
 import { glowLights } from '../../rendering/effects/glowLights.ts';
+import { startupAssetsShare } from '../../rendering/startupAssets.ts';
 import { JUDGMENT_DAY } from './judgmentDay.ts';
 import { computeLighting, sunReach, timeFor, type Lighting, type TimeMode } from './lighting.ts';
 import { placeClock, placeMoment, placeZone } from '../placeTime.ts';
@@ -31,7 +32,7 @@ import type { CloudCover } from '../cloudCover.ts';
 import { skyDirection } from '../astro.ts';
 import { SKINS, type SkinId } from '../buildings/skins.ts';
 import { kmhToMs } from '@/game/units';
-import { eastNorth, metersBetween, METERS_PER_DEGREE } from '@/game/meters';
+import { eastNorth, metersBetween, METERS_PER_DEGREE, offsetMeters } from '@/game/meters';
 import { PROP_KIND } from '../tiles/propKind.ts';
 import { FLY_KMH } from './propFlight.ts';
 import { treeSnap } from './treeBreak.ts';
@@ -41,7 +42,10 @@ import { walkerHitRay } from '@/game/WalkerHitbox';
 import { intersectUfo, UFO_ID, type UfoPose } from '@/game/events/Invasion';
 import type { PerfMonitor } from '../perf/PerfMonitor.ts';
 import { FlightResolution } from '../perf/FlightResolution.ts';
+import { FramesAhead } from '../perf/FramesAhead.ts';
 import { COVER_MARGIN_M, DensityReach } from './densityReach.ts';
+import { HAZE, HazeEdge, SkyEdge, hazeGone, hazeShape, landView, skyPlace } from './haze.ts';
+import { skyUniforms } from './shaders/skyLight.ts';
 import { SunShadow, type ShadowMode } from './sunShadow.ts';
 import { Forest } from './forest.ts';
 import type { WorldDamage } from '@/net/worldDamage';
@@ -89,6 +93,8 @@ function scorchTexture() {
 }
 /** broken window panes remembered while they stay within the drawn area */
 const MAX_PANES = 4096;
+/** the share of the vehicles prepared from which a tile begun now would be done after the last of them */
+const NEARLY_IN = 0.85;
 
 // A small stand-in for maplibregl.Map, backed by our own Three.js world.
 // It implements only what City Rider calls, with the same semantics, so the
@@ -188,6 +194,9 @@ function ownBytes(mesh: THREE.Mesh) {
 function toLngLat(p: LngLatLike): [number, number] {
   return Array.isArray(p) ? [p[0], p[1]] : [p.lng, p.lat];
 }
+// (the ground is asked thousands of times a frame: no pair is made for each)
+const lngOf = (p: LngLatLike) => Array.isArray(p) ? p[0] : p.lng;
+const latOf = (p: LngLatLike) => Array.isArray(p) ? p[1] : p.lat;
 
 
 export class ThreeMarker {
@@ -353,6 +362,7 @@ export class ThreeMap {
   private backgroundTimer?: ReturnType<typeof setTimeout>;
   private resting = false;
   private lastRestFrame = -Infinity;
+  private readonly ahead = new FramesAhead();
   private startupPreparation: Generator<void, void> | null = null;
   private facadeLinkStarted = false;
   // A slow program may hold its own variant, never the rest of the city.
@@ -377,7 +387,7 @@ export class ThreeMap {
   private gpuWarmLightsAt = -Infinity;
   private gpuWarmTarget: THREE.WebGLRenderTarget | null = null;
   /** tone mapping, bloom and a vignette over the finished frame */
-  private postFx = Object.assign(new PostFx(), { water: true });
+  private postFx = Object.assign(new PostFx(), { water: true, stencil: true });
   /** the sun's shadow map around the car (set up with the uniforms) */
   private sunShadow!: SunShadow;
   /** the sharp map round the car: lamp posts, fences, shelters */
@@ -481,7 +491,8 @@ export class ThreeMap {
       this.gpuWarmQueue.push(mesh);
     };
     this.world.onShape = object => this.shadowTouched(object);
-    if (Forest.supported(this.renderer)) this.world.plantForests();
+    this.world.multiDraw = Forest.supported(this.renderer);
+    if (this.world.multiDraw) this.world.plantForests();
     this.world.onTile = (key) => {
       // `tile` ("z/x/y") lets listeners skip tiles far from what they care about
       this.emit('tile', { tile: key });
@@ -595,6 +606,8 @@ export class ThreeMap {
   }
   /** How tall heights are drawn: 1 with relief, 0 flat. */
   get exaggeration() { return this.relief ? 1 : 0; }
+  /** Another number whenever the ground under a point may have changed: a tile came or went, a street was broken, the relief went on or off. */
+  get groundRevision() { return 2 * (this.world.revision + this.world.streetBreaks) + this.exaggeration; }
   /**
    * The drive surface under a point (m, as drawn): 0 on a flat world, null where no
    * tile is in yet. Under a bridge the deck or the way below is picked by
@@ -602,42 +615,35 @@ export class ThreeMap {
    */
   groundAt(p: LngLatLike, atAltitude?: number | 'top' | null): number | null {
     if (!this.relief) return 0;
-    const [lng, lat] = toLngLat(p);
-    return this.world.groundAt(lng, lat, atAltitude === undefined ? this.focusCar?.altitude : atAltitude ?? undefined);
+    return this.world.groundAt(lngOf(p), latOf(p), atAltitude === undefined ? this.focusCar?.altitude : atAltitude ?? undefined);
   }
   /** The ground as drawn (the asphalt or the bare terrain, see WorldTiles.drawnGroundAt): where a mark on it lies. */
   drawnGroundAt(p: LngLatLike, atAltitude?: number | null): number | null {
     if (!this.relief) return 0;
-    const [lng, lat] = toLngLat(p);
-    return this.world.drawnGroundAt(lng, lat, atAltitude === undefined ? this.focusCar?.altitude : atAltitude ?? undefined);
+    return this.world.drawnGroundAt(lngOf(p), latOf(p), atAltitude === undefined ? this.focusCar?.altitude : atAltitude ?? undefined);
   }
   /** Riding a bridge deck (for water exemptions), not the road under it. */
   isDeckAt(p: LngLatLike, altitude: number, waterContact = false) {
-    const [lng, lat] = toLngLat(p);
-    return this.world.isDeckAt(lng, lat, altitude, waterContact);
+    return this.world.isDeckAt(lngOf(p), latOf(p), altitude, waterContact);
   }
   waterLevelAt(p: LngLatLike) {
     if (!this.relief) return null;
-    const [lng, lat] = toLngLat(p);
-    return this.world.waterLevelAt(lng, lat);
+    return this.world.waterLevelAt(lngOf(p), latOf(p));
   }
   getCenterElevation() { return this.camera.state.elevation; }
   /** What the wheels are on at a point: paved, grass (and earth) or sand. */
   surfaceAt(p: LngLatLike) {
-    const [lng, lat] = toLngLat(p);
-    return this.world.surfaceAt(lng, lat);
+    return this.world.surfaceAt(lngOf(p), latOf(p));
   }
 
   /** On water: a lake, river, stream or canal (see WorldTiles.wetAt). */
   wetAt(p: LngLatLike) {
-    const [lng, lat] = toLngLat(p);
-    return this.world.wetAt(lng, lat);
+    return this.world.wetAt(lngOf(p), latOf(p));
   }
 
   /** On a paved road or pavement (see WorldTiles.pavedAt). */
   pavedAt(p: LngLatLike) {
-    const [lng, lat] = toLngLat(p);
-    return this.world.pavedAt(lng, lat);
+    return this.world.pavedAt(lngOf(p), latOf(p));
   }
 
   /** The house a shop is in (or the nearest within `radius` m): middle, top, footprint radius (m). */
@@ -1059,7 +1065,7 @@ export class ThreeMap {
 
   /**
    * 0…1: the streets round a spot in full detail as far as driving keeps them so, at any quality.
-   * The rest of the map's ring goes on building behind the haze.
+   * The rest of what the map shows goes on building behind the haze.
    */
   detailShare(at: [number, number]) {
     const full = NEAR_DETAIL_M;
@@ -1081,19 +1087,29 @@ export class ThreeMap {
   private fastTurn = false;
   get flightTurning() { return this.fastTurn; }
   private flightView = 0;
-  private lastFlightBearing = NaN;
-  private lastFlightPitch = NaN;
+  private lastViewBearing = NaN;
+  private lastViewPitch = NaN;
+  /** when the view from the ground last turned (performance.now) */
+  private turnedAt = -Infinity;
   private readonly flightResolution = new FlightResolution();
   /** High and Ultra never give up smoothing, resolution or distance unasked (GraphicsLook.whole) */
   private wholeLook = false;
+  /** whether this look takes four samples a pixel at its best (GraphicsLook.multisample) */
+  private multisampleLook = true;
   private pixelRatio = 1;
   private readonly resizeScratch = new THREE.Vector2();
   /** share of the canvas resolution the scene is drawn at (FlightResolution) */
   private renderScale = 1;
   /** share kept of the distance the haze is pushed out in flight (FlightResolution, eased) */
   private flightHaze = 1;
-  private coverageFog = Infinity;
-  private coverageAt = 0;
+  /** the haze over the land that is ready, and the sky come down to its edge (haze.ts) */
+  private readonly hazeEdge = new HazeEdge();
+  private readonly skyEdge = new SkyEdge();
+  private edgeClock = 0;
+  private edgeLandAt = -Infinity;
+  /** the camera sees at least this far, m: as the game asks (setMinimumViewDistance), and past the haze */
+  private minFar = 0;
+  private hazePlane = 0;
   private busyFrame = false;
   /** Metres beyond the base haze, used for rendering and streaming only. */
   private extraReach = 0;
@@ -1141,9 +1157,14 @@ export class ThreeMap {
     const dLat = reach / METERS_PER_DEGREE;
     const dLng = dLat / Math.max(0.05, Math.cos(s.center[1] * Math.PI / 180));
     const clamp = (v: number, mid: number, d: number) => Math.min(mid + d, Math.max(mid - d, v));
+    // A map opened from a jet has the jet's height for its own. The ground lies far below that and more
+    // of it is on screen: tiles along the edge were taken for hidden and left a strip of sky.
+    const middle = this.groundAt(s.center, null);
     let west = Infinity, east = -Infinity, south = Infinity, north = -Infinity, hits = 0, beyond = false;
     for (const [x, y] of [[0, 0], [s.width, 0], [s.width, s.height], [0, s.height]] as [number, number][]) {
-      const ll = this.camera.unproject(x, y, elev);
+      let ll = this.camera.unproject(x, y, elev);
+      const ground = ll && (this.groundAt(ll, null) ?? middle);
+      if (ground != null && ground < elev) ll = this.camera.unproject(x, y, ground);
       if (!ll || !Number.isFinite(ll[0]) || !Number.isFinite(ll[1])) { beyond = true; continue; }
       hits++;
       west = Math.min(west, clamp(ll[0], s.center[0], dLng));
@@ -1187,10 +1208,15 @@ export class ThreeMap {
   /** how dark it is now: 0 day … 1 night */
   nightLevel() { return this.lighting?.night ?? 0; }
   /** Toward the sun, and how much of its light (and so of every shadow) reaches the streets: 0 by night. */
-  shadowSun(): { dir: [number, number, number]; share: number } {
-    const sun = this.lighting?.sunPos;
-    return sun ? { dir: skyDirection(sun), share: sunReach(sun.altitude) } : { dir: [0, 1, 0], share: 0 };
+  shadowSun(): { readonly dir: readonly [number, number, number]; readonly share: number } {
+    const sun = this.lighting?.sunPos ?? null;
+    // (every car asks, every frame: worked out again only when the sun has moved)
+    if (this.shadowLight?.sun !== sun) {
+      this.shadowLight = sun ? { sun, dir: skyDirection(sun), share: sunReach(sun.altitude) } : { sun, dir: [0, 1, 0], share: 0 };
+    }
+    return this.shadowLight!;
   }
+  private shadowLight?: { sun: Lighting['sunPos'] | null; dir: [number, number, number]; share: number };
   isDark() { return this.nightLevel() >= 0.45; }
   /** metres from the camera to the point it looks at (the car while driving): where we 'hear' from */
   cameraRange() { this.camera.update(); return this.camera.cameraToCenterDistance / Math.max(1e-9, this.camera.pixelsPerMeter); }
@@ -1234,8 +1260,9 @@ export class ThreeMap {
   }
 
   setMinimumViewDistance(meters: number) {
-    if ((this.camera.state.minFarMeters ?? 0) === meters) return;
-    this.camera.state.minFarMeters = meters;
+    if (this.minFar === meters) return;
+    this.minFar = meters;
+    this.camera.state.minFarMeters = Math.max(meters, this.hazePlane);
     this.triggerRepaint();
   }
 
@@ -1922,6 +1949,7 @@ export class ThreeMap {
     this.postFx.bloomDivisor = look.bloomDivisor;
     this.applyRich(look.rich);
     this.wholeLook = look.whole;
+    this.multisampleLook = look.multisample;
     this.uniforms.uMapReach.value = look.mappingScale;
     setGroundMapping(look.mappingScale);
     this.world.setLook(look);
@@ -2038,15 +2066,15 @@ export class ThreeMap {
     const el = marker.getElement();
     if (el.style.display === 'none') return;
     const goalPin = el.classList.contains('map-pin');
-    const [lng, lat] = marker.position();
+    const at = marker.position();
     // stands on the ground under it: known once its tile is in (kept after the tile goes);
     // until then (a far goal) it stands at the camera's ground height — a slight guess beats
     // an invisible goal: the player must always see where to drive
-    const ground = marker.fixed ?? this.groundAt([lng, lat]);
+    const ground = marker.fixed ?? this.groundAt(at);
     if (ground != null) marker.altitude = ground;
     const altitude = (goalPin ? ground : marker.altitude) ?? this.camera.state.elevation;
     this.camera.update();
-    const p = this.camera.project(lng, lat, altitude);
+    const p = this.camera.project(at[0], at[1], altitude);
     const { width, height } = this.camera.state;
     // behind the camera, or well off the screen (a label is a few hundred pixels at most):
     // hidden, so the compositor does not move dozens of off-screen pins every frame
@@ -2078,7 +2106,9 @@ export class ThreeMap {
     if (this.frame || this.removed || this.contextLost) return;
     this.frame = requestAnimationFrame(() => {
       this.frame = 0;
-      this.render();
+      // the map on its own (under the menu, on a stand) waits for the graphics card as the game does
+      if (this.gpuBehind()) this.triggerRepaint();
+      else this.render();
     });
   }
 
@@ -2164,7 +2194,7 @@ export class ThreeMap {
       : this.flightResolution.update(now, !this.wholeLook && !this.screenStream && !this.starting && !this.coveredDraws);
     this.renderScale = level.scale;
     this.world.detailBoost = (this.world.lodScale ?? 1) > 1 && level.multisample && level.scale === 1;
-    this.postFx.setMultisample(level.multisample);
+    this.postFx.setMultisample(level.multisample && this.multisampleLook);
     // the haze comes in and goes out over a couple of seconds, not in a step
     const dt = this.hazeClock ? Math.min(0.1, (now - this.hazeClock) / 1000) : 0;
     this.hazeClock = now;
@@ -2196,6 +2226,38 @@ export class ThreeMap {
       ? this.world.flightCoverage(at, drawn + COVER_MARGIN_M + 400) - drawn
       : Infinity;
     return density.step(dt, room);
+  }
+
+  /**
+   * The far edge of the haze: by the settings (`asked`), and on Medium further over land that is ready
+   * in the picture. In flight it comes in for land that is not: a late worker or a slow network must
+   * not expose the end of the ground.
+   */
+  private hazeFar(dt: number, asked: number) {
+    const { state, cameraMercator: eye } = this.camera, flying = !!this.flightStream && !this.streamDestination;
+    const base = asked * HAZE.same;
+    // (on a trip the land comes first where it ends: nothing is promised of what lies on the way)
+    const further = this.extraReach > 0 && !this.wholeLook && !this.streamDestination;
+    const out = further ? this.flightHaze * (HAZE.outFlight * this.flightView + HAZE.outCar * (1 - this.flightView)) : 0;
+    const land = out > 0 || flying
+      ? this.world.landAhead([lngFrom01(eye.x), latFrom01(eye.y)], base + out + HAZE.inside, landView(state.bearing, state.pitch, state.fov, state.width / state.height))
+      : { ready: Infinity, end: Infinity };
+    return this.hazeEdge.step(dt, { base, out, ...land, flying });
+  }
+
+  /** The height of the land where the haze closes, the way the camera looks: the sky comes down to it. */
+  private landAtEdge(far: number) {
+    const eye = this.camera.cameraMercator, heading = this.camera.state.bearing * Math.PI / 180;
+    const at: [number, number] = [lngFrom01(eye.x), latFrom01(eye.y)];
+    let sum = 0, weight = 0;
+    for (let i = -4; i <= 4; i++) for (const share of [0.7, 0.95]) {
+      const a = heading + i * 0.35, w = Math.cos(i * 0.35) ** 2;
+      const ground = this.groundAt(offsetMeters(at, Math.sin(a) * far * share, Math.cos(a) * far * share), null);
+      if (ground == null) continue;
+      sum += ground * w;
+      weight += w;
+    }
+    return weight ? sum / weight : null;
   }
 
   private resize() {
@@ -2477,12 +2539,16 @@ export class ThreeMap {
     const focus = this.focusCar;
     const inFlightView = !mapView && this.flightView > 0.03 && focus;
     // Measure camera catch-up before scheduling tile installs and GPU uploads.
-    const swing = Math.max(Math.abs(wrapDegrees(cam.state.bearing - this.lastFlightBearing)),
-      Math.abs(cam.state.pitch - this.lastFlightPitch));
-    this.lastFlightBearing = inFlightView ? cam.state.bearing : NaN;
-    this.lastFlightPitch = inFlightView ? cam.state.pitch : NaN;
+    const swing = Math.max(Math.abs(wrapDegrees(cam.state.bearing - this.lastViewBearing)),
+      Math.abs(cam.state.pitch - this.lastViewPitch));
+    this.lastViewBearing = mapView ? NaN : cam.state.bearing;
+    this.lastViewPitch = mapView ? NaN : cam.state.pitch;
     this.fastTurn = !!inFlightView && swing > 2 && !this.streamDestination && !this.streamBurst;
-    const sweeping = !!inFlightView && swing > 0.5;
+    // From a car the view turns with every bend. Each degree brings cells of the ground in on one side
+    // and takes others out on the other, and for either a tile's index was written and sent anew:
+    // some 3 MB a frame. While it turns, and a moment after, they come in with room to spare.
+    if (swing > 0.1) this.turnedAt = cpuStart;
+    const sweeping = inFlightView ? swing > 0.5 : !mapView && cpuStart - this.turnedAt < 400;
     const terrain = inFlightView ? this.groundAt(focus.at, null) : null;
     const flightHeight = terrain != null && focus ? Math.max(0, focus.altitude - terrain) : 0;
     const flightDetail = inFlightView && terrain == null ? this.uniforms.uFlightDetail.value
@@ -2492,6 +2558,9 @@ export class ThreeMap {
     this.world.reachMore = this.reachNow();
     this.world.densityMore = this.starting ? 0 : this.densityReach.offset;
     this.world.uploadBacklog = this.gpuWarmQueue.length;
+    // Round the landing map every hand builds while the vehicles are being prepared: less is left for the drive.
+    // Not to the very end, or as many tiles would still be in work as it begins.
+    this.world.allHands = !!this.landingAt && startupAssetsShare() < NEARLY_IN;
     if (this.starting) this.updateBootReach();
     this.world.update(
       cam.state.center,
@@ -2540,21 +2609,19 @@ export class ThreeMap {
     const dense = this.updateDensityReach(cpuStart, mapView, streamHeading, fogFar);
     fogNear += dense * 0.6;
     fogFar += dense;
+    this.world.hazeFar = fogFar;
     // A longer view on High must not extend lock-on or gun range.
     this.sightFar = 1600 + fogLift * 1.15 + FLIGHT_HAZE_M * this.flightView + BASE_REACH;
     // A late worker or a slow network must not expose the end of the ground.
     // Pull haze in immediately, ease it back out once the base buffers arrive.
     // Leave gameplay sight range unchanged, and never fog out the aircraft.
-    if (this.flightStream && !mapView && !this.streamDestination) {
-      const eye = cam.cameraMercator;
-      const covered = this.world.flightCoverage([lngFrom01(eye.x), latFrom01(eye.y)], fogFar + 100);
-      const safe = Math.max(850, covered - 100);
-      const recovery = Math.min(0.1, (cpuStart - this.coverageAt) / 1000) * 650;
-      this.coverageAt = cpuStart;
-      this.coverageFog = Math.min(safe, this.coverageFog + recovery);
-      fogFar = Math.min(fogFar, this.coverageFog);
-      fogNear = Math.min(fogNear, fogFar * 0.75);
-    } else this.coverageFog = Infinity;
+    const hazeDt = Math.min(0.1, (cpuStart - this.edgeClock) / 1000);
+    this.edgeClock = cpuStart;
+    if (!mapView) {
+      const far = this.hazeFar(hazeDt, fogFar);
+      fogNear += (far - fogFar) * 0.6;
+      fogFar = far;
+    }
     // M-map / top-down: ground sits ~`above` metres from the camera. Chase fog
     // (≤2.1 km) then paints the whole city as solid sky — pink at dusk. Push the
     // haze past the ground so the map underfoot stays readable.
@@ -2563,8 +2630,25 @@ export class ThreeMap {
       fogFar = above + 2200;
       this.sightFar = fogFar;
     }
-    this.uniforms.uFogNear.value = fogNear;
-    this.uniforms.uFogFar.value = fogFar;
+    // the sky comes down to where the land ends in it (the map view looks down on the land and keeps the last)
+    if (!mapView) {
+      const look = cpuStart - this.edgeLandAt > 300;
+      if (look) this.edgeLandAt = cpuStart;
+      this.skyEdge.step(hazeDt, fogFar, look ? this.landAtEdge(fogFar) : null);
+    }
+    skyUniforms.uSkyDip.value = this.skyEdge.dip(cam.cameraAltitude());
+    const haze = hazeShape(fogFar, this.skyEdge.land || 0, mapView ? fogNear : undefined);
+    this.uniforms.uFogNear.value = haze.near;
+    this.uniforms.uFogFar.value = haze.far;
+    skyUniforms.uHaze.value.set(haze.lift, haze.most, haze.land, haze.even);
+    // The camera sees to the end of the haze: from a car its far plane stood 2.3 km off, and where the
+    // haze is further than that the land and its towers were cut off there in clear air.
+    const plane = mapView ? 0 : Math.ceil((fogFar + HAZE.plane) / 100) * 100;
+    if (plane !== this.hazePlane) {
+      this.hazePlane = plane;
+      cam.state.minFarMeters = Math.max(this.minFar, plane);
+      cam.update();
+    }
     if (screen) this.world.cullOutside(screen.west, screen.south, screen.east, screen.north);
     else this.world.cullBeyond(cam.state.center, fogFar + 80);
 
@@ -2601,11 +2685,12 @@ export class ThreeMap {
 
     // Cull after positioning effects and the car, so a newly intersected batch
     // immediately gets the full shader. The overhead map keeps the entire screen.
-    const buildingFar = mapView ? Infinity : fogNear + (fogFar - fogNear) * 0.85;
+    const buildingFar = mapView ? Infinity : hazeGone(haze);
     // Index changes happen during the main draw, outside warmGpu's budget.
     // Defer optional terrain trims only through the fastest part of a turn.
     const trimBytes = this.fastTurn ? 0 : inFlightView ? 512 * 1024 : Infinity;
-    this.world.cullBuildings(clip, this.uniforms.uCameraPos.value, buildingFar, !mapView && !inFlightView, sweeping, trimBytes);
+    // The plain far facades serve a flight as well as a drive: from up there most houses are far.
+    this.world.cullBuildings(clip, this.uniforms.uCameraPos.value, buildingFar, !mapView, sweeping, trimBytes);
 
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
     const args = { defaultProjectionData: { mainMatrix: cam.mainMatrix.elements, fallbackMatrix: cam.mainMatrix.elements, tileMercatorCoords: [0, 0, 1, 1] }, shaderData: { variantName: 'mercator' } };
@@ -2696,6 +2781,34 @@ export class ThreeMap {
       monitor.reportCpu(frameEnd - cpuStart + this.updateCpuMs);
     }
     this.updateCpuMs = 0;
+    this.ahead.add(gl, performance.now());
+  }
+
+  /**
+   * The game leaves this animation frame out: the graphics card is frames behind. Its time goes
+   * into the next one. A repaint waiting meanwhile goes behind the game's next frame: ahead of it,
+   * it would take each place that comes free, and the game would stand still under a moving map.
+   */
+  leaveFrameOut() {
+    if (!this.gpuBehind()) return false;
+    if (this.frame) {
+      cancelAnimationFrame(this.frame);
+      this.frame = 0;
+      this.triggerRepaint();
+    }
+    return true;
+  }
+
+  /** The graphics card has as many frames waiting as it needs: another would only stand in the queue. */
+  private gpuBehind() {
+    if (this.starting || this.contextLost) return false;
+    return this.ahead.full(this.renderer.getContext() as WebGL2RenderingContext, performance.now());
+  }
+
+  /** The graphics card is awake: it does the frames given since then (ms) as fast as they come. */
+  gpuKeepsUp(since: number) {
+    this.ahead.full(this.renderer.getContext() as WebGL2RenderingContext, performance.now());
+    return this.ahead.keepsUp(since);
   }
 
   /** Only independent layers borrow the GL context after the scene draw. */
@@ -2787,11 +2900,13 @@ export class ThreeMap {
     return new Date();
   }
   private sunClip = new THREE.Vector4();
+  private sunSeen = new THREE.Vector3();
   private sunTint = new THREE.Color();
   /** The sun's lens flare: where the sun is in the picture. What hides it the last pass sees for itself (postFx). */
   private updateFlare() {
     const l = this.lighting;
-    const at = l ? this.sunClip.set(l.sunDir.x, l.sunDir.y, l.sunDir.z, 0).applyMatrix4(this.sceneCamera.projectionMatrix) : null;
+    const sun = l && skyPlace(l.sunDir, skyUniforms.uSkyDip.value, this.sunSeen);
+    const at = sun ? this.sunClip.set(sun.x, sun.y, sun.z, 0).applyMatrix4(this.sceneCamera.projectionMatrix) : null;
     const up = l ? THREE.MathUtils.smoothstep(l.sunPos.altitude, -0.01, 0.02) : 0;
     if (!l || !at || at.w <= 0 || up <= 0) { this.postFx.setSun(0, 0, 0, 0); return; }
     const x = 0.5 + 0.5 * at.x / at.w, y = 0.5 + 0.5 * at.y / at.w;
@@ -2901,6 +3016,7 @@ export class ThreeMap {
       rows: this.canvas.height * this.renderScale, seconds: this.uniforms.uClock.value,
       glow: this.nightGlow,
       renderer: this.renderer, at, cover: this.fixedClouds, shown: this.shownTime(at[1], at[0]).getTime(),
+      reach: this.uniforms.uFogFar.value,
     }, this.lighting);
     this.lightLayers(this.lighting);
   }
@@ -2993,6 +3109,7 @@ export class ThreeMap {
   // Three restores its own caches, but it doesn't know about our queues.
   private loseContext() {
     this.contextLost = true;
+    this.ahead.forget();
     clearMirror();
     this.bootFence = this.gpuWarmFence = null;
     this.gpuWarmSubmitted.length = 0;

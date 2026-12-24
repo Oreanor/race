@@ -29,7 +29,7 @@ export default function FuelGauge({ subscribe }: { subscribe: (fn: ((fuel: FuelH
   return (
     <div className={`fuel-gauge${tacho && redline ? ' is-redline' : ''}${low ? ' is-low' : ''}${fuel.refuelling ? ' is-refuelling' : ''}`}>
       {tacho && <div className="gauge-col">
-      <svg viewBox="0 0 120 70" width="120" height="70" role="meter" aria-label={t('rpm.label')} aria-valuemin={0} aria-valuemax={8000} aria-valuenow={rpmRead}>
+      <div className="gauge-dial"><svg viewBox="0 0 120 70" width="120" height="70" role="meter" aria-label={t('rpm.label')} aria-valuemin={0} aria-valuemax={8000} aria-valuenow={rpmRead}>
         <path d="M14 62 A46 46 0 0 1 106 62" className="fuel-arc" />
         <path d="M98.4 37.2 A46 46 0 0 1 106 62" className="fuel-arc-low" />
         {Array.from({ length: 5 }, (_, i) => {
@@ -40,16 +40,12 @@ export default function FuelGauge({ subscribe }: { subscribe: (fn: ((fuel: FuelH
         })}
         <text x="10" y="69" className="fuel-label">0</text>
         <text x="100" y="69" className="fuel-label">8</text>
-        <g transform={`rotate(${angle.toFixed(1)} 60 62)`} className="fuel-needle">
-          <line x1="60" y1="66" x2="60" y2="22" />
-        </g>
-        <circle cx="60" cy="62" r="4.5" className="fuel-hub" />
-      </svg>
+      </svg><Needle angle={angle} /></div>
       <span className="gauge-caption">{Math.round(rpmRead / 100) * 100} {t('rpm.unit')}</span>
       </div>}
       <div className="gauge-col">
       {/* Fuel tank: same dial as the tachometer, E on the left, red zone near empty. */}
-      <svg viewBox="0 0 120 70" width="120" height="70" className="tank-gauge" role="meter" aria-label={t(fuel.battery ? 'battery.label' : 'unit.l')} aria-valuemin={0} aria-valuemax={Math.round(fuel.tank)} aria-valuenow={Math.ceil(fuel.level)}>
+      <div className="gauge-dial tank-gauge"><svg viewBox="0 0 120 70" width="120" height="70" role="meter" aria-label={t(fuel.battery ? 'battery.label' : 'unit.l')} aria-valuemin={0} aria-valuemax={Math.round(fuel.tank)} aria-valuenow={Math.ceil(fuel.level)}>
         <path d="M14 62 A46 46 0 0 1 106 62" className="fuel-arc" />
         <path d="M14 62 A46 46 0 0 1 19 41.1" className="fuel-arc-low" />
         {Array.from({ length: 5 }, (_, i) => {
@@ -61,11 +57,7 @@ export default function FuelGauge({ subscribe }: { subscribe: (fn: ((fuel: FuelH
         <text x="10" y="69" className="fuel-label">E</text>
         <text x="102" y="69" className="fuel-label">F</text>
         <path d={fuel.battery ? 'M52 41 h14 v10 H52 Z M68 44 v4 M60 43 l-3 3 h4 l-3 3' : 'M54 52 h9 v-12 h-9 z M56 43 h5 M63 43 l4 3 v5'} className="tank-icon" />
-        <g transform={`rotate(${fuelAngle.toFixed(1)} 60 62)`} className="fuel-needle">
-          <line x1="60" y1="66" x2="60" y2="22" />
-        </g>
-        <circle cx="60" cy="62" r="4.5" className="fuel-hub" />
-      </svg>
+      </svg><Needle angle={fuelAngle} /></div>
       <span className="gauge-caption">{fuel.refuelling ? t(fuel.battery ? 'battery.charging' : 'fuel.refuelling') : station ? t('fuel.station', { d: station }) : ' '}</span>
       </div>
       {fuel.hub && (
@@ -75,4 +67,10 @@ export default function FuelGauge({ subscribe }: { subscribe: (fn: ((fuel: FuelH
       )}
     </div>
   );
+}
+
+/** The dial's hand and its hub, over the dial and not in it: the hand never rests, and drawn into
+ * the picture it had the browser paint the page anew every frame. */
+function Needle({ angle }: { angle: number }) {
+  return <><i className="fuel-needle" style={{ transform: `rotate(${angle.toFixed(1)}deg)` }} /><i className="fuel-hub" /></>;
 }

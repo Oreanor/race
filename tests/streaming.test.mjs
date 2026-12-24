@@ -1577,6 +1577,25 @@ test('dinosaur steps clear low roofs and the swinging foot comes back in on an a
   assert.ok(rig.plantedFeet().some(foot => Math.abs(northOf(foot.position, stopAt)) < 0.25));
 });
 
+/** What the graphics card does with an attribute's changed parts: takes them. */
+function upload(attribute) {
+  attribute.clearUpdateRanges();
+  attribute.onUploadCallback();
+}
+
+/** The tracks' drawn pieces, each with its wheel and its four corners in the scene's frame (x to the left, z ahead). */
+function drawnMarks(scene) {
+  const [mesh] = scene.children, { geometry } = mesh, positions = geometry.getAttribute('position'), marks = [];
+  mesh.updateMatrixWorld();
+  const { start, count } = geometry.drawRange;
+  for (let i = start; mesh.visible && i < start + count; i += 6) {
+    const first = geometry.index.getX(i);
+    const corners = [0, 1, 2, 3].map(corner => new THREE.Vector3().fromBufferAttribute(positions, first + corner).applyMatrix4(mesh.matrixWorld));
+    if (corners[0].distanceTo(corners[1]) > 1e-3) marks.push({ wheel: first / 4 % 4, corners });
+  }
+  return marks;
+}
+
 test('existing tyre tracks stay on the road when switching to a flying vehicle', () => {
   const scene = new THREE.Scene();
   const tracks = new TireTracks(scene);
@@ -1585,18 +1604,57 @@ test('existing tyre tracks stay on the road when switching to a flying vehicle',
   for (let i = 0; i < 5; i++) tracks.update(offsetPosition(origin, 0, i), 0, 1, 4, 0, () => 0);
   const geometry = scene.children[0].geometry;
   const positions = geometry.getAttribute('position');
-  const count = geometry.drawRange.count;
-  assert.ok(count > 0);
+  const marks = drawnMarks(scene);
+  assert.equal(marks.length, 3 * 4);
   assert.ok(scene.children.every(mesh => mesh.visible && mesh.material.forceSinglePass));
-  assert.equal(geometry.index.updateRanges[0].count, count);
-  assert.ok(positions.updateRanges[0].count < positions.array.length);
-  assert.ok(Math.abs(positions.getY(0) - 0.02) < 1e-5);
+  assert.equal(geometry.index.version, 0);
+  assert.ok(positions.updateRanges[0].count < positions.array.length / 10);
+  assert.ok(marks.every(mark => mark.corners.every(corner => Math.abs(corner.y - 0.02) < 1e-5)));
+  // the car stood 4 m north of the origin, heading north; the aircraft is 4 m east and 4 m on, heading east
+  upload(positions);
+  const sent = positions.version;
   tracks.update(offsetPosition(origin, 4, 8), Math.PI / 2, 1, 10, 18, () => assert.fail('the aircraft has no tyre contacts'), 1, false);
-  assert.equal(geometry.drawRange.count, count);
-  assert.ok(Math.abs(positions.getY(0) - (0.02 - 18)) < 1e-5);
+  assert.equal(positions.version, sent, 'marks on the road are moved, not written again');
+  const seen = drawnMarks(scene);
+  assert.equal(seen.length, marks.length);
+  for (const [i, mark] of seen.entries()) for (const [k, corner] of mark.corners.entries()) {
+    const { x, z } = marks[i].corners[k];
+    assert.ok(Math.abs(corner.x - (z - 4)) < 1e-3 && Math.abs(corner.z - (-x - 4)) < 1e-3, `${corner.toArray()} for ${x}, ${z}`);
+    assert.ok(Math.abs(corner.y - (0.02 - 18)) < 1e-5);
+  }
   tracks.update(offsetPosition(origin, 0, 100), 0, 1, 10, 18, () => null, 1, false);
   assert.equal(geometry.drawRange.count, 0);
   assert.ok(scene.children.every(mesh => !mesh.visible));
+});
+
+test('a car on the move writes only the end of its tracks, whatever has gone round the buffers', () => {
+  const scene = new THREE.Scene();
+  const tracks = new TireTracks(scene);
+  const positions = scene.children[0].geometry.getAttribute('position');
+  const tyres = [{ x: 0.7, z: -1.2 }, { x: -0.7, z: -1.2 }, { x: 0.7, z: 1.2 }, { x: -0.7, z: 1.2 }];
+  let here = [-8.8, 40.15], sent = 0;
+  const written = [];
+  for (let i = 0; i < 3000; i++) {
+    here = offsetPosition(here, 0.2, 0.2);
+    tracks.update(here, Math.PI / 4, 1, 4, 5, () => 5, 0.7, true, null, tyres);
+    if (positions.version === sent) continue;
+    sent = positions.version;
+    written.push(positions.updateRanges.length ? positions.updateRanges.reduce((sum, range) => sum + range.count, 0) : Infinity);
+    upload(positions);
+  }
+  // three rows of sixteen corners at most, and all of them only when the marks are measured from a nearer point
+  assert.ok(written.filter(count => count > 3 * 16 * 3).length <= Math.ceil(3000 * 0.2 / 256) + 1);
+  const marks = drawnMarks(scene);
+  // the tracks reach 56 m back from the car (a row goes with its front pair), straight behind the tyres, up to the tyres themselves
+  const back = Math.min(...marks.flatMap(mark => mark.corners.map(corner => corner.z)));
+  assert.ok(back < -54 && back > -56 - 2.4 - 0.4, `${back}`);
+  for (const [wheel, tyre] of tyres.entries()) {
+    const own = marks.filter(mark => mark.wheel === wheel), ends = own.flatMap(mark => mark.corners);
+    assert.ok(own.length > 100 && ends.every(corner => Math.abs(Math.abs(corner.x - tyre.x) - 0.13) < 2e-3 && Math.abs(corner.y - 0.02) < 1e-4));
+    assert.ok(Math.abs(Math.max(...ends.map(corner => corner.z)) - tyre.z) < 1e-3);
+    // each piece begins where the one before it ends
+    for (let i = 1; i < own.length; i++) assert.ok(own[i].corners[0].distanceTo(own[i - 1].corners[2]) < 1e-4 && own[i].corners[1].distanceTo(own[i - 1].corners[3]) < 1e-4);
+  }
 });
 
 test('front tyres leave their own marks, on a wider arc than the rear ones in a turn', () => {
@@ -1604,16 +1662,20 @@ test('front tyres leave their own marks, on a wider arc than the rear ones in a 
   const tracks = new TireTracks(scene);
   const centre = [-8.8, 40.15], radius = 12;
   // a left-hand circle: heading is the direction of travel, clockwise from north
+  const last = 40 * 0.04;
   for (let i = 0; i <= 40; i++) {
     const angle = i * 0.04;
     tracks.update(offsetPosition(centre, radius * Math.cos(angle), radius * Math.sin(angle)), -angle, 1, 4.4, 0, () => 0);
   }
-  assert.equal(scene.children.length, 4);
-  assert.ok(scene.children.every(mesh => mesh.visible && mesh.geometry.drawRange.count > 0));
+  const marks = drawnMarks(scene);
   // each wheel's marks keep their own distance from the centre: front ones further out than the rear ones on the same side
   const reach = wheel => {
-    const list = tracks.samples[wheel];
-    return list.reduce((sum, s) => sum + Math.hypot((s.position[0] - centre[0]) * 111319.49 * Math.cos(centre[1] * Math.PI / 180), (s.position[1] - centre[1]) * 111319.49), 0) / list.length;
+    const ends = marks.filter(mark => mark.wheel === wheel).flatMap(mark => mark.corners);
+    assert.ok(ends.length > 0);
+    return ends.reduce((sum, corner) => {
+      const east = -corner.x * Math.cos(-last) + corner.z * Math.sin(-last), north = corner.x * Math.sin(-last) + corner.z * Math.cos(-last);
+      return sum + Math.hypot(east + radius * Math.cos(last), north + radius * Math.sin(last));
+    }, 0) / ends.length;
   };
   assert.ok(reach(2) > reach(0) + 0.1 && reach(3) > reach(1) + 0.1, `${[0, 1, 2, 3].map(reach)}`);
 });
@@ -2717,15 +2779,16 @@ function fallScene(t, prepareObject = () => {}, map = {}, player = {}) {
     player.resolveShot, undefined, player.resolveTrain, player.spiderMotion, ...Array(6), player.hunterMotion);
   t.after(() => layer.onRemove());
   layer.fuse();
-  layer.onAdd({ groundAt: () => 0, waterLevelAt: () => null, pavedAt: () => true, surfaceAt: () => 'paved', triggerRepaint() {}, prepareObject, prepareTrafficBuffers() {}, ...map, shadowSun: () => ({ dir: [0, 1, 0], share: 0 }),
+  const stage = { groundAt: () => 0, waterLevelAt: () => null, pavedAt: () => true, surfaceAt: () => 'paved', triggerRepaint() {}, prepareObject, prepareTrafficBuffers() {}, ...map, shadowSun: () => ({ dir: [0, 1, 0], share: 0 }),
     getCenter: () => ({ lng: 0, lat: 0 }), getPitch: () => 40, getBearing: () => 0, getZoom: () => 19,
     project: map.project ?? (() => ({ x: -1, y: -1 })), viewSize: () => ({ width: 800, height: 600 }),
-    castMovingShadow: () => 0, sightRange: () => 2000, world: { raycastBuildings: () => null, roofAt: () => null, scorchTrees() {}, ...map.world } });
+    castMovingShadow: () => 0, sightRange: () => 2000, world: { raycastBuildings: () => null, roofAt: () => null, scorchTrees() {}, ...map.world } };
+  layer.onAdd(stage);
   const render = (ms = 0) => {
     now += ms;
     layer.render(null, { defaultProjectionData: { mainMatrix: new THREE.Matrix4().toArray() } });
   };
-  return { here, layer, render, vehicle };
+  return { here, layer, render, vehicle, stage };
 }
 
 test('traffic tyres follow a sloped deck in both directions, including parked cars', async t => {
@@ -2762,6 +2825,47 @@ test('traffic tyres follow a sloped deck in both directions, including parked ca
       assert.ok(Math.abs(gap) < 0.001, 'axle ' + tyre.axle + ' at heading ' + heading + ' gap ' + gap);
     }
   }
+});
+
+test('the ground under a standing car is looked up again only when the car moves or the ground changes', async t => {
+  const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js');
+  globalThis.self = globalThis;
+  globalThis.createImageBitmap = async () => ({ width: 1, height: 1 });
+  t.after(() => { delete globalThis.self; delete globalThis.createImageBitmap; });
+  t.mock.method(GLTFLoader.prototype, 'loadAsync', function (url) {
+    const data = readFileSync(new URL('../public' + url.slice(url.indexOf('/models/')), import.meta.url));
+    return this.parseAsync(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength), '');
+  });
+  const car = cars.find(c => c.path.endsWith('/chevy-taxi.glb'));
+  await loadCar(car, true);
+  const position = offsetPosition([0, 0], 0, 12);
+  let looks = 0, floor = 2, slope = 0;
+  const { layer, render, stage } = fallScene(t, undefined, { exaggeration: 1, groundRevision: 7, groundAt(p) {
+    const { east, north } = eastNorth(position, p);
+    if (Math.hypot(east, north) < 6) looks++;
+    return floor + slope * north;
+  } });
+  const place = (at, heading) => layer.setTargets([{ id: 'taxi', car, driver: '', position: at, heading, speed: 0, parked: true }]);
+  const frame = () => { looks = 0; render(20); return looks; };
+  place(position, 0);
+  await new Promise(resolve => setImmediate(resolve));
+  for (let i = 0; i < 100; i++) frame();
+  const root = layer.scene.children.find(group => group.children[0]?.userData.roadModel === car.path);
+  assert.ok(Math.abs(root.position.y - 2) < 0.01, 'it stands on the ground: ' + root.position.y);
+  assert.equal(frame(), 0, 'standing still it asks for nothing');
+
+  place(position, 0.4);
+  assert.ok(frame() >= 4, 'turned: its wheels are elsewhere');
+  assert.equal(frame(), 0);
+
+  // the road under it breaks: down it goes, and lies as the ground does there
+  floor = 1; slope = 0.1;
+  assert.equal(frame(), 0, 'nobody told of it yet');
+  stage.groundRevision++;
+  for (let i = 0; i < 100; i++) frame();
+  assert.ok(Math.abs(root.position.y - 1) < 0.01, 'it fell to the new ground: ' + root.position.y);
+  assert.ok(root.rotation.x < -0.05, 'nose up with the new slope: ' + root.rotation.x);
+  assert.equal(frame(), 0);
 });
 
 test('player tyres stay on a continuous grade at speed and still leave a drop', () => {
@@ -3954,6 +4058,7 @@ test('engine starts fly-in on the visible frame and resumes after pause without 
   const engine = Object.assign(Object.create(GameEngine.prototype), { feed: {},
     disposed: false, ready: true, last: 0, driving: true, paused: false,
     approachFrom: source, approachElapsed: 0, approachMs: 2200,
+    trafficNetwork: { beginFrame() {} }, sideAskedAt: [-8.8, 40.15], sharedTraffic: { settled: true }, combat: { syncExtraTargets() {} },
     distance: 19, pitch: 70, orbit: 12,
     vehicle: { position: [-8.8, 40.15], heading: 0 }, altitude: 25, car: { id: DINO_ID },
     renderVehicle: { position: [-8.8, 40.15], reset() {} },
@@ -4290,6 +4395,47 @@ test('a flight sweep draws newly revealed terrain immediately and staggers index
   group.position.x = 200;
   view(false);
   assert.equal(live.bytes, 0);
+});
+
+test('in a turn on the ground a new tile is cut at once and what is left over goes after the turn', async () => {
+  const { surfaceMetadata } = await import('../src/world3d/tiles/surfaceGeometry.ts');
+  const { SurfaceSelection } = await import('../src/world3d/map/surfaceCulling.ts');
+  const positions = new Float32Array(Array.from({ length: 8 }, (_, i) => i * 40).flatMap(x => [x,0,0, x+1,0,0, x,0,1]));
+  const source = Uint32Array.from({ length: 65536 * 3 }, (_, i) => i % 24);
+  const { cells } = surfaceMetadata(positions, new Float32Array(24), source);
+  const surfaces = Array.from({ length: 6 }, () => {
+    const geometry = new THREE.BufferGeometry().setIndex(new THREE.BufferAttribute(source, 1));
+    geometry.boundingBox = new THREE.Box3(new THREE.Vector3(), new THREE.Vector3(281,1,1));
+    geometry.userData.groundSpan = [0,0];
+    geometry.userData.selection = new SurfaceSelection(cells, source);
+    return geometry;
+  });
+  const group = new THREE.Group();
+  const world = Object.assign(Object.create(WorldTiles.prototype), {
+    frustum: new THREE.Frustum(), buildingBox: new THREE.Box3(), sceneScale: 1,
+    sweepFrustum: new THREE.Frustum(), sweepClip: new THREE.Matrix4(),
+    uniforms: { uExag: { value: 1 } }, tiles: new Map([['test', { group, buildings: [], surfaces, bytes: 0 }]]),
+  });
+  const clip = new THREE.Matrix4().makeScale(1/170, 1, 1);
+  const view = turning => world.cullBuildings(clip, new THREE.Vector3(), Infinity, false, turning);
+  const cellsIn = g => new Set(Array.from(g.index.array.subarray(0, g.drawRange.count), i => Math.floor(i / 3)));
+  view(true);
+  // 0 to 160 in view, 200 in the margin round it
+  assert.ok(surfaces.every(g => g.index.version === 1 && cellsIn(g).size === 6), 'cut on the frame it comes into view');
+  group.position.x = -90;
+  view(true);
+  assert.ok(surfaces.every(g => cellsIn(g).has(6)), 'a cell coming into view is there at once');
+  group.position.x = 40;
+  view(true);
+  assert.ok(surfaces.every(g => cellsIn(g).size === 5), 'a quarter of the list has gone out: written again');
+  const versions = surfaces.map(g => g.index.version);
+  group.position.x = 30;
+  view(true);
+  assert.deepEqual(surfaces.map(g => g.index.version), versions, 'a turn within the margin writes nothing');
+  view(false);
+  assert.equal(surfaces.filter((g, i) => g.index.version > versions[i]).length, 2, 'after it half a megabyte a frame is cut');
+  for (let i = 0; i < 2; i++) view(false);
+  assert.ok(surfaces.every(g => cellsIn(g).size === 4), 'until none holds more than the view');
 });
 
 test('building culling preserves shadows, terrain lift and pending uploads', async () => {
@@ -4893,6 +5039,19 @@ test('before a landing map only the tile underfoot is full; on it the full ring 
   assert.ok(share(picked, NEAR_DETAIL_M) < 1, 'the drive may not begin');
   assert.ok(world.carRing() >= NEAR_DETAIL_M, 'the map builds all the drive waits for');
   world.asked.clear();
+  // everything the map shows is in: the builders go on with the detail round the spot offered
+  world.update(focus, 0, true, undefined, false, undefined, undefined, 0, true);
+  assert.deepEqual([...world.asked.keys()].sort(), tilesAround(focus, world.carRing(), zoom).slice(1).map(({ key }) => key).sort());
+  assert.ok([...world.asked.values()].every(lite => !lite));
+  assert.equal(world.loadShare(focus, reach.lite, 0, () => false), 1, 'and the map does not wait for it');
+  // while a tile of the map has yet to be begun, it comes first
+  world.asked.clear();
+  const last = tilesAround(focus, reach.lite, zoom).at(-1), kept = world.tiles.get(last.key);
+  world.tiles.delete(last.key);
+  world.update(focus, 0, true, undefined, false, undefined, undefined, 0, true);
+  assert.equal([...world.asked.keys()][0], last.key);
+  world.tiles.set(last.key, kept);
+  world.asked.clear();
   const sw = offsetPosition(focus, -1300, -700), ne = offsetPosition(focus, 1300, 700);
   world.update(focus, 0, false, { west: sw[0], south: sw[1], east: ne[0], north: ne[1] }, false, picked);
   const ring = tilesAround(picked, world.carRing(), zoom).map(t => t.key);
@@ -5189,6 +5348,23 @@ assert.ok(span > 12000, 'far map edges are not silently clipped at 12 km');
 map.camera.state.pitch = 57;
 map.streamDestination = { at: destination, radius: 2800 };
 assert.equal(map.streamingCalm(), false, 'a transfer loads even if its original camera is paused mid-blend');
+});
+
+test('a map opened from a jet covers the ground below it, not a plane at the height of the jet', () => {
+  const focus = [-8.4681, 40.1467], jet = 430, valley = 40, hill = 90;
+  const camera = new MapCamera();
+  Object.assign(camera.state, { center: focus, zoom: 15.2, pitch: 0, bearing: 0, elevation: jet, width: 1536, height: 864 });
+  camera.update();
+  // The west has no tile yet: the ground under the middle of the map stands in for it.
+  const map = Object.assign(Object.create(ThreeMap.prototype), { camera, lastScreenBounds: null,
+    groundAt: ([lng]) => lng < focus[0] - 0.012 ? null : lng > focus[0] + 0.012 ? valley : hill });
+  const { west, south, east, north } = map.visibleGroundBounds();
+  const [left] = camera.unproject(0, 0, hill), [right, top] = camera.unproject(1536, 0, valley), [, bottom] = camera.unproject(1536, 864, valley);
+  for (const [seen, there] of [[west, left], [east, right], [south, bottom], [north, top]]) assert.ok(Math.abs(seen - there) < 1e-4, `${seen} for ${there}`);
+  assert.ok(west < camera.unproject(0, 0, jet)[0] - 0.002, 'the tiles along the edge of the screen belong to the map');
+  // On a hillside above the car the rectangle does not shrink.
+  map.groundAt = () => jet + 200;
+  assert.equal(map.visibleGroundBounds().west, camera.unproject(0, 0, jet)[0]);
 });
 
 test('transfer readiness waits for destination uploads and their GPU fence, independently of distant map meshes', () => {
@@ -10004,6 +10180,7 @@ test('a relocated start keeps the map still until ready or the active wait expir
       let ready = false, moves = 0, cleared = 0;
       const game = Object.assign(Object.create(GameEngine.prototype), {
         driving: true, paused: false, approachWait: 100, approachMs: 2200, approachElapsed: 0,
+        trafficNetwork: { beginFrame() {} }, sideAskedAt: position, sharedTraffic: { settled: true }, combat: { syncExtraTargets() {} },
         approachFrom: { center: position, zoom: 15, pitch: 0, bearing: 0, elevation: 70 },
         distance: cameraConfig.distance, pitch: cameraConfig.pitch, orbit: 0,
         renderVehicle: { position, reset() {} }, vehicle: { position, heading: 0 },

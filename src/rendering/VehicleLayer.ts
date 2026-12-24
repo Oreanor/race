@@ -58,7 +58,7 @@ import { loadCarDecals, loadCarInsignia, loadCarPaint, loadCarStance, onCarDecal
 import { carStance } from './vehicleLayer/carStance.ts';
 import { garagePaint, type GaragePaint } from './vehicleLayer/garagePaint.ts';
 import { setTones } from './vehicleLayer/savedTones.ts';
-import { decalsByDefault } from './vehicleLayer/bodyPaint.ts';
+import { decalsByDefault, paintWeight } from './vehicleLayer/bodyPaint.ts';
 import { buildFighter, buildFighterShadow, FIGHTER_HARDPOINTS, fighterJets, FIGHTER_SHADOW_LENGTH, FIGHTER_SHADOW_WIDTH, placeFighterRollPivot, setFighterGear, updateFighterJets, updateFighterRockets } from './vehicleLayer/fighterModel.ts';
 import { mountTimeMachineJets, timeMachineFlames, updateTimeMachineJets } from './vehicleLayer/timeMachineJets.ts';
 import { exhaustOf } from './vehicleLayer/carFinishes.ts';
@@ -98,6 +98,7 @@ import {
   NearCarBudget,
   retryFailedModel,
   onNearModel,
+  paintSample,
   sculptureOf,
   setCarLodScale,
 } from './vehicleLayer/carModel.ts';
@@ -267,6 +268,10 @@ type TargetState = TargetVehicle & {
   looseParts?: WreckPiece[];
   detachedWreck?: boolean;
   axles?: CarAxles;
+  /** where it was found at rest on dry ground (settleTarget) */
+  rest?: Stand;
+  /** how it lies on the road where it stands (trafficPose) */
+  lie?: Stand & { heading: number; axles: CarAxles | undefined; pose: ReturnType<typeof roadCarPose> };
   /** the ground under it (m), its own: a bot under a bridge stays under it */
   altitude: number | null;
   /** knocked flying (by the dragon's tail): its speed over the ground (m/s east, north), up, since when, for how long (s) */
@@ -298,6 +303,12 @@ type TargetState = TargetVehicle & {
   guard?: MechShield;
   guardBubble?: ShieldBubble;
 };
+
+/**
+ * Where a car stood when the ground under it was looked up. Three cars in four stand, parked or at the
+ * lights, and are not looked up again until they move or the ground itself changes (ThreeMap.groundRevision).
+ */
+type Stand = { lng: number; lat: number; altitude: number | null; ground: number };
 
 /** Keep the boss alive for the mission, but out of hit tests until its health bar appears. */
 function canBeHit(target: TargetState) {
@@ -425,7 +436,7 @@ const WORM_FIREBALL: ShouldersPart = { ...LIZARD_ROCKETS, id: 'worm-fireball', d
 /** The sight on the ground where the worm would come up: a ring and four ticks, seen through houses. */
 function buildEmergeRing() {
   const group = new THREE.Group();
-  const material = new THREE.MeshBasicMaterial({ color: '#ffb02e', transparent: true, opacity: 0.9, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
+  const material = new THREE.MeshBasicMaterial({ color: '#ffb02e', transparent: true, opacity: 0.9, depthTest: false, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true });
   const ring = new THREE.Mesh(new THREE.RingGeometry(WORM_RADIUS * 1.35, WORM_RADIUS * 1.55, 48).rotateX(-Math.PI / 2), material);
   group.add(ring);
   for (let k = 0; k < 4; k++) {
@@ -613,9 +624,34 @@ export function vehicleLayer(
     // model while this one's textures are still uploading.
     warmKept.push(group);
     const traffic = new Set(far.map(car => car.id));
-    const later = new Set([...near.slice(needed), ...far].map(car => car.id));
     warmed.done = 0;
-    warmed.total = Math.min(needed, near.length) + later.size + 3 * SET_WEIGHT + FIGHTER_KINDS * FIGHTER_WEIGHT;
+    warmed.total = 2 * near.length + far.length + 3 * SET_WEIGHT + FIGHTER_KINDS * FIGHTER_WEIGHT;
+    /**
+     * The bodies' paints, each a shader of its own that takes the driver on Windows seconds. All of
+     * them at once, when the models were in, took every core for half a minute, and the drive waited
+     * for just that. They need no model: from the first moment some at a time, beside everything else,
+     * the longest right after the car we drive, so that none of those is what is waited for at the end.
+     */
+    async function linkPaints() {
+      const [own, ...rest] = near, side = Math.max(2, Math.min(8, Math.round((navigator.hardwareConcurrency || 8) / 2)));
+      const queue = [own, ...rest.sort((a, b) => paintWeight(b.path) - paintWeight(a.path))];
+      await Promise.all(Array.from({ length: side }, async () => {
+        for (let car = queue.shift(); car && !disposed; car = queue.shift()) {
+          await nextAssetFrame();
+          const sample = disposed ? null : paintSample(car.path);
+          if (sample) {
+            hazeObject(sample);
+            group.add(sample);
+            await startup.run(car.name, 'gpu', () => {
+              const controller = new AbortController();
+              return modelDeadline(map.prepareObject(sample, controller.signal), () => controller.abort());
+            });
+          }
+          warmed.done++;
+        }
+      }));
+    }
+    const paints = linkPaints().catch(error => console.warn('Vehicle preloading', error));
     async function warm(car: Car, distant: boolean) {
       await nextAssetFrame();
       if (disposed) return;
@@ -690,38 +726,49 @@ export function vehicleLayer(
     }
     let packing: Promise<void> | undefined;
 
-    // The loader waits for every vehicle: the selected car and the garage first (the carousel),
-    // then the shop (leafed through in the menu) and the traffic with its middle and far models.
+    // The drive waits for every vehicle: the car we drive and the garage first, then the shop and
+    // the traffic, whose far models come in beside the garage.
     // Left to the first seconds of driving, the traffic's ~50 files and ~30 shaders froze a frame
     // for up to a second and held the street at 37-50 fps for ~15 s.
     // The bots' shaders link beside all of it: left to the end, one kind after another, they
     // alone took ten seconds more.
     const fighters = prepareFighters().catch(error => console.warn('Vehicle preloading', error));
-    for (const car of near.slice(0, needed)) {
-      if (disposed) return;
-      await warm(car, false);
-      warmed.done++;
-    }
     // One after another the rest took ~1 s a car (fetch, parse, wheels, then the shaders):
     // ~13 s past the street. Their files come in side by side, a few at a time; only the
     // copies and the shaders stay on the queue below.
-    const files: [Car, { near?: boolean; lower?: boolean }][] = [];
-    const lower = new Set(far.map(car => car.id));
-    for (const car of near.slice(needed)) files.push([car, { near: true, lower: lower.delete(car.id) }]);
-    for (const car of far) if (lower.has(car.id)) files.push([car, { lower: true }]);
-    const fetching = Array.from({ length: 4 }, async () => {
-      for (let next = files.shift(); next && !disposed; next = files.shift()) {
-        await fetchCarModels(...next);
+    async function fetchAll(cars: readonly Car[], levels: { near?: boolean; lower?: boolean }) {
+      const queue = [...cars];
+      await Promise.all(Array.from({ length: 4 }, async () => {
+        for (let car = queue.shift(); car && !disposed; car = queue.shift()) {
+          await fetchCarModels(car, levels);
+          warmed.done++;
+        }
+      }));
+    }
+    async function inTurn(cars: readonly Car[]) {
+      for (const car of cars) {
+        if (disposed) return;
+        await warm(car, false);
         warmed.done++;
       }
-    });
-    await Promise.all(fetching);
-    // A set at a time: their shaders already link side by side within one, and all the sets at
-    // once took every core from the streets being built and from the map the player moves.
-    for (const [cars, level] of [[near.slice(needed), 'near'], [far, 'far'], [far, 'mid']] as const) {
+    }
+    async function asSet(cars: readonly Car[], level: 'near' | 'mid' | 'far') {
       await warmSet(cars, level);
       warmed.done += SET_WEIGHT;
     }
+    await inTurn(near.slice(0, 1));
+    // The far models come right after the car we drive. Packing them into one (farCars) is some four
+    // seconds of waiting for frames, not of work: left to the end, it held up the drive for as long.
+    const lower = fetchAll(far, { lower: true });
+    const distant = Promise.all([lower, paints]).then(() => asSet(far, 'far'));
+    await inTurn(near.slice(1, needed));
+    await lower;
+    await fetchAll(near.slice(needed), { near: true });
+    // A set at a time: their shaders already link side by side within one, and all the sets at
+    // once took every core from the streets being built and from the map the player moves.
+    await distant;
+    await asSet(near.slice(needed), 'near');
+    await asSet(far, 'mid');
     await packing;
     await fighters;
     warmed.done = warmed.total;
@@ -756,8 +803,13 @@ export function vehicleLayer(
       if (body && !await (body === 'policeCopter' ? loadPoliceCopter() : loadSculptureParts(body)).catch(() => null)) continue;
       await nextAssetFrame();
       if (disposed) return;
-      linking.push(link(build(), body).catch(error => console.warn('Vehicle preloading', error))
+      const model = build();
+      linking.push(link(model, body).catch(error => console.warn('Vehicle preloading', error))
         .then(() => { warmed.done += FIGHTER_WEIGHT; }));
+      // The outline its shadow is drawn from, too: robots of a kind share their shapes, and the first
+      // of each to come near held a frame for 15-45 ms.
+      const outline = prepareSilhouette(model, 4);
+      while (!disposed && !outline()) await nextAssetFrame();
     }
     beastSamples = null;
     await Promise.all(linking);
@@ -1132,15 +1184,6 @@ export function vehicleLayer(
   raceFinish.frustumCulled = false;
   scene.add(raceFinish);
   let raceFinishGoal: Position | null = null;
-  const tracerPositions = new Float32Array(12);
-  const tracerGeometry = new THREE.BufferGeometry();
-  tracerGeometry.setAttribute('position', new THREE.BufferAttribute(tracerPositions, 3).setUsage(THREE.DynamicDrawUsage));
-  tracerGeometry.setDrawRange(0, 0);
-  const tracerMaterial = new THREE.LineBasicMaterial({ color: 0xffd074, transparent: true, opacity: 1, depthWrite: false });
-  const tracer = new THREE.LineSegments(tracerGeometry, tracerMaterial);
-  tracer.frustumCulled = false;
-  tracer.visible = false;
-  scene.add(tracer);
   const cable = new WinchCable();
   scene.add(cable.root);
   let cableTo: Parameters<VehicleSceneLayer['setCable']>[0] = null;
@@ -1214,7 +1257,6 @@ export function vehicleLayer(
   /** The roof gun and police water cannon fire independently of the primary weapon. */
   let roofGunHeld = false;
   let lastSecondaryShot = -Infinity;
-  let tracerUntil = 0;
   let playerFlashUntil = 0;
   let playerFlashing = false;
   // the mech's shield: RMB held, a bubble round the vehicle sized to it when it goes up
@@ -1648,6 +1690,19 @@ export function vehicleLayer(
     return target.altitude == null ? 0 : target.altitude - height();
   }
 
+  function stands(at: Stand, { position, altitude }: TargetState) {
+    return at.lng === position[0] && at.lat === position[1] && at.altitude === altitude && at.ground === map.groundRevision;
+  }
+
+  function standAt(at: Stand, { position, altitude }: TargetState) {
+    at.lng = position[0];
+    at.lat = position[1];
+    at.altitude = altitude;
+    at.ground = map.groundRevision;
+  }
+
+  const wheelAt: Position = [0, 0];
+
   /** Traffic keeps its centre altitude for physics and bridge selection.
    * Fit the visible car to that same level of the road. */
   function trafficPose(target: TargetState) {
@@ -1656,13 +1711,21 @@ export function vehicleLayer(
     if (!target.axles && showsNear(target.root)) {
       target.axles = carAxles(target.car.length, wheelSpots(target.root));
     }
+    const lie = target.lie ??= { lng: NaN, lat: NaN, altitude: null, ground: NaN, heading: NaN, axles: undefined, pose: null };
+    if (stands(lie, target) && lie.heading === heading && lie.axles === target.axles) return lie.pose;
+    standAt(lie, target);
+    lie.heading = heading;
+    lie.axles = target.axles;
     const axles = target.axles ?? carAxles(target.car.length);
     const { front, rear, track } = axles;
     const sin = Math.sin(heading), cos = Math.cos(heading);
-    const sample = (along: number, side: number) => map.groundAt(
-      offsetPosition(position, along * sin + side * cos, along * cos - side * sin), altitude);
-    return roadCarPose(altitude, axles, sample(front, -track), sample(front, track),
-      sample(-rear, -track), sample(-rear, track));
+    return lie.pose = roadCarPose(altitude, axles, roadUnder(position, altitude, sin, cos, front, -track), roadUnder(position, altitude, sin, cos, front, track),
+      roadUnder(position, altitude, sin, cos, -rear, -track), roadUnder(position, altitude, sin, cos, -rear, track));
+  }
+
+  /** The road at a wheel `along` and `side` metres from the middle of a car. */
+  function roadUnder(middle: Position, altitude: number, sin: number, cos: number, along: number, side: number) {
+    return map.groundAt(offsetPosition(middle, along * sin + side * cos, along * cos - side * sin, wheelAt), altitude);
   }
 
   function burstExplosion(target: TargetState, here: Position, now: number, size: number) {
@@ -2796,9 +2859,9 @@ export function vehicleLayer(
     }
   }
 
-  function scenePoint(here: Position, point: Position, heading: number, up: number) {
+  function scenePoint(here: Position, point: Position, heading: number, up: number, out = new THREE.Vector3()) {
     const offset = eastNorth(here, point);
-    return new THREE.Vector3(
+    return out.set(
       offset.north * Math.sin(heading) - offset.east * Math.cos(heading),
       up,
       offset.north * Math.cos(heading) + offset.east * Math.sin(heading),
@@ -2870,27 +2933,33 @@ export function vehicleLayer(
     return out;
   }
 
+  /** The back of a car at `at` under a foot at `point`, or null: the foot is beside it, or on another storey. */
+  function carBack(point: Position, altitude: number, at: Position, base: number | null, heading: number, car: Car, model?: THREE.Object3D, crushed = false) {
+    if (base == null || altitude < base - 0.6 || altitude > base + 5) return null;
+    const { east, north } = eastNorth(at, point);
+    const sin = Math.sin(heading), cos = Math.cos(heading);
+    const width = (model?.userData.width as number | undefined) ?? vehicleWidth(car.length);
+    const height = crushed ? 0.72 : Math.min(3, (model?.userData.height as number | undefined) ?? 1.55);
+    const rise = carStepRise(east * sin + north * cos, east * cos - north * sin, car.length, width, height);
+    return rise > 0.03 ? base + rise : null;
+  }
+
   function lizardCarSupport(point: Position, altitude: number) {
     let top: number | null = null;
-    const sample = (at: Position, base: number | null, heading: number, car: Car, model?: THREE.Object3D, crushed = false) => {
-      if (base == null || altitude < base - 0.6 || altitude > base + 5) return;
-      const { east, north } = eastNorth(at, point);
-      const sin = Math.sin(heading), cos = Math.cos(heading);
-      const width = (model?.userData.width as number | undefined) ?? vehicleWidth(car.length);
-      const height = crushed ? 0.72 : Math.min(3, (model?.userData.height as number | undefined) ?? 1.55);
-      const rise = carStepRise(east * sin + north * cos, east * cos - north * sin, car.length, width, height);
-      if (rise > 0.03) top = Math.max(top ?? -Infinity, base + rise);
-    };
+    // (every foot asks about every car: most are told off by their latitude alone)
+    const reach = 4.01 / METERS_PER_DEGREE;
     for (const target of targets.values()) {
-      if (!isLowRoadCar(target.car) || target.destroyed && !target.crushed || target.waterSink != null || carried?.id === target.id
-        || metersBetween(point, target.position) > 4) continue;
-      sample(target.position, target.altitude ?? map.groundAt(target.position, altitude), target.heading,
+      if (Math.abs(target.position[1] - point[1]) > reach || !isLowRoadCar(target.car) || target.destroyed && !target.crushed
+        || target.waterSink != null || carried?.id === target.id || metersBetween(point, target.position) > 4) continue;
+      const back = carBack(point, altitude, target.position, target.altitude ?? map.groundAt(target.position, altitude), target.heading,
         target.car, target.root.children[0], target.crushed);
+      if (back != null) top = Math.max(top ?? -Infinity, back);
     }
     for (const remote of remotes.values()) {
       const { spec } = remote;
-      if (isLowRoadCar(spec.car) && metersBetween(point, spec.position) <= 4)
-        sample(spec.position, spec.altitude, spec.heading, spec.car, remote.body.children[0]);
+      if (!isLowRoadCar(spec.car) || metersBetween(point, spec.position) > 4) continue;
+      const back = carBack(point, altitude, spec.position, spec.altitude, spec.heading, spec.car, remote.body.children[0]);
+      if (back != null) top = Math.max(top ?? -Infinity, back);
     }
     return top;
   }
@@ -2929,13 +2998,13 @@ export function vehicleLayer(
   /** Past this (m) a car's shadow is cast by its middle model. */
   const LIGHTER_SHADOW = 30;
   const silhouetteReach = (size: number) => 105 * Math.max(1, size);
-  const STRAIGHT_DOWN: [number, number, number] = [0, 1, 0];
+  const STRAIGHT_DOWN: readonly [number, number, number] = [0, 1, 0];
   /** A low sun's silhouette is drawn no longer than this (the sine of its height): six times as long as the body is tall. */
   const LOWEST_LIGHT = 0.17;
   /** The receiver last found for a shadow, kept while its body has not moved (a parked car casts its rays once). */
   const shadowRays = new WeakMap<THREE.Mesh, { key: string; receiver: ShadowReceiver | null }>();
   /** The lie of the ground round a point: east, up, north. Level where it breaks off (a kerb wall, a deck's edge). */
-  function groundNormal(at: Position, altitude: number, reach: number): [number, number, number] {
+  function groundNormal(at: Position, altitude: number, reach: number): readonly [number, number, number] {
     const height = (east: number, north: number) => map.groundAt(offsetPosition(at, east, north), altitude) ?? altitude;
     const east = (height(reach, 0) - height(-reach, 0)) / (2 * reach), north = (height(0, reach) - height(0, -reach)) / (2 * reach);
     const steep = Math.hypot(east, north);
@@ -2984,10 +3053,17 @@ export function vehicleLayer(
       layShadow(shadow, offset.x, offset.y - lift, offset.z, yaw, lift, weight, mark);
       return;
     }
+    layOutline(shadow, root, at, altitude, heading, tilt, offset, yaw, size, high, animated, sunlit ? sun.dir : null, onWall, ground, weight);
+  }
+
+  /** The body's own outline on what is under it: down the sun's rays, or straight down without them. */
+  function layOutline(shadow: THREE.Mesh, root: THREE.Group, at: Position, altitude: number, heading: number, tilt: number,
+    offset: THREE.Vector3, yaw: number, size: number, high: number, animated: boolean,
+    sunlit: readonly [number, number, number] | null, onWall: boolean, ground: number | null, weight: number) {
     let light = STRAIGHT_DOWN;
     if (sunlit) {
-      const [x, y, z] = sun.dir, flat = Math.sqrt(1 - LOWEST_LIGHT ** 2) / Math.max(1e-6, Math.hypot(x, z));
-      light = y >= LOWEST_LIGHT ? sun.dir : [x * flat, LOWEST_LIGHT, z * flat];
+      const [x, y, z] = sunlit, flat = Math.sqrt(1 - LOWEST_LIGHT ** 2) / Math.max(1e-6, Math.hypot(x, z));
+      light = y >= LOWEST_LIGHT ? sunlit : [x * flat, LOWEST_LIGHT, z * flat];
     }
     // the same pose under the same light finds the same receiver: skip the rays (~0.3 m, 0.6°)
     const key = `${Math.round(at[0] * 3e5)},${Math.round(at[1] * 3e5)},${Math.round(altitude * 4)},${Math.round(heading * 100)},`
@@ -3675,34 +3751,10 @@ export function vehicleLayer(
             laserScorches.push(scorch);
           }
         }
-        const startPoint = scenePoint(here, muzzle, heading, gunUp);
-        const endPoint = scenePoint(here, end, heading, hitUp);
-        const bulletLength = Math.min(2.2, Math.max(0.65, bestT * 0.12));
-        const dashCount = laser ? 0 : Math.random() < 0.55 ? 1 : 2;
-        for (let dash = 0; dash < dashCount; dash++) {
-          const along = Math.min(bestT * 0.72, 5 + dash * 6 + Math.random() * 2);
-          const from = new THREE.Vector3(
-            startPoint.x + (endPoint.x - startPoint.x) * (along / Math.max(bestT, 1)),
-            startPoint.y + (endPoint.y - startPoint.y) * (along / Math.max(bestT, 1)),
-            startPoint.z + (endPoint.z - startPoint.z) * (along / Math.max(bestT, 1)),
-          );
-          const to = new THREE.Vector3(
-            startPoint.x + (endPoint.x - startPoint.x) * ((along + bulletLength) / Math.max(bestT, 1)),
-            startPoint.y + (endPoint.y - startPoint.y) * ((along + bulletLength) / Math.max(bestT, 1)),
-            startPoint.z + (endPoint.z - startPoint.z) * ((along + bulletLength) / Math.max(bestT, 1)),
-          );
-          tracerPositions.set([from.x, from.y, from.z, to.x, to.y, to.z], dash * 6);
-        }
-        (tracerGeometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
-        tracerGeometry.computeBoundingSphere();
-        tracerGeometry.setDrawRange(0, dashCount * 2);
-        tracer.visible = true;
-        tracerUntil = now + 90;
         if (!laser) {
           fx.muzzle(here, muzzleAt, shotDir, now);
           fx.tracer(here, muzzleAt, hitAt, now);
         }
-        tracer.visible = false;
         // a shot takes the coins it passes
         shotCoinHandler(
           offsetPosition(here, gunEast, gunNorth) as Position,
@@ -5863,7 +5915,7 @@ export function vehicleLayer(
     const puff = puffs[cursor % puffs.length];
     cursor += 1;
     puff.active = true;
-    puff.place = offsetPosition(vehicle.position, -x * Math.cos(heading) + z * Math.sin(heading), x * Math.sin(heading) + z * Math.cos(heading));
+    offsetPosition(vehicle.position, -x * Math.cos(heading) + z * Math.sin(heading), x * Math.sin(heading) + z * Math.cos(heading), puff.place);
     if (stacks) {
       // only rise — motion leaves the plume behind
       puff.east = (Math.random() - 0.5) * 0.08;
@@ -6202,6 +6254,655 @@ export function vehicleLayer(
       installCarModel(fallbackCar(next.color));
       if (announce) status(t('car.fallback'));
     });
+  }
+
+  // The parts of a frame (see render) that go through every car, coin and puff, each in a function of
+  // its own. In one piece with the rest the frame was longer than V8 optimises at all (60 KB of
+  // bytecode): it ran as plain code for good, and each number on the way was a piece of garbage.
+
+  /** A car in the air comes down to the ground, one on the water goes under. */
+  function settleTarget(target: TargetState, now: number, dt: number) {
+    target.guard?.tick(now, dt);
+    if (target.ufo || target.fighter || target.battle || target.city || carried?.id === target.id) return;
+    if (target.car.id === POLICE_COPTER_ID) return; // pad or flight controller supplies altitude
+    if (target.waterSink != null) {
+      const depth = drownDepth(target.car.id, isLorry(target.car));
+      target.altitude = Math.max(target.waterSink - depth, (target.altitude ?? target.waterSink) - dt * Math.max(2, depth * 0.45));
+      return;
+    }
+    if (target.destroyed || target.altitude == null) return;
+    if (target.rest && !target.fallVelocity && stands(target.rest, target)) return;
+    const from = target.altitude, ground = map.groundAt(target.position, from);
+    const fall = fallingVehicle(from, target.fallVelocity, ground, dt);
+    target.altitude = fall.altitude;
+    target.fallVelocity = fall.velocity;
+    const water = map.waterLevelAt(target.position);
+    if (water != null && ground != null && ground <= water + 0.15 && target.altitude <= water + 0.15) {
+      // A water landing is a sunken wreck, without an explosion or shot coins.
+      target.waterSink = water;
+      releaseSurface(target);
+      target.destroyed = true;
+      target.hp = 0;
+      target.deathPhase = 'wreck';
+      target.wreckRestY = 0;
+      target.root.traverse(child => { if (child.userData.beacon) child.visible = false; });
+    } else if (ground === from && !target.fallVelocity) {
+      standAt(target.rest ??= { lng: 0, lat: 0, altitude: null, ground: 0 }, target);
+    }
+  }
+
+  /** The bolts of a laser on their way. */
+  function drawLaserPulses(pulses: ReturnType<typeof createLaserPulses>, now: number, here: Position, heading: number, carAlt: number) {
+    pulses.forEach(({ group, pulse }, i) => {
+      group.visible = false;
+      if (!pulse) return;
+      const progress = (now - pulse.firedAt) / LASER_PULSE_TRAVEL_MS;
+      if (progress >= 1) return;
+      const from = scenePoint(here, pulse.from.position, heading, pulse.from.altitude - carAlt);
+      const span = scenePoint(here, pulse.to.position, heading, pulse.to.altitude - carAlt).sub(from);
+      const distance = span.length();
+      if (distance < 0.05) return;
+      const length = Math.min(LASER_PULSE_LENGTH, distance);
+      const direction = span.divideScalar(distance);
+      group.position.copy(from).addScaledVector(direction, (distance - length) * progress);
+      group.quaternion.setFromUnitVectors(upAxis, direction);
+      const w = (pulse.width ?? 1) * (1 + 0.25 * Math.sin(now * 0.05 + i * 2));
+      group.scale.set(w, length, w);
+      group.visible = true;
+    });
+  }
+
+  /** where the car being drawn stands in the scene: one point for all of them, one after another */
+  const targetAt = new THREE.Vector3();
+
+  function drawTarget(target: TargetState, now: number, dt: number, gaitDt: number, here: Position, heading: number, carAlt: number) {
+    if (target.headlights) target.headlights.visible = false;
+    if (target.deathPhase === 'shattered') {
+      target.root.visible = target.shadow.visible = false;
+      if (target.webLine) target.webLine.visible = false;
+      return;
+    }
+    // Restore last frame's draw cull before posing this frame's models.
+    if (target.root.userData.farCulled) { target.root.userData.farCulled = false; target.root.visible = true; }
+    if (target.laserPulses) drawLaserPulses(target.laserPulses, now, here, heading, carAlt);
+    const web = !target.destroyed && target.city?.web;
+    if (web) {
+      if (!target.webLine) {
+        const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(6), 3));
+        const material = new THREE.LineBasicMaterial({ color: '#edfaff', transparent: true, opacity: 0.94 });
+        target.webLine = new THREE.Line(geometry, material);
+        target.webLine.frustumCulled = false;
+        scene.add(target.webLine);
+      }
+      const strand = target.webLine.geometry.attributes.position;
+      const start = scenePoint(here, target.position, heading, targetLift(target) + 2.7);
+      const end = scenePoint(here, web.point, heading, web.altitude - carAlt);
+      strand.setXYZ(0, start.x, start.y, start.z);
+      strand.setXYZ(1, end.x, end.y, end.z);
+      strand.needsUpdate = true;
+      target.webLine.visible = true;
+    } else if (target.webLine) target.webLine.visible = false;
+    // held by the hauler: where it is put, not on its own ground
+    const held = carried && carried.id === target.id && !target.destroyed ? carried : null;
+    const offset = held ? scenePoint(here, held.position, heading, held.up, targetAt) : scenePoint(here, target.position, heading, targetLift(target), targetAt);
+    if (target.fighter) {
+      const age = target.destroyed ? (now - target.explodedAt) / 1000 : 0;
+      const dive = 1 - Math.exp(-age * 1.2);
+      const pitch = THREE.MathUtils.lerp(target.fighter.pitch, -0.66, dive);
+      const roll = THREE.MathUtils.lerp(target.fighter.roll, target.fallRoll ?? 0, dive);
+      if (target.destroyed) {
+        const speed = target.speed ?? 75;
+        const distance = speed * (1 - Math.exp(-age * 0.34)) / 0.34;
+        const at = offsetPosition(target.position, Math.sin(target.heading) * distance, Math.cos(target.heading) * distance);
+        const altitude = target.fighter.altitude - 17 * age ** 2;
+        const road = map.groundAt(at, altitude) ?? 0;
+        const roof = roofAt(at, altitude + 8);
+        const floor = Math.max(road, roof ?? -Infinity);
+        offset.copy(scenePoint(here, at, heading, altitude - carAlt));
+        map.castMovingShadow(target.root, Math.max(0, altitude - floor));
+        if (altitude <= floor + 3.5 * dive) {
+          jetDebris.burst(at, Math.max(floor, altitude), target.heading, speed * Math.exp(-age * 0.34),
+            undefined, target.root.children[0], pitch, roll, floor);
+          const o = eastNorth(here, at);
+          fx.altitude = carAlt;
+          fx.explosion(here, { e: o.east, n: o.north, u: floor - carAlt + 1.2 }, 3.2, now, true, false);
+          target.deathPhase = 'shattered';
+          target.root.visible = target.shadow.visible = false;
+          return;
+        }
+      }
+      target.root.position.copy(offset);
+      target.root.rotation.set(-pitch, heading - target.heading, roll, 'YXZ');
+      placeFighterRollPivot(target.root);
+      target.root.visible = target.loaded;
+      const gear = fighterGear(target.root);
+      if (gear?.visible) setFighterGear(gear, 0);
+      target.shadow.visible = false;
+      if (!target.destroyed && target.loaded) {
+        layBodyShadow(target.shadow, target.root, target.position, target.altitude ?? carAlt, target.heading, target.fighter.pitch, offset, heading - target.heading, 1, 90, false, target.root.rotation);
+      }
+      if (target.fadeMats) { endFade(target.fadeMats); target.fadeMats = null; }
+      updateFighterJets(target.root.children[0], target.destroyed ? 0 : 0.72);
+      tintTarget(target, now < target.flashUntil || (target.destroyed && age < 0.12));
+      return;
+    }
+    if (target.ufo && target.ufoModel) {
+      const pose = target.ufo, model = target.ufoModel;
+      target.root.position.copy(offset);
+      const age = Math.max(0, now - target.explodedAt);
+      model.update(now, pose.ground - pose.altitude, target.destroyed ? 'hover' : pose.phase, true, carried != null);
+      if (target.destroyed) {
+        const progress = Math.min(1, age / UFO_BLASTS[UFO_BLASTS.length - 1].ms);
+        const tilt = 0.58 * progress;
+        const phase = age * (0.008 + 0.005 * progress);
+        model.hull.rotation.set(tilt * Math.cos(phase), model.hull.rotation.y + age * 0.0025, tilt * Math.sin(phase), 'YXZ');
+        while (target.blastsLeft > 0) {
+          const blast = UFO_BLASTS[UFO_BLASTS.length - target.blastsLeft];
+          if (!blast || age < blast.ms) break;
+          target.blastsLeft--;
+          const position = offsetPosition(pose.position, blast.e, blast.n);
+          const delta = eastNorth(here, position);
+          const altitude = pose.altitude + blast.u;
+          fx.altitude = carAlt;
+          fx.explosion(here, { e: delta.east, n: delta.north, u: altitude - carAlt }, blast.size, now, true, false);
+          shotHandler('rocket', position);
+          if (target.blastsLeft === 0) fx.sphericalShockwave(position, altitude, 155, now);
+        }
+      }
+      // its cloak: flickering out under the field's interference, then nothing (not even a shadow)
+      const visible = (!target.destroyed || target.blastsLeft > 0) && (target.destroyed || pose.shown !== false);
+      model.setGlitch(target.destroyed ? 0 : pose.glitch ?? 0, now);
+      model.hull.visible = visible;
+      if (!visible) model.beam.visible = false;
+      const lift = pose.altitude - pose.ground;
+      const shade = visible ? 1 - map.castMovingShadow(model.hull, lift) : 0;
+      if (shade > 0.05) layShadow(target.shadow, offset.x, pose.ground - carAlt, offset.z, 0, lift, shade);
+      else target.shadow.visible = false;
+      tintTarget(target, target.destroyed || now < target.flashUntil);
+      renderLightning(model, target.destroyed ? [] : pose.lightning, here, heading, carAlt, offset, now);
+      return;
+    }
+    carDetail(target.root, offset.length(), nearCars);
+    if (!target.destroyed && !target.parked && showsNear(target.root)) rollWheels(target.root, target.speed ?? 0, target.heading, dt);
+    // The depth pass draws a solid body even at zero opacity. Fade the ground
+    // decal with the car, then switch to its full shadow once it is opaque.
+    if (target.fadeMats && !target.destroyed && !held && !target.city?.worm?.under && SILHOUETTE_SIZE[target.car.id] == null) {
+      layShadow(target.shadow, offset.x, offset.y, offset.z, heading - target.heading, 0, 1, target.root.rotation);
+    } else target.shadow.visible = false;
+    // on the hook, in the beam, or a wreck: the sun shades it as anything else
+    if (target.loaded && target.root.visible && (held || target.destroyed && target.deathPhase !== 'debris')) {
+      const at = held ? carAlt + held.up : 0;
+      map.castMovingShadow(target.root, held ? Math.max(0, at - (map.groundAt(held.position, at) ?? at)) : 0);
+    }
+    // fade in once the model is in and it stands on its own ground; a wreck is just there
+    if (target.fadeMats && (target.destroyed || held)) { endFade(target.fadeMats); target.fadeMats = null; }
+    if (!target.destroyed && !held) {
+      let k = target.loaded ? 1 : 0;
+      if (target.fadeMats) {
+        if (target.shownAt == null && target.altitude != null) target.shownAt = now;
+        k = target.shownAt == null ? 0 : Math.min(1, (now - target.shownAt) / FADE_IN_MS);
+        if (k >= 1) { endFade(target.fadeMats); target.fadeMats = null; } else stepFade(target.fadeMats, k);
+      }
+      (target.shadow.material as THREE.MeshBasicMaterial).opacity *= k;
+      if (k <= 0) target.shadow.visible = false;
+    }
+    if (target.destroyed) {
+      const age = now - target.explodedAt;
+      const dino = target.car.id === DINO_ID;
+      if (target.deathPhase === 'debris') {
+        target.root.position.copy(offset);
+        target.root.rotation.set(0, heading - target.heading, 0, 'YXZ');
+        return;
+      }
+      if (target.dragonDeath) {
+        const death = target.dragonDeath;
+        const { clearance, travel, impact, farewell, burst } = death.step(gaitDt);
+        const drift = target.wreckMotion;
+        if (travel && drift) {
+          target.position = offsetPosition(drift.origin, travel * drift.east, travel * drift.north);
+          offset.copy(scenePoint(here, target.position, heading, 0));
+        }
+        const floor = target.wreckFall?.to ?? target.altitude ?? carAlt;
+        target.altitude = floor + clearance;
+        target.root.position.set(offset.x, target.altitude - carAlt, offset.z);
+        target.root.rotation.set(0, heading - target.heading, 0, 'YXZ');
+        if (impact) {
+          dragonTouchdownHandler(target.position);
+          const rig = target.spiderRig!;
+          dragonForefootDust(rig.model as DragonModel, rig, target.heading, here, carAlt, now, target.position, floor);
+          const delta = eastNorth(here, target.position);
+          fx.stomp(here, { e: delta.east, n: delta.north, u: floor - carAlt }, 7, now, map.surfaceAt(target.position));
+        }
+        if (farewell) sceneLayer.onDragonFarewell(target.position);
+        if (burst) {
+          shotHandler('dragonDeathBlast', target.position);
+          fx.sphericalShockwave(target.position, floor + 3 * DRAGON_SCALE, 200, now);
+        }
+        if (death.done) {
+          target.dragonDeath = undefined;
+          target.deathPhase = 'debris';
+          target.explodedAt = now;
+        }
+        return;
+      }
+      const tumbleMs = target.crushed ? 0 : target.rig?.model.tracks ? 640 : dino ? DINO_COLLAPSE_MS
+        : target.rig?.model.copter ? 1850 : target.rig ? MECH_COLLAPSE_MS
+        : target.spiderRig || target.wormRig ? 1550 : target.fling ? target.fling.seconds * 1000 : 1100;
+      const motion = target.wreckMotion;
+      if (motion && !target.fling && target.deathPhase === 'tumble') {
+        const t = tumbleMs ? Math.min(1, age / tumbleMs) : 1;
+        const slide = 1 - (1 - t) ** 2.4;
+        target.position = offsetPosition(motion.origin, slide * motion.east, slide * motion.north);
+        const fall = target.wreckFall;
+        if (fall) {
+          // Touch down before the last joint settles, even from cruising height.
+          const landing = tumbleMs / 1000 * 0.78;
+          const drop = Math.max(10, (fall.from - fall.to) / landing ** 2);
+          target.altitude = fall.to <= fall.from ? Math.max(fall.to, fall.from - drop * (age / 1000) ** 2)
+            : THREE.MathUtils.lerp(fall.from, fall.to, THREE.MathUtils.smoothstep(age, 0, 450));
+        }
+        offset.copy(scenePoint(here, target.position, heading, targetLift(target)));
+      }
+      if (target.crushed) target.root.scale.y = 1 - 0.53 * THREE.MathUtils.smoothstep(age, 0, 180);
+      if (target.deathPhase === 'tumble') {
+        const t = tumbleMs ? Math.min(1, age / tumbleMs) : 1;
+        target.root.visible = true;
+        if (target.rig?.model.tracks) {
+          target.root.position.copy(offset);
+          target.root.rotation.set(0, heading - target.heading, 0);
+          target.wreckRestY = 0;
+        } else if (target.rig) {
+          collapseMech(target, target.rig, offset, heading, t);
+        } else if (target.spiderRig) {
+          collapseWallWalker(target, target.spiderRig, offset, heading, t);
+        } else if (target.wormRig) {
+          // it slumps where it lies: the rings stop, the jaws hang open
+          target.root.position.copy(offset);
+          target.root.rotation.set(0, heading - target.heading, 0, 'YXZ');
+          target.wormRig.update(dt, target.position, target.heading, target.altitude ?? carAlt,
+            { dead: true, fall: t, bearing: target.heading + (target.fallRoll ?? 0) });
+        } else {
+          const rock = Math.sin(t * Math.PI) * (1 - t);
+          const turn = THREE.MathUtils.smoothstep(t, 0, 0.9);
+          const roll = target.spinZ ? target.spinZ * turn : target.spinY * rock;
+          let arc = target.velUp * rock;
+          const fling = target.fling;
+          if (fling) {
+            // knocked flying: across the ground at its speed, up and down its arc, over the ground below it
+            if (t < 1) {
+              const moved = offsetPosition(target.position, fling.e * dt, fling.n * dt);
+              target.position[0] = moved[0];
+              target.position[1] = moved[1];
+              const below = map.groundAt(target.position, target.altitude ?? undefined);
+              if (below != null) target.altitude = below;
+              offset.copy(scenePoint(here, target.position, heading, targetLift(target)));
+            }
+            const seconds = Math.min(fling.seconds, (now - fling.at) / 1000);
+            arc = Math.max(0, fling.up * seconds - 0.5 * DRAGON_FLING_GRAVITY * seconds * seconds);
+            if (t >= 1) target.fling = undefined;
+          }
+          target.root.position.copy(offset);
+          target.root.rotation.set(target.spinX * rock, heading - target.heading + target.spinY * turn, roll, 'YXZ');
+          restOnSurface(target, offset, modelFloor(target.root, false), arc);
+        }
+        applyChar(target, t * 0.35, motion?.burst === false ? 0 : 0.55 * (1 - t));
+        if (t >= 1) {
+          target.wreckQuat = target.root.quaternion.clone();
+          target.wreckBakeHeading = heading;
+          target.deathPhase = 'burn';
+          target.root.position.copy(offset);
+          target.root.position.y += target.wreckRestY;
+          applyWreckPose(target, heading);
+          if (dino) {
+            fx.altitude = carAlt;
+            const delta = eastNorth(here, target.position);
+            fx.stomp(here, { e: delta.east, n: delta.north, u: offset.y }, 4, now, map.surfaceAt(target.position));
+          }
+        }
+      } else if (target.deathPhase === 'burn') {
+        // a couple of seconds of real fire on the wreck, then it smoulders out
+        const burn = Math.min(1, (age - tumbleMs) / 2800);
+        target.root.position.copy(offset);
+        target.root.position.y += target.wreckRestY;
+        applyWreckPose(target, heading);
+        applyChar(target, 0.35 + burn * 0.65, 0);
+        if (burn >= 1) {
+          putOut(target);
+          target.deathPhase = 'wreck';
+          applyChar(target, 1, 0);
+        }
+      } else {
+        target.root.position.copy(offset);
+        target.root.position.y += target.wreckRestY;
+        applyWreckPose(target, heading);
+      }
+      if (motion && target.looseParts) {
+        const fall = target.wreckFall;
+        const base = scenePoint(here, motion.origin, heading, fall ? fall.from - carAlt : offset.y);
+        for (const part of target.looseParts) {
+          part.place(base, heading - target.heading);
+          part.pose(age * 0.001, fall ? fall.to - fall.from : 0);
+          if (motion.burst) part.burn(scene, age * 0.001, p => {
+            fx.altitude = carAlt;
+            fx.blackSmoke(here, { e: p.z * Math.sin(heading) - p.x * Math.cos(heading),
+              n: p.z * Math.cos(heading) + p.x * Math.sin(heading), u: p.y }, now, 0.55, 1800);
+          });
+        }
+        // The final relative transforms now follow the baked pose and the camera together.
+        if (age >= 4100) target.looseParts = undefined;
+      }
+      if (target.deathPhase !== 'wreck' && (motion ? motion.burst : target.deathPhase === 'burn')) {
+        const strength = 1 - THREE.MathUtils.smoothstep(age - tumbleMs, 1050, 2800);
+        wreckFire(target, here, heading, now, strength);
+      }
+      return;
+    }
+    target.root.position.copy(offset);
+    // a held car leans with the truck under it (pitch > 0: nose up)
+    const road = held ? null : trafficPose(target);
+    if (road) target.root.position.y = road.altitude - carAlt;
+    const lean = held ? 0 : target.lean ?? 0;
+    if (lean) {
+      const lift = Math.abs(Math.sin(lean)) * 0.4 + Math.max(0, -Math.cos(lean)) * 0.75;
+      if (lift > 0.05) target.root.position.y += lift;
+    }
+    target.root.rotation.set(-(held?.pitch ?? road?.pitch ?? 0), heading - (held?.heading ?? target.heading),
+      held?.roll ?? (road?.roll ?? 0) + lean, 'YXZ');
+    if (night > 0.02 && target.loaded && target.root.visible && !target.parked && !held
+      // (the height counts: from a plane at 370 m every car under it had its two beams, two draws each)
+      && target.root.children[0]?.userData.roadModel === target.car.path && Math.hypot(offset.x, offset.y, offset.z) < 225) {
+      target.headlights ??= makeRoadHeadlights(roadBeamMaterial);
+      placeRoadHeadlights(target.headlights, target.root, target.car, !showsFar(target.root));
+    }
+    if (held?.struggle != null) {
+      // The beam owns the body transform. Animate the joints in the air, without planting
+      // the feet on the street below or firing from a stale aim.
+      const at = carAlt + held.up;
+      target.wormRig?.update(dt, held.position, held.heading, target.altitude ?? at, { struggle: held.struggle });
+      target.rig?.update(gaitDt, held.position, held.heading, at, 0, target.rig.model.dino ? dinoFooting : footing, null,
+        { boost: 0, up: 0, night, airborne: true, struggle: held.struggle });
+      if (target.spiderRig) {
+        (target.spiderRig.model as Partial<DragonModel>).fly?.(false, 0);
+        target.spiderRig.update(dt, held.position, held.heading, at, 0, wallWalkerFooting(target.car.id), null,
+          { airborne: true, crouch: 0, struggle: held.struggle });
+      }
+    }
+    if (target.spiderRig && !held) {
+      if (target.prepareShadow?.()) target.prepareShadow = undefined;
+      const targetAltitude = target.altitude ?? carAlt;
+      const size = SILHOUETTE_SIZE[target.car.id] ?? 1.5;
+      // a dragon still dropping out of its portal hangs its legs
+      const falling = target.city?.arrival != null && target.city.arrival < DRAGON_LANDS;
+      // …and before it starts down it is not there at all: only the music, then the portal
+      const unborn = target.car.id === DRAGON_ID && target.city?.arrival != null && target.city.arrival < DRAGON_FALL_FROM;
+      target.root.visible = !unborn;
+      const beast = target.spiderRig.model as Partial<DragonModel>;
+      const rear = beast.rearState?.();
+      beast.breathe?.(!rear && now < (target.cityBreathUntil ?? 0));
+      // down out of the portal upright on slow wingbeats, legs hanging, the heads looking about;
+      // landed, it tips forward onto all fours
+      // and now and then it takes wing across town (or after the player): wings out, legs tucked
+      const flying = target.car.id === DRAGON_ID && target.city?.flying != null;
+      if (target.car.id === DRAGON_ID) { beast.fly?.(falling || flying, target.city?.flying?.bank ?? 0, falling); beast.descend?.(falling); }
+      const gathering = target.car.id === DRAGON_ID ? target.city?.gather ?? 0 : 0;
+      beast.gather?.(gathering > 0.02);
+      if (gathering > 0.02 && beast.heads && target.spiderRig) {
+        cityDragonGather(target, beast as DragonModel, target.spiderRig, here, heading, carAlt, gathering);
+      } else if (target.chargeBalls) for (const ball of target.chargeBalls) ball.visible = false;
+      // headlights wait until it is down on all fours, not the landing roar on its hind legs
+      const waitForPaws = target.car.id === DRAGON_ID && !target.dragonOnPaws
+        && (falling || target.city?.arrival != null || target.dragonLanded);
+      const lampLevel = target.parked ? 0 : target.car.id === DRAGON_ID
+        ? cityDragonLamps(target, !falling && !flying && !waitForPaws, now) : night;
+      const clearance = target.car.id === DRAGON_ID && lampLevel > 0.02
+        ? targetAltitude - (map.groundAt(target.position, null) ?? targetAltitude) : 0;
+      target.spiderRig.model.setHeadlights?.(lampLevel, clearance);
+      target.spiderRig.update(dt, target.position, target.heading, targetAltitude,
+        target.city?.pitch ?? 0, wallWalkerFooting(target.car.id),
+        beast.biteState?.()?.target ?? target.city?.look ?? (target.city?.shot ? { position: target.city.shot.point, altitude: target.city.shot.altitude } : target.battle?.aim ?? null),
+        target.city ? { airborne: falling || flying, crouch: 0, wallGrip: target.city.grip } : undefined);
+      const rearAfter = beast.rearState?.();
+      if (beast.heads) {
+        const round = rearVolleyIndex(rearAfter?.progress);
+        if (round > (target.rearVolley ?? 0) && metersBetween(here, target.position) < 1500) {
+          roarVolley(beast.heads, target.spiderRig, target.position, targetAltitude, target.heading, now, cityRockets);
+          shotHandler('dragonRearVolley', target.position);
+        }
+        target.rearVolley = round;
+      }
+      if (beast.feet && (rear?.height ?? 0) > DRAGON_REAR_TOUCHDOWN_HEIGHT && (rearAfter?.height ?? 0) <= DRAGON_REAR_TOUCHDOWN_HEIGHT) {
+        target.dragonOnPaws = true;
+        dragonTouchdownHandler(target.position);
+        if (metersBetween(here, target.position) < 1500) {
+          dragonForefootDust({ feet: beast.feet }, target.spiderRig, target.heading, here, carAlt, now, target.position, targetAltitude);
+        }
+      } else if (target.car.id === DRAGON_ID && target.dragonLanded && !rearAfter) {
+        target.dragonOnPaws = true;
+      }
+      if (!unborn && Math.hypot(offset.x, offset.z) < silhouetteReach(size)) layBodyShadow(target.shadow, target.spiderRig.model.root, target.position,
+        targetAltitude, target.heading, 0, offset, heading - target.heading, size);
+      if (target.car.id === DRAGON_ID) { dragonArrival(target, here, heading, carAlt, now); cityDragonSpiral(target, here, carAlt, now); }
+    }
+    // Even a quick tap gets a response. Finish the strike after an early release.
+    if (target.spiderRig && (held?.retort || target.beamRetort)) {
+      if (held?.retort) {
+        if (!target.beamRetort || held.retort.age < target.beamRetort.age) sceneLayer.onDragonAttack(held.position);
+        target.beamRetort = { ...held.retort };
+      } else if (target.beamRetort) target.beamRetort.age += dt;
+      const attack = target.beamRetort;
+      if (attack && !target.destroyed && attack.age < 0.88) {
+        dragonRetort(target.spiderRig, attack, held?.position ?? target.position, held?.heading ?? target.heading,
+          targetLift(target), fx, here, carAlt, now, dt);
+        if (attack.kind === 'fire' && attack.age > 0.5) target.flameSoundUntil = now + 90;
+      } else target.beamRetort = undefined;
+    }
+    if (target.wormRig && !held) {
+      liveWorm(target, target.wormRig, target.city?.worm, 0, dt, now, here, carAlt);
+      if (!target.destroyed && !target.city?.worm?.under && Math.hypot(offset.x, offset.z) < silhouetteReach(SILHOUETTE_SIZE[WORM_ID] ?? 1)) {
+        layBodyShadow(target.shadow, target.wormRig.model.root, target.position, target.altitude ?? carAlt, target.heading, 0, offset, heading - target.heading, SILHOUETTE_SIZE[WORM_ID]);
+      }
+    }
+    if (target.rig && !held) {
+      const standsAt = target.altitude ?? carAlt;
+      target.rig.launching = now < (target.rocketPoseUntil ?? 0);
+      const lastShot = target.city?.shot ?? target.battleBreath;
+      if (lastShot && lastShot.seq !== target.aimSeq) { target.aimSeq = lastShot.seq; target.aimUntil = now + 1500; }
+      // (it looks at what it shoots at, while it does: not at a shot long gone, nor at its own feet when it roars or kicks)
+      const cityAim = lastShot && lastShot.kind !== 'roar' && lastShot.kind !== 'ram' && now < (target.aimUntil ?? 0) ? lastShot : undefined;
+      const breathing = Boolean(cityAim && cityAim.kind !== 'eyes' && target.rig.model.dino
+        && (cityAim.seq !== target.lastCityShot || now < (target.cityBreathUntil ?? 0)));
+      const look = target.city?.look;
+      target.rig.update(gaitDt, target.position, target.heading, standsAt, target.speed ?? 0,
+        target.rig.model.dino ? dinoFooting : footing, target.parked ? null : cityAim ? { position: cityAim.point, altitude: cityAim.altitude }
+          : look ? look : target.battle ? target.battle.aim : target.city ? null : { position: here, altitude: carAlt + (mech ? 4 : 1) }, { boost: target.boost ?? 0, up: 0, night: target.parked ? 0 : night, breathing });
+      mechSlideDust(target.rig, here, carAlt, dt, now, target.boost ?? 0);
+      if (target.rig.model.copter && !target.parked) {
+        // a bot's Hunter leans from how it moves: nose down as it speeds up and at speed, banked into its turns
+        const track = copterTracks.get(target.rig) ?? { heading: target.heading, speed: target.speed ?? 0, pitch: 0, roll: 0 };
+        const speedNow = target.speed ?? 0, step = Math.max(1e-3, gaitDt);
+        const turn = Math.atan2(Math.sin(target.heading - track.heading), Math.cos(target.heading - track.heading)) / step;
+        const ease = 1 - Math.exp(-step * 3);
+        track.pitch += (Math.max(-0.3, Math.min(0.3, 0.1 * speedNow / 125 + 0.012 * (speedNow - track.speed) / step)) - track.pitch) * ease;
+        track.roll += (Math.max(-0.45, Math.min(0.45, turn * Math.abs(speedNow) * 0.02)) - track.roll) * ease;
+        track.heading = target.heading;
+        track.speed = speedNow;
+        copterTracks.set(target.rig, track);
+        poseCopterRig(target.rig, track.pitch, track.roll, target.position, standsAt, gaitDt);
+      }
+      const size = SILHOUETTE_SIZE[target.car.id] ?? 1;
+      if (!target.destroyed && Math.hypot(offset.x, offset.z) < silhouetteReach(size)) layBodyShadow(target.shadow,
+        target.rig.model.root, target.position, standsAt, target.heading, 0, offset, heading - target.heading, size, target.rig.model.copter ? 90 : undefined);
+      if (!immobilized(target.id, now)) stepEnemySalvo(target, now, here, heading, carAlt);
+      armTubes(target.rig.model.rocketMuzzles, now);
+      if (target.rig.stomp) {
+        const o = eastNorth(here, target.rig.stomp.position);
+        fx.altitude = carAlt;
+        const stamp = target.rig.stomp.stamp === true;
+        fx.stomp(here, { e: o.east, n: o.north, u: target.rig.stomp.altitude - carAlt }, stamp ? 2.4 * DINO_GROWTH : 1.2, now, map.surfaceAt(target.rig.stomp.position));
+        // a stamp of the roaring T-rex: a thud and the ground shaking under us, harder the nearer it is
+        const near = stamp ? 1 - Math.hypot(o.east, o.north) / STAMP_FELT_M : 0;
+        if (near > 0.05) stompHandler(near, near);
+      }
+    }
+    // A parked car can slide or spin after a bump while still marked parked.
+    // Keep its shadow with the other vehicles, out of the cached street shadows.
+    if (!held && !target.destroyed && !target.spiderRig && !target.wormRig && !target.rig && !target.fadeMats && target.loaded) {
+      layBodyShadow(target.shadow, target.root, target.position, target.altitude ?? carAlt, target.heading, 0, offset, heading - target.heading, 1,
+        undefined, false, target.root.rotation);
+    }
+    if (!held) updateSpawnShield(target, offset, now);
+    const guarded = shielded(target, now);
+    if (guarded || target.guardBubble) {
+      guardBubble(target).update(now, dt, guarded, guardCenter, MECH_SHIELD_RADIUS);
+    }
+    tintTarget(target, !guarded && now < target.flashUntil);
+    if (target.loaded && !target.destroyed && !held && !target.flashing) farCars.take(target.root);
+    if ((target.city || target.battleBreath) && !immobilized(target.id, now)) cityFire(target, here, carAlt, now, dt);
+  }
+
+  /** Past the fog, or behind us: not drawn. A walking robot far off is drawn as its far copy. */
+  function cullTarget(target: TargetState, now: number, here: Position) {
+    if (target.ufo) return;
+    if (target.car.id === DRAGON_ID || target.car.id === DINO_ID) { stitchParts(target, now); return; }
+    const away = metersBetween(here, target.position);
+    // a walking robot far off: its far copy, one mesh a material (see farCopyOf), standing as its body stands
+    const live = target.spiderRig?.model.root ?? target.rig?.model.root;
+    if (live) {
+      // Both sculptures finish loading asynchronously. Their finish switch
+      // is installed only once all the panels have been attached.
+      if (fused && !target.destroyed && target.surface === undefined && target.rig?.model.setNightSteel) {
+        target.surface = WalkerSurface.create(live);
+        if (target.surface) scene.add(target.surface);
+      }
+      const far = target.loaded && !target.destroyed && !target.fadeMats && away > (live.userData.farShown ? FAR_COPY_AT - 40 : FAR_COPY_AT);
+      let copy = farCopies.get(target);
+      if (far && copy === undefined && canPrepareRig) {
+        canPrepareRig = false;
+        copy = farCopyOf(target, live);
+      }
+      if (copy) {
+        copy.visible = far;
+        if (far) { copy.position.copy(live.position); copy.quaternion.copy(live.quaternion); copy.scale.copy(live.scale); }
+      }
+      if (far && copy) { live.visible = false; live.userData.farShown = true; }
+      else if (live.userData.farShown) { live.visible = true; live.userData.farShown = false; }
+    }
+    // Walkers disable per-part culling. Reject the whole distant rig,
+    // leaving room for its moving parts, beams and nearby shadows.
+    let culled = away >= 1600;
+    if (!culled && live && !target.destroyed && away >= 300) {
+      rigBounds.center.copy(target.root.position);
+      culled = !vehicleFrustum.intersectsSphere(rigBounds);
+    }
+    if (target.root.visible && culled) {
+      target.root.visible = false;
+      target.root.userData.farCulled = true;
+      target.shadow.visible = false;
+    }
+    // VehicleScene skips hidden branches, so restore the draw sibling
+    // here, before the traversal that uploads the new pose.
+    if (target.surface) target.surface.visible = target.root.visible && !!live?.visible;
+    stitchParts(target, now);
+  }
+
+  function drawPickups(now: number, here: Position, heading: number, carAlt: number) {
+    // Three only tests the aggregate bounds of an InstancedMesh.
+    const sinHeading = Math.sin(heading), cosHeading = Math.cos(heading);
+    const northScale = Math.PI / 180 * 6378137, eastScale = northScale * Math.cos(here[1] * Math.PI / 180);
+    let coinCount = 0;
+    const placePickup = (holder: THREE.Object3D, at: Position, up: number, yaw: number, instanced: boolean) => {
+      const east = (at[0] - here[0]) * eastScale, north = (at[1] - here[1]) * northScale;
+      holder.position.set(north * sinHeading - east * cosHeading, up, north * cosHeading + east * sinHeading);
+      if (instanced) {
+        coinBounds.center.copy(holder.position);
+        if (coinCount >= COIN_CAPACITY || !vehicleFrustum.intersectsSphere(coinBounds)) return;
+      }
+      holder.rotation.y = yaw;
+      if (!instanced) return;
+      holder.updateMatrix();
+      for (const part of coinParts) part.setMatrixAt(coinCount, holder.matrix);
+      coinCount++;
+    };
+    for (const pickup of pickups.values()) {
+      // stand on the ground under the pickup, not at the car's height
+      if (pickup.ground == null) pickup.ground = map.groundAt(pickup.position);
+      const lift = (pickup.ground ?? carAlt) - carAlt;
+      if (pickup.coin && pickup.drop && now < pickup.drop.at + DROP_MS) {
+        // thrown out of a wreck: rolls out a couple of metres, three bounces getting lower
+        const t = Math.max(0, (now - pickup.drop.at) / DROP_MS);
+        const roll = 1 - (1 - t) ** 3;
+        const { from } = pickup.drop;
+        const at: Position = [from[0] + (pickup.position[0] - from[0]) * roll, from[1] + (pickup.position[1] - from[1]) * roll];
+        const hop = 1.5 * Math.abs(Math.sin(Math.PI * 3 * t)) * (1 - t) ** 1.6
+          // thrown from up on a train car: falls from there first
+          + Math.max(0, (pickup.drop.up ?? 0) - 0.78) * Math.max(0, 1 - t * 3) ** 2;
+        placePickup(pickup.mesh, at, lift + 0.78 + hop, now * 0.012 + pickup.phase, pickup.instanced);
+      } else if (pickup.coin) {
+        // 1 m coin hovering just above the road, turning about its upright axis
+        placePickup(pickup.mesh, pickup.position, lift + pickupHover(now, pickup.phase), now * 0.0032 + pickup.phase, pickup.instanced);
+      } else {
+        placePickup(pickup.mesh, pickup.position, lift + 0.42 + Math.sin(now * 0.002 + pickup.phase) * 0.07, now * 0.0007, false);
+      }
+    }
+    // a taken coin: jumps ~1.2 m up spinning fast and vanishes on the way down (POP_MS in
+    // all), before it is back at its hover
+    for (let i = popping.length - 1; i >= 0; i--) {
+      const pop = popping[i];
+      const t = (now - pop.born) / 1000;
+      if (t * 1000 >= POP_MS) {
+        scene.remove(pop.mesh);
+        popping.splice(i, 1);
+        continue;
+      }
+      if (pop.ground == null) pop.ground = map.groundAt(pop.position);
+      const lift = (pop.ground ?? height()) - height();
+      const up = Math.max(0.05, 0.78 + 6.5 * t - 9 * t * t);
+      const fade = Math.min(1, Math.max(0, (POP_MS / 1000 - t) / 0.22));
+      pop.mesh.scale.setScalar(Math.max(0.001, fade));
+      placePickup(pop.mesh, pop.position, lift + up, pop.phase + t * 22, pop.instanced);
+    }
+    for (const part of coinParts) {
+      part.count = coinCount;
+      part.instanceMatrix.clearUpdateRanges();
+      if (coinCount) {
+        part.instanceMatrix.addUpdateRange(0, coinCount * 16);
+        part.instanceMatrix.needsUpdate = true;
+      }
+    }
+  }
+
+  function driftPuffs(now: number, dt: number, heading: number) {
+    let livePuffs = 0;
+    for (const puff of puffs) {
+      if (!puff.active) continue;
+      const age = now - puff.born;
+      if (age >= puff.life) {
+        puff.active = false;
+        continue;
+      }
+      offsetPosition(puff.place, puff.east * dt, puff.north * dt, puff.place);
+      puff.up += dt * puff.rise;
+      puff.east *= 1 - 0.4 * dt;
+      puff.north *= 1 - 0.4 * dt;
+      const offset = eastNorth(vehicle.position, puff.place);
+      const fade = 1 - age / puff.life;
+      const puffScale = puff.size * (1 + (1 - fade) * 2.2);
+      puffMatrix.makeScale(puffScale, puffScale, puffScale)
+        .setPosition(offset.north * Math.sin(heading) - offset.east * Math.cos(heading), puff.up, offset.north * Math.cos(heading) + offset.east * Math.sin(heading));
+      puffCloud.mesh.setMatrixAt(livePuffs, puffMatrix);
+      puffCloud.fade.array[livePuffs++] = 0.82 * fade;
+    }
+    // the live puffs stand first in the buffers: the dead ones are not drawn at all
+    puffCloud.mesh.count = livePuffs;
+    puffCloud.mesh.visible = livePuffs > 0;
+    if (livePuffs) {
+      const matrices = puffCloud.mesh.instanceMatrix;
+      matrices.clearUpdateRanges();
+      matrices.addUpdateRange(0, livePuffs * 16);
+      puffCloud.fade.clearUpdateRanges();
+      puffCloud.fade.addUpdateRange(0, livePuffs);
+      matrices.needsUpdate = puffCloud.fade.needsUpdate = true;
+    }
   }
 
   const sceneLayer: VehicleSceneLayer = {
@@ -7107,32 +7808,7 @@ export function vehicleLayer(
       const here = vehicle.position;
       const heading = vehicle.heading;
       const carAlt = height();
-      for (const target of targets.values()) {
-        target.guard?.tick(now, dt);
-        if (target.ufo || target.fighter || target.battle || target.city || carried?.id === target.id) continue;
-        if (target.car.id === POLICE_COPTER_ID) continue; // pad or flight controller supplies altitude
-        if (target.waterSink != null) {
-          const depth = drownDepth(target.car.id, isLorry(target.car));
-          target.altitude = Math.max(target.waterSink - depth, (target.altitude ?? target.waterSink) - dt * Math.max(2, depth * 0.45));
-          continue;
-        }
-        if (target.destroyed || target.altitude == null) continue;
-        const ground = map.groundAt(target.position, target.altitude);
-        const fall = fallingVehicle(target.altitude, target.fallVelocity, ground, dt);
-        target.altitude = fall.altitude;
-        target.fallVelocity = fall.velocity;
-        const water = map.waterLevelAt(target.position);
-        if (water != null && ground != null && ground <= water + 0.15 && target.altitude <= water + 0.15) {
-          // A water landing is a sunken wreck, without an explosion or shot coins.
-          target.waterSink = water;
-          releaseSurface(target);
-          target.destroyed = true;
-          target.hp = 0;
-          target.deathPhase = 'wreck';
-          target.wreckRestY = 0;
-          target.root.traverse(child => { if (child.userData.beacon) child.visible = false; });
-        }
-      }
+      targets.forEach(target => settleTarget(target, now, dt));
       fx.altitude = carAlt;
       // façade smoke is throttled — every window every frame was killing FPS
       for (let i = fireResponseJets.length - 1; i >= 0; i--) {
@@ -7513,25 +8189,8 @@ export function vehicleLayer(
       if (dinoPose?.canAttack !== false && fireEyes) fire(now, dt, heading, here, 'eyes');
       if (roofGunHeld && mech?.model.roofGun) fire(now, dt, heading, here, 'roof');
       if (motion?.water) fire(now, dt, heading, here, 'water');
-      const drawLaserPulses = (pulses: ReturnType<typeof createLaserPulses>) => pulses.forEach(({ group, pulse }, i) => {
-        group.visible = false;
-        if (!pulse) return;
-        const progress = (now - pulse.firedAt) / LASER_PULSE_TRAVEL_MS;
-        if (progress >= 1) return;
-        const from = scenePoint(here, pulse.from.position, heading, pulse.from.altitude - carAlt);
-        const span = scenePoint(here, pulse.to.position, heading, pulse.to.altitude - carAlt).sub(from);
-        const distance = span.length();
-        if (distance < 0.05) return;
-        const length = Math.min(LASER_PULSE_LENGTH, distance);
-        const direction = span.divideScalar(distance);
-        group.position.copy(from).addScaledVector(direction, (distance - length) * progress);
-        group.quaternion.setFromUnitVectors(upAxis, direction);
-        const w = (pulse.width ?? 1) * (1 + 0.25 * Math.sin(now * 0.05 + i * 2));
-        group.scale.set(w, length, w);
-        group.visible = true;
-      });
-      drawLaserPulses(laserPulses);
-      drawLaserPulses(remoteLaserPulses);
+      drawLaserPulses(laserPulses, now, here, heading, carAlt);
+      drawLaserPulses(remoteLaserPulses, now, here, heading, carAlt);
       armTubes(lizard?.rocketMuzzles ?? mech?.model.rocketMuzzles, now);
       // the mines: lying where they were left, blinking, faster in their last ten seconds; a minute on, off they go
       for (let i = mines.length - 1; i >= 0; i--) {
@@ -7549,7 +8208,6 @@ export function vehicleLayer(
         playerFlashing = flashPlayer;
         tintVehicle(root, flashPlayer);
       }
-      tracer.visible = tracer.visible && now < tracerUntil;
       roadBeamMaterial.opacity = 0.32 * night;
       playerBeamMaterial.opacity = 0.32 * playerLights;
       for (const remote of remotes.values()) {
@@ -7634,450 +8292,7 @@ export function vehicleLayer(
         playerWebStrand.scale.y = span.length();
         playerWebStrand.quaternion.setFromUnitVectors(webUp, span.normalize());
       }
-      for (const target of targets.values()) {
-        if (target.headlights) target.headlights.visible = false;
-        if (target.deathPhase === 'shattered') {
-          target.root.visible = target.shadow.visible = false;
-          if (target.webLine) target.webLine.visible = false;
-          continue;
-        }
-        // Restore last frame's draw cull before posing this frame's models.
-        if (target.root.userData.farCulled) { target.root.userData.farCulled = false; target.root.visible = true; }
-        if (target.laserPulses) drawLaserPulses(target.laserPulses);
-        const web = !target.destroyed && target.city?.web;
-        if (web) {
-          if (!target.webLine) {
-            const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(6), 3));
-            const material = new THREE.LineBasicMaterial({ color: '#edfaff', transparent: true, opacity: 0.94 });
-            target.webLine = new THREE.Line(geometry, material);
-            target.webLine.frustumCulled = false;
-            scene.add(target.webLine);
-          }
-          const strand = target.webLine.geometry.attributes.position;
-          const start = scenePoint(here, target.position, heading, targetLift(target) + 2.7);
-          const end = scenePoint(here, web.point, heading, web.altitude - carAlt);
-          strand.setXYZ(0, start.x, start.y, start.z);
-          strand.setXYZ(1, end.x, end.y, end.z);
-          strand.needsUpdate = true;
-          target.webLine.visible = true;
-        } else if (target.webLine) target.webLine.visible = false;
-        // held by the hauler: where it is put, not on its own ground
-        const held = carried && carried.id === target.id && !target.destroyed ? carried : null;
-        const offset = held ? scenePoint(here, held.position, heading, held.up) : scenePoint(here, target.position, heading, targetLift(target));
-        if (target.fighter) {
-          const age = target.destroyed ? (now - target.explodedAt) / 1000 : 0;
-          const dive = 1 - Math.exp(-age * 1.2);
-          const pitch = THREE.MathUtils.lerp(target.fighter.pitch, -0.66, dive);
-          const roll = THREE.MathUtils.lerp(target.fighter.roll, target.fallRoll ?? 0, dive);
-          if (target.destroyed) {
-            const speed = target.speed ?? 75;
-            const distance = speed * (1 - Math.exp(-age * 0.34)) / 0.34;
-            const at = offsetPosition(target.position, Math.sin(target.heading) * distance, Math.cos(target.heading) * distance);
-            const altitude = target.fighter.altitude - 17 * age ** 2;
-            const road = map.groundAt(at, altitude) ?? 0;
-            const roof = roofAt(at, altitude + 8);
-            const floor = Math.max(road, roof ?? -Infinity);
-            offset.copy(scenePoint(here, at, heading, altitude - carAlt));
-            map.castMovingShadow(target.root, Math.max(0, altitude - floor));
-            if (altitude <= floor + 3.5 * dive) {
-              jetDebris.burst(at, Math.max(floor, altitude), target.heading, speed * Math.exp(-age * 0.34),
-                undefined, target.root.children[0], pitch, roll, floor);
-              const o = eastNorth(here, at);
-              fx.altitude = carAlt;
-              fx.explosion(here, { e: o.east, n: o.north, u: floor - carAlt + 1.2 }, 3.2, now, true, false);
-              target.deathPhase = 'shattered';
-              target.root.visible = target.shadow.visible = false;
-              continue;
-            }
-          }
-          target.root.position.copy(offset);
-          target.root.rotation.set(-pitch, heading - target.heading, roll, 'YXZ');
-          placeFighterRollPivot(target.root);
-          target.root.visible = target.loaded;
-          const gear = fighterGear(target.root);
-          if (gear?.visible) setFighterGear(gear, 0);
-          target.shadow.visible = false;
-          if (!target.destroyed && target.loaded) {
-            layBodyShadow(target.shadow, target.root, target.position, target.altitude ?? carAlt, target.heading, target.fighter.pitch, offset, heading - target.heading, 1, 90, false, target.root.rotation);
-          }
-          if (target.fadeMats) { endFade(target.fadeMats); target.fadeMats = null; }
-          updateFighterJets(target.root.children[0], target.destroyed ? 0 : 0.72);
-          tintTarget(target, now < target.flashUntil || (target.destroyed && age < 0.12));
-          continue;
-        }
-        if (target.ufo && target.ufoModel) {
-          const pose = target.ufo, model = target.ufoModel;
-          target.root.position.copy(offset);
-          const age = Math.max(0, now - target.explodedAt);
-          model.update(now, pose.ground - pose.altitude, target.destroyed ? 'hover' : pose.phase, true, carried != null);
-          if (target.destroyed) {
-            const progress = Math.min(1, age / UFO_BLASTS[UFO_BLASTS.length - 1].ms);
-            const tilt = 0.58 * progress;
-            const phase = age * (0.008 + 0.005 * progress);
-            model.hull.rotation.set(tilt * Math.cos(phase), model.hull.rotation.y + age * 0.0025, tilt * Math.sin(phase), 'YXZ');
-            while (target.blastsLeft > 0) {
-              const blast = UFO_BLASTS[UFO_BLASTS.length - target.blastsLeft];
-              if (!blast || age < blast.ms) break;
-              target.blastsLeft--;
-              const position = offsetPosition(pose.position, blast.e, blast.n);
-              const delta = eastNorth(here, position);
-              const altitude = pose.altitude + blast.u;
-              fx.altitude = carAlt;
-              fx.explosion(here, { e: delta.east, n: delta.north, u: altitude - carAlt }, blast.size, now, true, false);
-              shotHandler('rocket', position);
-              if (target.blastsLeft === 0) fx.sphericalShockwave(position, altitude, 155, now);
-            }
-          }
-          // its cloak: flickering out under the field's interference, then nothing (not even a shadow)
-          const visible = (!target.destroyed || target.blastsLeft > 0) && (target.destroyed || pose.shown !== false);
-          model.setGlitch(target.destroyed ? 0 : pose.glitch ?? 0, now);
-          model.hull.visible = visible;
-          if (!visible) model.beam.visible = false;
-          const lift = pose.altitude - pose.ground;
-          const shade = visible ? 1 - map.castMovingShadow(model.hull, lift) : 0;
-          if (shade > 0.05) layShadow(target.shadow, offset.x, pose.ground - carAlt, offset.z, 0, lift, shade);
-          else target.shadow.visible = false;
-          tintTarget(target, target.destroyed || now < target.flashUntil);
-          renderLightning(model, target.destroyed ? [] : pose.lightning, here, heading, carAlt, offset, now);
-          continue;
-        }
-        carDetail(target.root, Math.hypot(offset.x, offset.y, offset.z), nearCars);
-        if (!target.destroyed && !target.parked && showsNear(target.root)) rollWheels(target.root, target.speed ?? 0, target.heading, dt);
-        // The depth pass draws a solid body even at zero opacity. Fade the ground
-        // decal with the car, then switch to its full shadow once it is opaque.
-        if (target.fadeMats && !target.destroyed && !held && !target.city?.worm?.under && SILHOUETTE_SIZE[target.car.id] == null) {
-          layShadow(target.shadow, offset.x, offset.y, offset.z, heading - target.heading, 0, 1, target.root.rotation);
-        } else target.shadow.visible = false;
-        // on the hook, in the beam, or a wreck: the sun shades it as anything else
-        if (target.loaded && target.root.visible && (held || target.destroyed && target.deathPhase !== 'debris')) {
-          const at = held ? carAlt + held.up : 0;
-          map.castMovingShadow(target.root, held ? Math.max(0, at - (map.groundAt(held.position, at) ?? at)) : 0);
-        }
-        // fade in once the model is in and it stands on its own ground; a wreck is just there
-        if (target.fadeMats && (target.destroyed || held)) { endFade(target.fadeMats); target.fadeMats = null; }
-        if (!target.destroyed && !held) {
-          let k = target.loaded ? 1 : 0;
-          if (target.fadeMats) {
-            if (target.shownAt == null && target.altitude != null) target.shownAt = now;
-            k = target.shownAt == null ? 0 : Math.min(1, (now - target.shownAt) / FADE_IN_MS);
-            if (k >= 1) { endFade(target.fadeMats); target.fadeMats = null; } else stepFade(target.fadeMats, k);
-          }
-          (target.shadow.material as THREE.MeshBasicMaterial).opacity *= k;
-          if (k <= 0) target.shadow.visible = false;
-        }
-        if (target.destroyed) {
-          const age = now - target.explodedAt;
-          const dino = target.car.id === DINO_ID;
-          if (target.deathPhase === 'debris') {
-            target.root.position.copy(offset);
-            target.root.rotation.set(0, heading - target.heading, 0, 'YXZ');
-            continue;
-          }
-          if (target.dragonDeath) {
-            const death = target.dragonDeath;
-            const { clearance, travel, impact, farewell, burst } = death.step(gaitDt);
-            const drift = target.wreckMotion;
-            if (travel && drift) {
-              target.position = offsetPosition(drift.origin, travel * drift.east, travel * drift.north);
-              offset.copy(scenePoint(here, target.position, heading, 0));
-            }
-            const floor = target.wreckFall?.to ?? target.altitude ?? carAlt;
-            target.altitude = floor + clearance;
-            target.root.position.set(offset.x, target.altitude - carAlt, offset.z);
-            target.root.rotation.set(0, heading - target.heading, 0, 'YXZ');
-            if (impact) {
-              dragonTouchdownHandler(target.position);
-              const rig = target.spiderRig!;
-              dragonForefootDust(rig.model as DragonModel, rig, target.heading, here, carAlt, now, target.position, floor);
-              const delta = eastNorth(here, target.position);
-              fx.stomp(here, { e: delta.east, n: delta.north, u: floor - carAlt }, 7, now, map.surfaceAt(target.position));
-            }
-            if (farewell) sceneLayer.onDragonFarewell(target.position);
-            if (burst) {
-              shotHandler('dragonDeathBlast', target.position);
-              fx.sphericalShockwave(target.position, floor + 3 * DRAGON_SCALE, 200, now);
-            }
-            if (death.done) {
-              target.dragonDeath = undefined;
-              target.deathPhase = 'debris';
-              target.explodedAt = now;
-            }
-            continue;
-          }
-          const tumbleMs = target.crushed ? 0 : target.rig?.model.tracks ? 640 : dino ? DINO_COLLAPSE_MS
-            : target.rig?.model.copter ? 1850 : target.rig ? MECH_COLLAPSE_MS
-            : target.spiderRig || target.wormRig ? 1550 : target.fling ? target.fling.seconds * 1000 : 1100;
-          const motion = target.wreckMotion;
-          if (motion && !target.fling && target.deathPhase === 'tumble') {
-            const t = tumbleMs ? Math.min(1, age / tumbleMs) : 1;
-            const slide = 1 - (1 - t) ** 2.4;
-            target.position = offsetPosition(motion.origin, slide * motion.east, slide * motion.north);
-            const fall = target.wreckFall;
-            if (fall) {
-              // Touch down before the last joint settles, even from cruising height.
-              const landing = tumbleMs / 1000 * 0.78;
-              const drop = Math.max(10, (fall.from - fall.to) / landing ** 2);
-              target.altitude = fall.to <= fall.from ? Math.max(fall.to, fall.from - drop * (age / 1000) ** 2)
-                : THREE.MathUtils.lerp(fall.from, fall.to, THREE.MathUtils.smoothstep(age, 0, 450));
-            }
-            offset.copy(scenePoint(here, target.position, heading, targetLift(target)));
-          }
-          if (target.crushed) target.root.scale.y = 1 - 0.53 * THREE.MathUtils.smoothstep(age, 0, 180);
-          if (target.deathPhase === 'tumble') {
-            const t = tumbleMs ? Math.min(1, age / tumbleMs) : 1;
-            target.root.visible = true;
-            if (target.rig?.model.tracks) {
-              target.root.position.copy(offset);
-              target.root.rotation.set(0, heading - target.heading, 0);
-              target.wreckRestY = 0;
-            } else if (target.rig) {
-              collapseMech(target, target.rig, offset, heading, t);
-            } else if (target.spiderRig) {
-              collapseWallWalker(target, target.spiderRig, offset, heading, t);
-            } else if (target.wormRig) {
-              // it slumps where it lies: the rings stop, the jaws hang open
-              target.root.position.copy(offset);
-              target.root.rotation.set(0, heading - target.heading, 0, 'YXZ');
-              target.wormRig.update(dt, target.position, target.heading, target.altitude ?? carAlt,
-                { dead: true, fall: t, bearing: target.heading + (target.fallRoll ?? 0) });
-            } else {
-              const rock = Math.sin(t * Math.PI) * (1 - t);
-              const turn = THREE.MathUtils.smoothstep(t, 0, 0.9);
-              const roll = target.spinZ ? target.spinZ * turn : target.spinY * rock;
-              let arc = target.velUp * rock;
-              const fling = target.fling;
-              if (fling) {
-                // knocked flying: across the ground at its speed, up and down its arc, over the ground below it
-                if (t < 1) {
-                  const moved = offsetPosition(target.position, fling.e * dt, fling.n * dt);
-                  target.position[0] = moved[0];
-                  target.position[1] = moved[1];
-                  const below = map.groundAt(target.position, target.altitude ?? undefined);
-                  if (below != null) target.altitude = below;
-                  offset.copy(scenePoint(here, target.position, heading, targetLift(target)));
-                }
-                const seconds = Math.min(fling.seconds, (now - fling.at) / 1000);
-                arc = Math.max(0, fling.up * seconds - 0.5 * DRAGON_FLING_GRAVITY * seconds * seconds);
-                if (t >= 1) target.fling = undefined;
-              }
-              target.root.position.copy(offset);
-              target.root.rotation.set(target.spinX * rock, heading - target.heading + target.spinY * turn, roll, 'YXZ');
-              restOnSurface(target, offset, modelFloor(target.root, false), arc);
-            }
-            applyChar(target, t * 0.35, motion?.burst === false ? 0 : 0.55 * (1 - t));
-            if (t >= 1) {
-              target.wreckQuat = target.root.quaternion.clone();
-              target.wreckBakeHeading = heading;
-              target.deathPhase = 'burn';
-              target.root.position.copy(offset);
-              target.root.position.y += target.wreckRestY;
-              applyWreckPose(target, heading);
-              if (dino) {
-                fx.altitude = carAlt;
-                const delta = eastNorth(here, target.position);
-                fx.stomp(here, { e: delta.east, n: delta.north, u: offset.y }, 4, now, map.surfaceAt(target.position));
-              }
-            }
-          } else if (target.deathPhase === 'burn') {
-            // a couple of seconds of real fire on the wreck, then it smoulders out
-            const burn = Math.min(1, (age - tumbleMs) / 2800);
-            target.root.position.copy(offset);
-            target.root.position.y += target.wreckRestY;
-            applyWreckPose(target, heading);
-            applyChar(target, 0.35 + burn * 0.65, 0);
-            if (burn >= 1) {
-              putOut(target);
-              target.deathPhase = 'wreck';
-              applyChar(target, 1, 0);
-            }
-          } else {
-            target.root.position.copy(offset);
-            target.root.position.y += target.wreckRestY;
-            applyWreckPose(target, heading);
-          }
-          if (motion && target.looseParts) {
-            const fall = target.wreckFall;
-            const base = scenePoint(here, motion.origin, heading, fall ? fall.from - carAlt : offset.y);
-            for (const part of target.looseParts) {
-              part.place(base, heading - target.heading);
-              part.pose(age * 0.001, fall ? fall.to - fall.from : 0);
-              if (motion.burst) part.burn(scene, age * 0.001, p => {
-                fx.altitude = carAlt;
-                fx.blackSmoke(here, { e: p.z * Math.sin(heading) - p.x * Math.cos(heading),
-                  n: p.z * Math.cos(heading) + p.x * Math.sin(heading), u: p.y }, now, 0.55, 1800);
-              });
-            }
-            // The final relative transforms now follow the baked pose and the camera together.
-            if (age >= 4100) target.looseParts = undefined;
-          }
-          if (target.deathPhase !== 'wreck' && (motion ? motion.burst : target.deathPhase === 'burn')) {
-            const strength = 1 - THREE.MathUtils.smoothstep(age - tumbleMs, 1050, 2800);
-            wreckFire(target, here, heading, now, strength);
-          }
-          continue;
-        }
-        target.root.position.copy(offset);
-        // a held car leans with the truck under it (pitch > 0: nose up)
-        const road = held ? null : trafficPose(target);
-        if (road) target.root.position.y = road.altitude - carAlt;
-        const lean = held ? 0 : target.lean ?? 0;
-        if (lean) {
-          const lift = Math.abs(Math.sin(lean)) * 0.4 + Math.max(0, -Math.cos(lean)) * 0.75;
-          if (lift > 0.05) target.root.position.y += lift;
-        }
-        target.root.rotation.set(-(held?.pitch ?? road?.pitch ?? 0), heading - (held?.heading ?? target.heading),
-          held?.roll ?? (road?.roll ?? 0) + lean, 'YXZ');
-        if (night > 0.02 && target.loaded && target.root.visible && !target.parked && !held
-          // (the height counts: from a plane at 370 m every car under it had its two beams, two draws each)
-          && target.root.children[0]?.userData.roadModel === target.car.path && Math.hypot(offset.x, offset.y, offset.z) < 225) {
-          target.headlights ??= makeRoadHeadlights(roadBeamMaterial);
-          placeRoadHeadlights(target.headlights, target.root, target.car, !showsFar(target.root));
-        }
-        if (held?.struggle != null) {
-          // The beam owns the body transform. Animate the joints in the air, without planting
-          // the feet on the street below or firing from a stale aim.
-          const at = carAlt + held.up;
-          target.wormRig?.update(dt, held.position, held.heading, target.altitude ?? at, { struggle: held.struggle });
-          target.rig?.update(gaitDt, held.position, held.heading, at, 0, target.rig.model.dino ? dinoFooting : footing, null,
-            { boost: 0, up: 0, night, airborne: true, struggle: held.struggle });
-          if (target.spiderRig) {
-            (target.spiderRig.model as Partial<DragonModel>).fly?.(false, 0);
-            target.spiderRig.update(dt, held.position, held.heading, at, 0, wallWalkerFooting(target.car.id), null,
-              { airborne: true, crouch: 0, struggle: held.struggle });
-          }
-        }
-        if (target.spiderRig && !held) {
-          if (target.prepareShadow?.()) target.prepareShadow = undefined;
-          const targetAltitude = target.altitude ?? carAlt;
-          const size = SILHOUETTE_SIZE[target.car.id] ?? 1.5;
-          // a dragon still dropping out of its portal hangs its legs
-          const falling = target.city?.arrival != null && target.city.arrival < DRAGON_LANDS;
-          // …and before it starts down it is not there at all: only the music, then the portal
-          const unborn = target.car.id === DRAGON_ID && target.city?.arrival != null && target.city.arrival < DRAGON_FALL_FROM;
-          target.root.visible = !unborn;
-          const beast = target.spiderRig.model as Partial<DragonModel>;
-          const rear = beast.rearState?.();
-          beast.breathe?.(!rear && now < (target.cityBreathUntil ?? 0));
-          // down out of the portal upright on slow wingbeats, legs hanging, the heads looking about;
-          // landed, it tips forward onto all fours
-          // and now and then it takes wing across town (or after the player): wings out, legs tucked
-          const flying = target.car.id === DRAGON_ID && target.city?.flying != null;
-          if (target.car.id === DRAGON_ID) { beast.fly?.(falling || flying, target.city?.flying?.bank ?? 0, falling); beast.descend?.(falling); }
-          const gathering = target.car.id === DRAGON_ID ? target.city?.gather ?? 0 : 0;
-          beast.gather?.(gathering > 0.02);
-          if (gathering > 0.02 && beast.heads && target.spiderRig) {
-            cityDragonGather(target, beast as DragonModel, target.spiderRig, here, heading, carAlt, gathering);
-          } else if (target.chargeBalls) for (const ball of target.chargeBalls) ball.visible = false;
-          // headlights wait until it is down on all fours, not the landing roar on its hind legs
-          const waitForPaws = target.car.id === DRAGON_ID && !target.dragonOnPaws
-            && (falling || target.city?.arrival != null || target.dragonLanded);
-          const lampLevel = target.parked ? 0 : target.car.id === DRAGON_ID
-            ? cityDragonLamps(target, !falling && !flying && !waitForPaws, now) : night;
-          const clearance = target.car.id === DRAGON_ID && lampLevel > 0.02
-            ? targetAltitude - (map.groundAt(target.position, null) ?? targetAltitude) : 0;
-          target.spiderRig.model.setHeadlights?.(lampLevel, clearance);
-          target.spiderRig.update(dt, target.position, target.heading, targetAltitude,
-            target.city?.pitch ?? 0, wallWalkerFooting(target.car.id),
-            beast.biteState?.()?.target ?? target.city?.look ?? (target.city?.shot ? { position: target.city.shot.point, altitude: target.city.shot.altitude } : target.battle?.aim ?? null),
-            target.city ? { airborne: falling || flying, crouch: 0, wallGrip: target.city.grip } : undefined);
-          const rearAfter = beast.rearState?.();
-          if (beast.heads) {
-            const round = rearVolleyIndex(rearAfter?.progress);
-            if (round > (target.rearVolley ?? 0) && metersBetween(here, target.position) < 1500) {
-              roarVolley(beast.heads, target.spiderRig, target.position, targetAltitude, target.heading, now, cityRockets);
-              shotHandler('dragonRearVolley', target.position);
-            }
-            target.rearVolley = round;
-          }
-          if (beast.feet && (rear?.height ?? 0) > DRAGON_REAR_TOUCHDOWN_HEIGHT && (rearAfter?.height ?? 0) <= DRAGON_REAR_TOUCHDOWN_HEIGHT) {
-            target.dragonOnPaws = true;
-            dragonTouchdownHandler(target.position);
-            if (metersBetween(here, target.position) < 1500) {
-              dragonForefootDust({ feet: beast.feet }, target.spiderRig, target.heading, here, carAlt, now, target.position, targetAltitude);
-            }
-          } else if (target.car.id === DRAGON_ID && target.dragonLanded && !rearAfter) {
-            target.dragonOnPaws = true;
-          }
-          if (!unborn && Math.hypot(offset.x, offset.z) < silhouetteReach(size)) layBodyShadow(target.shadow, target.spiderRig.model.root, target.position,
-            targetAltitude, target.heading, 0, offset, heading - target.heading, size);
-          if (target.car.id === DRAGON_ID) { dragonArrival(target, here, heading, carAlt, now); cityDragonSpiral(target, here, carAlt, now); }
-        }
-        // Even a quick tap gets a response. Finish the strike after an early release.
-        if (target.spiderRig && (held?.retort || target.beamRetort)) {
-          if (held?.retort) {
-            if (!target.beamRetort || held.retort.age < target.beamRetort.age) sceneLayer.onDragonAttack(held.position);
-            target.beamRetort = { ...held.retort };
-          } else if (target.beamRetort) target.beamRetort.age += dt;
-          const attack = target.beamRetort;
-          if (attack && !target.destroyed && attack.age < 0.88) {
-            dragonRetort(target.spiderRig, attack, held?.position ?? target.position, held?.heading ?? target.heading,
-              targetLift(target), fx, here, carAlt, now, dt);
-            if (attack.kind === 'fire' && attack.age > 0.5) target.flameSoundUntil = now + 90;
-          } else target.beamRetort = undefined;
-        }
-        if (target.wormRig && !held) {
-          liveWorm(target, target.wormRig, target.city?.worm, 0, dt, now, here, carAlt);
-          if (!target.destroyed && !target.city?.worm?.under && Math.hypot(offset.x, offset.z) < silhouetteReach(SILHOUETTE_SIZE[WORM_ID] ?? 1)) {
-            layBodyShadow(target.shadow, target.wormRig.model.root, target.position, target.altitude ?? carAlt, target.heading, 0, offset, heading - target.heading, SILHOUETTE_SIZE[WORM_ID]);
-          }
-        }
-        if (target.rig && !held) {
-          const standsAt = target.altitude ?? carAlt;
-          target.rig.launching = now < (target.rocketPoseUntil ?? 0);
-          const lastShot = target.city?.shot ?? target.battleBreath;
-          if (lastShot && lastShot.seq !== target.aimSeq) { target.aimSeq = lastShot.seq; target.aimUntil = now + 1500; }
-          // (it looks at what it shoots at, while it does: not at a shot long gone, nor at its own feet when it roars or kicks)
-          const cityAim = lastShot && lastShot.kind !== 'roar' && lastShot.kind !== 'ram' && now < (target.aimUntil ?? 0) ? lastShot : undefined;
-          const breathing = Boolean(cityAim && cityAim.kind !== 'eyes' && target.rig.model.dino
-            && (cityAim.seq !== target.lastCityShot || now < (target.cityBreathUntil ?? 0)));
-          const look = target.city?.look;
-          target.rig.update(gaitDt, target.position, target.heading, standsAt, target.speed ?? 0,
-            target.rig.model.dino ? dinoFooting : footing, target.parked ? null : cityAim ? { position: cityAim.point, altitude: cityAim.altitude }
-              : look ? look : target.battle ? target.battle.aim : target.city ? null : { position: here, altitude: carAlt + (mech ? 4 : 1) }, { boost: target.boost ?? 0, up: 0, night: target.parked ? 0 : night, breathing });
-          mechSlideDust(target.rig, here, carAlt, dt, now, target.boost ?? 0);
-          if (target.rig.model.copter && !target.parked) {
-            // a bot's Hunter leans from how it moves: nose down as it speeds up and at speed, banked into its turns
-            const track = copterTracks.get(target.rig) ?? { heading: target.heading, speed: target.speed ?? 0, pitch: 0, roll: 0 };
-            const speedNow = target.speed ?? 0, step = Math.max(1e-3, gaitDt);
-            const turn = Math.atan2(Math.sin(target.heading - track.heading), Math.cos(target.heading - track.heading)) / step;
-            const ease = 1 - Math.exp(-step * 3);
-            track.pitch += (Math.max(-0.3, Math.min(0.3, 0.1 * speedNow / 125 + 0.012 * (speedNow - track.speed) / step)) - track.pitch) * ease;
-            track.roll += (Math.max(-0.45, Math.min(0.45, turn * Math.abs(speedNow) * 0.02)) - track.roll) * ease;
-            track.heading = target.heading;
-            track.speed = speedNow;
-            copterTracks.set(target.rig, track);
-            poseCopterRig(target.rig, track.pitch, track.roll, target.position, standsAt, gaitDt);
-          }
-          const size = SILHOUETTE_SIZE[target.car.id] ?? 1;
-          if (!target.destroyed && Math.hypot(offset.x, offset.z) < silhouetteReach(size)) layBodyShadow(target.shadow,
-            target.rig.model.root, target.position, standsAt, target.heading, 0, offset, heading - target.heading, size, target.rig.model.copter ? 90 : undefined);
-          if (!immobilized(target.id, now)) stepEnemySalvo(target, now, here, heading, carAlt);
-          armTubes(target.rig.model.rocketMuzzles, now);
-          if (target.rig.stomp) {
-            const o = eastNorth(here, target.rig.stomp.position);
-            fx.altitude = carAlt;
-            const stamp = target.rig.stomp.stamp === true;
-            fx.stomp(here, { e: o.east, n: o.north, u: target.rig.stomp.altitude - carAlt }, stamp ? 2.4 * DINO_GROWTH : 1.2, now, map.surfaceAt(target.rig.stomp.position));
-            // a stamp of the roaring T-rex: a thud and the ground shaking under us, harder the nearer it is
-            const near = stamp ? 1 - Math.hypot(o.east, o.north) / STAMP_FELT_M : 0;
-            if (near > 0.05) stompHandler(near, near);
-          }
-        }
-        // A parked car can slide or spin after a bump while still marked parked.
-        // Keep its shadow with the other vehicles, out of the cached street shadows.
-        if (!held && !target.destroyed && !target.spiderRig && !target.wormRig && !target.rig && !target.fadeMats && target.loaded) {
-          layBodyShadow(target.shadow, target.root, target.position, target.altitude ?? carAlt, target.heading, 0, offset, heading - target.heading, 1,
-            undefined, false, target.root.rotation);
-        }
-        if (!held) updateSpawnShield(target, offset, now);
-        const guarded = shielded(target, now);
-        if (guarded || target.guardBubble) {
-          guardBubble(target).update(now, dt, guarded, guardCenter, MECH_SHIELD_RADIUS);
-        }
-        tintTarget(target, !guarded && now < target.flashUntil);
-        if (target.loaded && !target.destroyed && !held && !target.flashing) farCars.take(target.root);
-        if ((target.city || target.battleBreath) && !immobilized(target.id, now)) cityFire(target, here, carAlt, now, dt);
-      }
+      targets.forEach(target => drawTarget(target, now, dt, gaitDt, here, heading, carAlt));
       // Other players and enemy worms can add craters during their updates too.
       if (wormCraters.length) placeWormCraters(here, heading, carAlt);
       // The current camera in vehicle-local metres, shared by rigs and pickups.
@@ -8090,112 +8305,8 @@ export function vehicleLayer(
       vehicleFrustum.setFromProjectionMatrix(clipToLocal);
       // past the fog there is nothing to see (as the other players' cars): a mission's mech far
       // across town was a hundred and sixty draw calls a frame. The giants and the saucer show from afar.
-      for (const target of targets.values()) {
-        if (target.ufo) continue;
-        if (target.car.id === DRAGON_ID || target.car.id === DINO_ID) { stitchParts(target, now); continue; }
-        const away = metersBetween(here, target.position);
-        // a walking robot far off: its far copy, one mesh a material (see farCopyOf), standing as its body stands
-        const live = target.spiderRig?.model.root ?? target.rig?.model.root;
-        if (live) {
-          // Both sculptures finish loading asynchronously. Their finish switch
-          // is installed only once all the panels have been attached.
-          if (fused && !target.destroyed && target.surface === undefined && target.rig?.model.setNightSteel) {
-            target.surface = WalkerSurface.create(live);
-            if (target.surface) scene.add(target.surface);
-          }
-          const far = target.loaded && !target.destroyed && !target.fadeMats && away > (live.userData.farShown ? FAR_COPY_AT - 40 : FAR_COPY_AT);
-          let copy = farCopies.get(target);
-          if (far && copy === undefined && canPrepareRig) {
-            canPrepareRig = false;
-            copy = farCopyOf(target, live);
-          }
-          if (copy) {
-            copy.visible = far;
-            if (far) { copy.position.copy(live.position); copy.quaternion.copy(live.quaternion); copy.scale.copy(live.scale); }
-          }
-          if (far && copy) { live.visible = false; live.userData.farShown = true; }
-          else if (live.userData.farShown) { live.visible = true; live.userData.farShown = false; }
-        }
-        // Walkers disable per-part culling. Reject the whole distant rig,
-        // leaving room for its moving parts, beams and nearby shadows.
-        let culled = away >= 1600;
-        if (!culled && live && !target.destroyed && away >= 300) {
-          rigBounds.center.copy(target.root.position);
-          culled = !vehicleFrustum.intersectsSphere(rigBounds);
-        }
-        if (target.root.visible && culled) {
-          target.root.visible = false;
-          target.root.userData.farCulled = true;
-          target.shadow.visible = false;
-        }
-        // VehicleScene skips hidden branches, so restore the draw sibling
-        // here, before the traversal that uploads the new pose.
-        if (target.surface) target.surface.visible = target.root.visible && !!live?.visible;
-        stitchParts(target, now);
-      }
-      // Three only tests the aggregate bounds of an InstancedMesh.
-      const sinHeading = Math.sin(heading), cosHeading = Math.cos(heading);
-      const northScale = Math.PI / 180 * 6378137, eastScale = northScale * Math.cos(here[1] * Math.PI / 180);
-      let coinCount = 0;
-      const placePickup = (holder: THREE.Object3D, at: Position, up: number, yaw: number, instanced: boolean) => {
-        const east = (at[0] - here[0]) * eastScale, north = (at[1] - here[1]) * northScale;
-        holder.position.set(north * sinHeading - east * cosHeading, up, north * cosHeading + east * sinHeading);
-        if (instanced) {
-          coinBounds.center.copy(holder.position);
-          if (coinCount >= COIN_CAPACITY || !vehicleFrustum.intersectsSphere(coinBounds)) return;
-        }
-        holder.rotation.y = yaw;
-        if (!instanced) return;
-        holder.updateMatrix();
-        for (const part of coinParts) part.setMatrixAt(coinCount, holder.matrix);
-        coinCount++;
-      };
-      for (const pickup of pickups.values()) {
-        // stand on the ground under the pickup, not at the car's height
-        if (pickup.ground == null) pickup.ground = map.groundAt(pickup.position);
-        const lift = (pickup.ground ?? carAlt) - carAlt;
-        if (pickup.coin && pickup.drop && now < pickup.drop.at + DROP_MS) {
-          // thrown out of a wreck: rolls out a couple of metres, three bounces getting lower
-          const t = Math.max(0, (now - pickup.drop.at) / DROP_MS);
-          const roll = 1 - (1 - t) ** 3;
-          const { from } = pickup.drop;
-          const at: Position = [from[0] + (pickup.position[0] - from[0]) * roll, from[1] + (pickup.position[1] - from[1]) * roll];
-          const hop = 1.5 * Math.abs(Math.sin(Math.PI * 3 * t)) * (1 - t) ** 1.6
-            // thrown from up on a train car: falls from there first
-            + Math.max(0, (pickup.drop.up ?? 0) - 0.78) * Math.max(0, 1 - t * 3) ** 2;
-          placePickup(pickup.mesh, at, lift + 0.78 + hop, now * 0.012 + pickup.phase, pickup.instanced);
-        } else if (pickup.coin) {
-          // 1 m coin hovering just above the road, turning about its upright axis
-          placePickup(pickup.mesh, pickup.position, lift + pickupHover(now, pickup.phase), now * 0.0032 + pickup.phase, pickup.instanced);
-        } else {
-          placePickup(pickup.mesh, pickup.position, lift + 0.42 + Math.sin(now * 0.002 + pickup.phase) * 0.07, now * 0.0007, false);
-        }
-      }
-      // a taken coin: jumps ~1.2 m up spinning fast and vanishes on the way down (POP_MS in
-      // all), before it is back at its hover
-      for (let i = popping.length - 1; i >= 0; i--) {
-        const pop = popping[i];
-        const t = (now - pop.born) / 1000;
-        if (t * 1000 >= POP_MS) {
-          scene.remove(pop.mesh);
-          popping.splice(i, 1);
-          continue;
-        }
-        if (pop.ground == null) pop.ground = map.groundAt(pop.position);
-        const lift = (pop.ground ?? height()) - height();
-        const up = Math.max(0.05, 0.78 + 6.5 * t - 9 * t * t);
-        const fade = Math.min(1, Math.max(0, (POP_MS / 1000 - t) / 0.22));
-        pop.mesh.scale.setScalar(Math.max(0.001, fade));
-        placePickup(pop.mesh, pop.position, lift + up, pop.phase + t * 22, pop.instanced);
-      }
-      for (const part of coinParts) {
-        part.count = coinCount;
-        part.instanceMatrix.clearUpdateRanges();
-        if (coinCount) {
-          part.instanceMatrix.addUpdateRange(0, coinCount * 16);
-          part.instanceMatrix.needsUpdate = true;
-        }
-      }
+      targets.forEach(target => cullTarget(target, now, here));
+      drawPickups(now, here, heading, carAlt);
       if (ramp) {
         // grow in / shrink away over a quarter second instead of popping
         rampShown += Math.sign(rampTarget - rampShown) * Math.min(Math.abs(rampTarget - rampShown), 0.06);
@@ -8216,7 +8327,7 @@ export function vehicleLayer(
         const bob = Math.sin(now * 0.0022 + beaconIndex) * 0.08;
         // stand on the ground under the beacon, not at the car's height
         const lift = entry.altitude == null ? groundLift(entry.position) : entry.altitude - carAlt;
-        entry.visual.group.position.copy(scenePoint(here, entry.position, heading, lift + bob));
+        scenePoint(here, entry.position, heading, lift + bob, entry.visual.group.position);
         entry.visual.group.rotation.set(0, heading - now * 0.0012, 0);
         entry.visual.tip.scale.setScalar(1 + Math.sin(now * 0.004 + beaconIndex) * 0.08);
         beaconIndex++;
@@ -8244,37 +8355,7 @@ export function vehicleLayer(
         tracked ? tracked.trackHalf : Math.max(0.55, carWidth / 2 - 0.2), Boolean(tracked) || hasTyres,
         tracked ? { pitch: tracked.trackPitch, shoe: tracked.trackShoe, width: tracked.trackWidth, rear: tracked.trackRear } : null,
         hasTyres ? tyreSpots : null, bank, bankX);
-      let livePuffs = 0;
-      for (const puff of puffs) {
-        if (!puff.active) continue;
-        const age = now - puff.born;
-        if (age >= puff.life) {
-          puff.active = false;
-          continue;
-        }
-        puff.place = offsetPosition(puff.place, puff.east * dt, puff.north * dt);
-        puff.up += dt * puff.rise;
-        puff.east *= 1 - 0.4 * dt;
-        puff.north *= 1 - 0.4 * dt;
-        const offset = eastNorth(vehicle.position, puff.place);
-        const fade = 1 - age / puff.life;
-        const puffScale = puff.size * (1 + (1 - fade) * 2.2);
-        puffMatrix.makeScale(puffScale, puffScale, puffScale)
-          .setPosition(offset.north * Math.sin(heading) - offset.east * Math.cos(heading), puff.up, offset.north * Math.cos(heading) + offset.east * Math.sin(heading));
-        puffCloud.mesh.setMatrixAt(livePuffs, puffMatrix);
-        puffCloud.fade.array[livePuffs++] = 0.82 * fade;
-      }
-      // the live puffs stand first in the buffers: the dead ones are not drawn at all
-      puffCloud.mesh.count = livePuffs;
-      puffCloud.mesh.visible = livePuffs > 0;
-      if (livePuffs) {
-        const matrices = puffCloud.mesh.instanceMatrix;
-        matrices.clearUpdateRanges();
-        matrices.addUpdateRange(0, livePuffs * 16);
-        puffCloud.fade.clearUpdateRanges();
-        puffCloud.fade.addUpdateRange(0, livePuffs);
-        matrices.needsUpdate = puffCloud.fade.needsUpdate = true;
-      }
+      driftPuffs(now, dt, heading);
       const ground = (map.groundAt(vehicle.position) ?? height()) - height();
       {
         // ours, by the same rule as everybody's
@@ -8420,8 +8501,6 @@ export function vehicleLayer(
       roadBeamGeometry.dispose();
       roadBeamMaterial.dispose();
       playerBeamMaterial.dispose();
-      tracerGeometry.dispose();
-      tracerMaterial.dispose();
       rockets.dispose();
       for (const pillar of firePillars) pillar.fx?.dispose();
       firePillars = [];

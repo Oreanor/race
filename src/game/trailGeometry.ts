@@ -1,16 +1,19 @@
 export type TrailPoint = { x: number; y: number };
 
-// Shared vertices at each join: adjacent segments never paint over each other.
-export function ribbonEdges(points: TrailPoint[], halfWidth: number) {
-  return points.map((p,i) => {
-    const before=points[Math.max(0,i-1)],after=points[Math.min(points.length-1,i+1)];
-    const direction=(a:TrailPoint,b:TrailPoint)=>{const dx=b.x-a.x,dy=b.y-a.y,l=Math.hypot(dx,dy)||1;return {x:dx/l,y:dy/l};};
-    const incoming=direction(before,p),outgoing=direction(p,after);
-    const a=i===0?outgoing:incoming,b=i===points.length-1?incoming:outgoing;
-    const nx=-a.y-b.y,ny=a.x+b.x,length=Math.hypot(nx,ny)||1;
-    const normal={x:nx/length,y:ny/length};
-    const dot=Math.abs(normal.x*(-b.y)+normal.y*b.x);
-    const width=Math.min(halfWidth/Math.max(0.2,dot),halfWidth*1.6);
-    return [{x:p.x+normal.x*width,y:p.y+normal.y*width},{x:p.x-normal.x*width,y:p.y-normal.y*width}];
-  });
+/**
+ * A ribbon passing a point: how far its left edge stands from the point (the right one is opposite).
+ * `inX`, `inY`: the way from the point before; `outX`, `outY`: on to the next one (at an end of the
+ * ribbon, the one piece there is). The pieces on both sides share it: they never paint over each other.
+ */
+export function ribbonEdge(inX: number, inY: number, outX: number, outY: number, halfWidth: number, edge: TrailPoint) {
+  const inward = Math.sqrt(inX * inX + inY * inY) || 1, outward = Math.sqrt(outX * outX + outY * outY) || 1;
+  const bx = outX / outward, by = outY / outward;
+  let nx = -inY / inward - by, ny = inX / inward + bx;
+  const length = Math.sqrt(nx * nx + ny * ny) || 1;
+  nx /= length;
+  ny /= length;
+  const width = Math.min(halfWidth / Math.max(0.2, Math.abs(ny * bx - nx * by)), halfWidth * 1.6);
+  edge.x = nx * width;
+  edge.y = ny * width;
+  return edge;
 }

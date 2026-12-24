@@ -127,7 +127,7 @@ test('more plants than the table holds at first: it grows and forgets none', () 
   assert.ok(Math.abs(data[(19999) * 24 + 3] - 49.9) < 1e-4);
 });
 
-test('from the air Medium simplifies the trees and drops the clutter sooner, High and Ultra do not', () => {
+test('from the air Medium simplifies the trees, Medium and High drop the clutter sooner, Ultra keeps all', () => {
   const lamp = { uniform: new THREE.Vector2(), from: 100, to: 200, clutter: true };
   const seen = (quality: 'medium' | 'high' | 'ultra', above: number, flight: number) => {
     const uniforms = [forestUniforms(), forestUniforms()];
@@ -148,8 +148,9 @@ test('from the air Medium simplifies the trees and drops the clutter sooner, Hig
   for (const quality of ['high', 'ultra'] as const) {
     const low = seen(quality, 2, 0), high = seen(quality, 350, 1);
     assert.equal(high.round, 0, quality);
-    assert.equal(high.clutter, low.clutter, quality);
+    if (quality === 'ultra') assert.equal(high.clutter, low.clutter);
+    else assert.ok(high.clutter < low.clutter && high.clutter > street.clutter);
     assert.equal(high.sooner, 1.75, quality);
-    assert.ok(high.clutter >= 2 * street.clutter);
+    assert.ok(low.clutter >= 2 * street.clutter);
   }
 });

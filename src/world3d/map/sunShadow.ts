@@ -597,7 +597,7 @@ export class SunShadow {
   private buildingInView(mesh: THREE.Mesh) {
     const geometry = mesh.geometry;
     const span = geometry.userData.groundSpan;
-    if (!span || !geometry.boundingBox || !geometry.attributes.aFacade) return true;
+    if (!span || !geometry.boundingBox || !geometry.attributes.aPlace) return true;
     const relief = (mesh.material as THREE.ShaderMaterial).uniforms?.uExag?.value;
     if (!Number.isFinite(relief)) return true;
     const box = this.buildingBox.copy(geometry.boundingBox);

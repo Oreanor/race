@@ -53,6 +53,14 @@ export type GraphicsLook = {
   bloomDivisor: number;
   /** drawn whole however slow the frame is: the player picked this look and lowers it by hand */
   whole: boolean;
+  /**
+   * Four samples a pixel while the frame allows. Not on High: on a laptop's built-in graphics they
+   * were a third of its frame (15 of 44 ms in a Manhattan street), more than everything that makes
+   * High richer. Its edges are smoothed in the last pass, as Medium's are over a city.
+   */
+  multisample: boolean;
+  /** bins, fences, vents and chimneys keep their full distances seen from the air */
+  clutterAloft: boolean;
   shadow: ShadowLook;
   rich: RichGraphics;
 };
@@ -112,6 +120,8 @@ export function graphicsQuality(quality: Quality, dpr: number): GraphicsLook {
     nearDetail: ultra ? 3200 : high ? 1800 : 1250,
     bloomDivisor: rich ? 2 : 4,
     whole: rich,
+    multisample: !high,
+    clutterAloft: ultra,
     shadow: low || !rich ? SHADOW_MEDIUM : ultra ? SHADOW_ULTRA : SHADOW_HIGH,
     rich: ultra ? RICH_ULTRA : high ? RICH_HIGH : PLAIN,
   };

@@ -6,7 +6,7 @@ import { metersBetween } from '../../game/meters.ts';
 export type ShadowReceiver = {
   point: Position;
   altitude: number;
-  normal: [number, number, number];
+  normal: readonly [number, number, number];
   shadowBoundary?: { point: Position; altitude: number }[][];
 };
 
@@ -120,7 +120,7 @@ function probesOf(geometry: THREE.BufferGeometry) {
 }
 
 /** The actual silhouette and its advance preparation must use the same parts. */
-function shadowParts(model: THREE.Group, visit: (part: THREE.Mesh) => void) {
+function shadowParts(model: THREE.Object3D, visit: (part: THREE.Mesh) => void) {
   const dimensions = new THREE.Vector3();
   model.traverse(mesh => {
     // An instanced track link at the origin is not the outline of its band.
@@ -138,14 +138,15 @@ function shadowParts(model: THREE.Group, visit: (part: THREE.Mesh) => void) {
 }
 
 /** A descending giant has hundreds of parts. Sample a few each frame while
- * the ground is still out of reach, without caching a pose or a receiver. */
-export function prepareSilhouette(model: THREE.Group) {
+ * the ground is still out of reach, without caching a pose or a receiver.
+ * `ms`: how long one step may take. */
+export function prepareSilhouette(model: THREE.Object3D, ms = 0.6) {
   const pending = new Set<THREE.BufferGeometry>();
   shadowParts(model, mesh => {
     if (!probeCache.has(mesh.geometry)) pending.add(mesh.geometry);
   });
   return () => {
-    const until = performance.now() + 0.6;
+    const until = performance.now() + ms;
     for (const geometry of pending) {
       probesOf(geometry);
       pending.delete(geometry);
@@ -207,7 +208,7 @@ export class LizardShadow {
   }
 
   draw(mesh: THREE.Mesh, owner: { position: Position; altitude: number; heading: number }, receiver: ShadowReceiver,
-    light: [number, number, number], offset: THREE.Vector3, yaw: number, opacity = 0.42) {
+    light: readonly [number, number, number], offset: THREE.Vector3, yaw: number, opacity = 0.42) {
     this.sin = Math.sin(owner.heading);
     this.cos = Math.cos(owner.heading);
     this.at(owner, receiver.point, receiver.altitude, this.plane);

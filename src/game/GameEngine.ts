@@ -35,6 +35,7 @@ import { MARKER_PIN_METERS, placeIndicator, setText } from './hud/indicators.ts'
 import { createTrafficBot, TrafficRoadNetwork, type TrafficBot } from './TrafficBots.ts';
 import { formatNumber, onLangChange, t } from '@/i18n';
 import { ThreeMap } from '@/world3d/map/ThreeMap';
+import { NEAR_DETAIL_M } from '@/world3d/map/WorldTiles';
 import { EVACUATION_COST, FuelTank } from './Fuel.ts';
 import { atStation, nearestStation, servicePoint, SERVICE_REACH, type CivicKind, type Station } from './poi.ts';
 import { metersBetween } from './meters.ts';
@@ -93,7 +94,10 @@ const WORM_CONTACT = 3;
 const WORM_GLIDE_MS = 800;
 const crashCars = carsConfig.filter(car => isWheeledCar(car.id) && car.id !== HAULER_ID
   && car.id !== FIRE_TRUCK_ID && car.id !== BUS_ID && car.id !== AMBULANCE_ID && !POLICE_IDS.has(car.id));
-const APPROACH_RADIUS = 1400;
+/** the fly-in waits for the same streets round the spot as the drive has waited for (driveReady) */
+const APPROACH_RADIUS = NEAR_DETAIL_M;
+/** and stands at its first view for so long (ms) at most, till the graphics card is awake */
+const APPROACH_HOLD_MS = 700;
 /** a tow, a ticket, a respawn: the ground this far (m) round the arrival must be in first */
 const ARRIVAL_M = 400;
 /** a car the invaders' saucer throws: whoever is within this (m) of where it lands takes this much */
@@ -262,6 +266,8 @@ export class GameEngine {
   /** Active animation time; pauses and hidden tabs do not advance it. */
   private approachElapsed = 0;
   private approachWait = 0;
+  /** since when (ms) the fly-in stands at its first view; 0: it moves */
+  private approachHeld = 0;
   /** Full intro→chase flight, including its gentle start and stop. */
   private approachMs = 2200;
   approachFrom: CameraView | null = null;
@@ -630,7 +636,7 @@ export class GameEngine {
         this.say(`+${formatNumber(CITY_RAIDER_REWARD)} 🪙`, true);
       },
       raidHit: (damage, web, source) => {
-        if (!this.driving || this.paused || this.evadesProjectiles()) return;
+        if (!this.driving || this.paused || this.approachFrom || this.evadesProjectiles()) return;
         if (web) this.webbed(performance.now(), web);
         else this.combat.damagePlayer(damage, 240, undefined, source);
       },
@@ -2510,7 +2516,7 @@ export class GameEngine {
     const dragon = this.isDragon() ? giantOf(this.car.id) : null;
     const reachLimit = dragon ? dragon.track + dragon.soleRadius : 0;
     const at = (places: Iterable<Station>, reach: number) => {
-      const place = atStation(herePos, [...places], reach, false, reachLimit);
+      const place = atStation(herePos, places, reach, false, reachLimit);
       return place && this.atStreetLevel() ? place : null;
     };
     const station = at(this.places.stations.values(), SERVICE_REACH.fuel);
@@ -2743,6 +2749,7 @@ export class GameEngine {
       const center = this.map.getCenter();
       this.approachFrom = { center: [center.lng, center.lat], zoom: this.map.getZoom(), pitch: this.map.getPitch(), bearing: this.map.getBearing(), elevation: this.map.getCenterElevation() };
       this.approachElapsed = 0;
+      this.approachHeld = performance.now();
       // The menu can move the spawn outside the original boot disc. Keep
       // the overhead view until the new neighbourhood is resident.
       if (!this.map.areTilesLoadedAround(this.vehicle.position, APPROACH_RADIUS)) {
@@ -2869,7 +2876,15 @@ export class GameEngine {
 
   }
 
-  private updateApproach(dt: number) {
+  private beginTrafficFrame() {
+    this.trafficNetwork.beginFrame();
+    if (!this.sideAskedAt || metersBetween(this.sideAskedAt, this.vehicle.position) > 1000) {
+      this.sideAskedAt = [...this.vehicle.position];
+      this.trafficNetwork.side = roadSideAt(this.vehicle.position[1], this.vehicle.position[0]);
+    }
+  }
+
+  private updateApproach(dt: number, now: number) {
     if (!this.driving || this.paused || document.hidden || !this.approachFrom) return;
     this.accumulator = 0;
     this.renderVehicle.reset(this.vehicle);
@@ -2880,6 +2895,19 @@ export class GameEngine {
       this.approachWait = 0;
       this.map.setStreamDestination(null);
       this.onApproach(true, false);
+    }
+    // The street's cars are put out while the view still stands, and drive as it comes down. Left to the
+    // landing, their search for roads and kerbs and the first of each kind took ten long frames, just as
+    // the player first looks round.
+    this.beginTrafficFrame();
+    this.combat.syncExtraTargets(dt, now);
+    // The still map was drawn 20 times a second, and the card slowed down for it. Its first frames at
+    // the full rate take several times as long as those a moment later, and the camera would jerk just where
+    // it goes fastest. So they show the view that stands, and it sets off once the card keeps up.
+    if (this.approachHeld) {
+      if (performance.now() - this.approachHeld < APPROACH_HOLD_MS
+        && !(this.map.gpuKeepsUp(this.approachHeld) && this.sharedTraffic.settled)) dt = 0;
+      else this.approachHeld = 0;
     }
     // Advance only while this branch is active: settings, a hidden tab or a
     // suspended frame must not consume the animation and skip ahead on resume.
@@ -3477,6 +3505,7 @@ export class GameEngine {
       this.last = 0;
       return;
     }
+    if (this.map.leaveFrameOut()) return;
     const elapsed = this.last ? (now - this.last) / 1000 : 0;
     const dt = Math.min(elapsed, 0.1);
     this.last = now;
@@ -3489,7 +3518,7 @@ export class GameEngine {
     if (!this.approachFrom) this.sound.updateTrains(dt);
     if (this.pendingSpawnRoad) this.settleSpawnRoad();
     if (this.driving && !this.paused && !document.hidden && this.approachFrom) {
-      this.updateApproach(dt);
+      this.updateApproach(dt, now);
     } else if (this.driving && !this.paused && !this.transfer.pending && !document.hidden) {
       if (this.purgatory && !this.purgatory.finished && !this.combat.dying) this.purgatory.seconds += elapsed;
       // after a long frame at most four steps catch up (the rest of the time is let go): six
@@ -3502,11 +3531,7 @@ export class GameEngine {
       const gridded = this.race.countdown(now);
       const stunned = this.combatLayer?.immobilized?.('player', now);
       const lifted = this.ufoBeam.pilotAltitude != null;
-      this.trafficNetwork.beginFrame();
-      if (!this.sideAskedAt || metersBetween(this.sideAskedAt, this.vehicle.position) > 1000) {
-        this.sideAskedAt = [...this.vehicle.position];
-        this.trafficNetwork.side = roadSideAt(this.vehicle.position[1], this.vehicle.position[0]);
-      }
+      this.beginTrafficFrame();
       const simulationStart = this.map.perfMonitor ? performance.now() : 0;
       let botMs = 0;
       while (this.accumulator >= 1 / 60) {

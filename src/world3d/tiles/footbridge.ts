@@ -34,30 +34,31 @@ const CELLS = 64;
 /** Test a whole convex outline (a rotated landing, a look across a verge) against the buildings,
  * including thin corners between the road probes. A tile's are decoded when first asked for. */
 export function buildingSites(vt: VectorTile, span: number, neighbours: { dx: number; dy: number; vt: VectorTile }[]) {
-  type Block = { rings: Pt[][]; minX: number; maxX: number; minZ: number; maxZ: number };
+  /** `poly` is in the tile's own units: of the thousands of blocks only those a question comes near are laid out. */
+  type Block = { poly: { x: number; y: number }[][]; rings?: Pt[][]; minX: number; maxX: number; minZ: number; maxZ: number };
   const cell = span / CELLS, at = (v: number) => Math.floor(v / cell);
-  const cache = new Map<VectorTile, Map<string, Block[]>>();
+  // A tile and its margin are well under 2 ** 15 cells across.
+  const keyOf = (i: number, j: number) => i * 65536 + j;
+  const cache = new Map<VectorTile, Map<number, Block[]>>();
+  const place = (cells: Map<number, Block[]>, poly: Block['poly'], k: number, dx: number, dz: number) => {
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (const {x,y} of poly[0]) {
+      minX = Math.min(minX,x); maxX = Math.max(maxX,x);
+      minZ = Math.min(minZ,y); maxZ = Math.max(maxZ,y);
+    }
+    const block: Block = {poly, minX: minX*k+dx*span, maxX: maxX*k+dx*span, minZ: minZ*k+dz*span, maxZ: maxZ*k+dz*span};
+    for (let i = at(block.minX); i <= at(block.maxX); i++) for (let j = at(block.minZ); j <= at(block.maxZ); j++) {
+      const key = keyOf(i, j), list = cells.get(key);
+      if (list) list.push(block); else cells.set(key, [block]);
+    }
+  };
   const blocks = (tile: VectorTile, dx: number, dz: number) => {
     const known = cache.get(tile);
     if (known) return known;
-    const cells = new Map<string, Block[]>(), layer = tile.layers.building;
+    const cells = new Map<number, Block[]>(), layer = tile.layers.building;
     if (layer) for (let i = 0; i < layer.length; i++) {
       const feature = layer.feature(i);
-      if (feature.type !== 3) continue;
-      const k = span / layer.extent;
-      for (const poly of classifyRings(feature.loadGeometry())) {
-        const rings = poly.map(r => r.map((p): Pt => [p.x*k+dx*span, p.y*k+dz*span]));
-        let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-        for (const [x,z] of rings[0]) {
-          minX = Math.min(minX,x); maxX = Math.max(maxX,x);
-          minZ = Math.min(minZ,z); maxZ = Math.max(maxZ,z);
-        }
-        const block = {rings,minX,maxX,minZ,maxZ};
-        for (let i = at(minX); i <= at(maxX); i++) for (let j = at(minZ); j <= at(maxZ); j++) {
-          const list = cells.get(i + ',' + j);
-          if (list) list.push(block); else cells.set(i + ',' + j, [block]);
-        }
-      }
+      if (feature.type === 3) for (const poly of classifyRings(feature.loadGeometry())) place(cells, poly, span / layer.extent, dx, dz);
     }
     cache.set(tile,cells);
     return cells;
@@ -67,9 +68,10 @@ export function buildingSites(vt: VectorTile, span: number, neighbours: { dx: nu
     const x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs);
     for (const {vt: tile, dx, dy} of [{vt,dx:0,dy:0},...neighbours]) {
       if (dx*span > x1 || (dx+1)*span < x0 || dy*span > z1 || (dy+1)*span < z0) continue;
-      const cells = blocks(tile,dx,dy);
-      for (let i = at(x0); i <= at(x1); i++) for (let j = at(z0); j <= at(z1); j++) for (const b of cells.get(i + ',' + j) ?? []) {
+      const cells = blocks(tile,dx,dy), k = span / (tile.layers.building?.extent ?? 1);
+      for (let i = at(x0); i <= at(x1); i++) for (let j = at(z0); j <= at(z1); j++) for (const b of cells.get(keyOf(i, j)) ?? []) {
         if (b.minX > x1 || b.maxX < x0 || b.minZ > z1 || b.maxZ < z0) continue;
+        b.rings ??= b.poly.map(r => r.map((p): Pt => [p.x*k+dx*span, p.y*k+dy*span]));
         if (overlapsBuilding(ring, b.rings)) return true;
       }
     }

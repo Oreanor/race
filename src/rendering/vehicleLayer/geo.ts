@@ -41,8 +41,10 @@ export function puffField(texture: THREE.Texture, count: number) {
   fade.setUsage(THREE.DynamicDrawUsage);
   geometry.setAttribute('aFade', fade);
   // depthTest on: under an overpass the deck must occlude the plume (depthWrite
-  // stays off so soft puffs don't punch holes in later transparent geometry)
-  const material = new THREE.MeshBasicMaterial({ map: texture, color: '#8b887f', transparent: true, depthWrite: false, depthTest: true, side: THREE.DoubleSide });
+  // stays off so soft puffs don't punch holes in later transparent geometry).
+  // One pass: of one colour, the cards' order does not show; back and front apart were two draws,
+  // each with its program looked for anew.
+  const material = new THREE.MeshBasicMaterial({ map: texture, color: '#8b887f', transparent: true, depthWrite: false, depthTest: true, side: THREE.DoubleSide, forceSinglePass: true });
   material.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nattribute float aFade;\nvarying float vFade;')

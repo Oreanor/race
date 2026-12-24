@@ -99,3 +99,21 @@ test('a flight turn reuses the surface fringe without missing a cell or changing
   assert.equal(selection.release(geometry), -source.byteLength);
   assert.equal(geometry.index!.array, source);
 });
+
+test('in a turn a cell out of view stays in the list only while it is a small part of it', () => {
+  const positions = new Float32Array([0, 40, 80, 120].flatMap(x => [x,0,0, x+1,0,0, x,0,1]));
+  const source = Uint16Array.from({ length: 4096 * 3 }, (_, i) => i % 12);
+  const { cells } = surfaceMetadata(positions, new Float32Array(12), source);
+  const view = (width: number) => new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().makeScale(1/width, 1, 1));
+  const exact = view(12), margin = view(45);
+  for (const [spare, left] of [[.5, 3], [.2, 6]]) {
+    const selection = new SurfaceSelection(cells!, source);
+    const geometry = new THREE.BufferGeometry().setIndex(new THREE.BufferAttribute(source, 1));
+    const move = (x: number) => selection.update(geometry, exact, new THREE.Box3(), new THREE.Vector3(-x,0,0), 1, 1, margin, true, spare);
+    const active = () => geometry.index!.array.slice(0,geometry.drawRange.count);
+    move(80);
+    assert.deepEqual(active(), source.filter(i => i >= 3), 'the cell in view and its two neighbours');
+    move(120);
+    assert.deepEqual(active(), source.filter(i => i >= left), 'a third of the list has gone out');
+  }
+});

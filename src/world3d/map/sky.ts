@@ -4,25 +4,33 @@ import { FAINTEST, GALACTIC, MILKY_REACH, milkyWayMap, skyTurn, starField } from
 import { faintestStar } from './cityGlow.ts';
 import { Clouds } from './clouds.ts';
 import type { CloudCover } from '../cloudCover.ts';
-import { MOON_RADIUS, SKY_HALO, SKY_LIGHT, SUN_RADIUS, skyUniforms } from './shaders/skyLight.ts';
+import { MOON_RADIUS, SKY_HALO, SKY_LIGHT, SKY_PLACE, SUN_RADIUS, skyUniforms } from './shaders/skyLight.ts';
 
 export { SUN_RADIUS };
 
 // The sky behind everything: its colour (the one the haze takes too, see shaders/skyLight), the
-// sun, the moon and the stars at their real places. Drawn first, over the whole frame, from each
+// sun, the moon and the stars at their real places. Drawn over the whole frame, from each
 // pixel's own direction: the sun and the moon are in the same pass, so there is no card with a
 // square edge for a glow to be cut off at. The clouds (clouds.ts) go over all of them.
+// All of it stands as low as the land ends in the haze (haze.ts, SkyEdge) and is drawn last, at the
+// depth where the haze has closed: only where nothing stands before it, and over the land beyond,
+// which is nothing but haze and lay as a flat band across the setting sun.
 
 /** The disc's light (linear). Far above white: the last pass finds the sun by it (postFx). */
 const SUN_LIGHT = 42;
+
+/** Past the far plane of any camera: a sky with no haze before it stands behind everything. */
+const NO_HAZE = 1e9;
 
 const DAY_ZENITH = new THREE.Color('#1f6fd0');
 const DUSK_ZENITH = new THREE.Color('#4a5f9c');
 
 function skyDome(milky: THREE.Texture) {
-  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
+  // (in cells: its depth is a sphere's, not a wall's)
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2, 16, 9), new THREE.ShaderMaterial({
     uniforms: {
       ...skyUniforms,
+      uEye: { value: new THREE.Vector3() }, uSkyReach: { value: NO_HAZE },
       uFogColor: { value: new THREE.Color() },
       uRay: { value: new THREE.Vector3() }, uRayX: { value: new THREE.Vector3() }, uRayY: { value: new THREE.Vector3() },
       uSunDir: { value: new THREE.Vector3(0, 1, 0) }, uSunDisc: { value: new THREE.Color() },
@@ -31,15 +39,15 @@ function skyDome(milky: THREE.Texture) {
       uMilky: { value: milky }, uGalactic: { value: new THREE.Matrix3() }, uMilkyLight: { value: 0 },
     },
     depthWrite: false,
-    depthTest: false,
     vertexShader: /* glsl */ `
+      ${SKY_PLACE}
       uniform vec3 uRay;
       uniform vec3 uRayX;
       uniform vec3 uRayY;
       varying vec3 vRay;
       void main() {
         vRay = uRay + position.x * uRayX + position.y * uRayY;
-        gl_Position = vec4(position.xy, 1.0, 1.0);
+        gl_Position = vec4(position.xy, skyDepth(normalize(vRay)), 1.0);
       }
     `,
     fragmentShader: /* glsl */ `
@@ -57,8 +65,8 @@ function skyDome(milky: THREE.Texture) {
         return exp(-dot(d, d) * 1.6);
       }
       void main() {
-        vec3 ray = normalize(vRay);
-        vec3 color = skyLight(ray);
+        vec3 ray = skyward(normalize(vRay));
+        vec3 color = skyAt(ray);
         if (uMilkyLight > 0.001) {
           vec3 g = uGalactic * ray;
           float b = asin(clamp(g.z, -1.0, 1.0)) / ${MILKY_REACH.toFixed(3)};
@@ -117,14 +125,15 @@ function starPoints() {
   geometry.setAttribute('aTint', new THREE.BufferAttribute(stars.tint, 3));
   const points = new THREE.Points(geometry, new THREE.ShaderMaterial({
     uniforms: {
-      uTurn: { value: new THREE.Matrix3() }, uEye: { value: new THREE.Vector3() }, uFaintest: { value: FAINTEST },
+      uSkyDip: skyUniforms.uSkyDip,
+      uTurn: { value: new THREE.Matrix3() }, uFaintest: { value: FAINTEST },
       uNight: { value: 0 }, uPixel: { value: 1 }, uTime: { value: 0 }, uMoonDir: { value: new THREE.Vector3(0, 1, 0) },
     },
     vertexShader: /* glsl */ `
       attribute float aMagnitude;
       attribute vec3 aTint;
       uniform mat3 uTurn;
-      uniform vec3 uEye;
+      ${SKY_PLACE}
       uniform float uFaintest;
       uniform float uNight;
       uniform float uPixel;
@@ -146,7 +155,9 @@ function starPoints() {
         float beat = sin(uTime * (3.1 + fract(position.x * 91.7) * 4.0) + position.y * 400.0) * sin(uTime * 1.7 + position.z * 300.0);
         float power = 8.0 * pow(10.0, -0.18 * aMagnitude) * seen * (1.0 + beat * 0.3 * (1.0 - 0.6 * dir.y));
         vLight = aTint * power;
-        gl_Position = projectionMatrix * viewMatrix * vec4(uEye + dir * 1000.0, 1.0);
+        vec3 ray = skyPlace(dir);
+        gl_Position = projectionMatrix * viewMatrix * vec4(uEye + ray * 1000.0, 1.0);
+        gl_Position.z = skyDepth(ray) * gl_Position.w;
         gl_PointSize = max(2.0, uPixel * clamp(5.6 - 0.8 * aMagnitude, 2.7, 7.0));
       }
     `,
@@ -159,10 +170,9 @@ function starPoints() {
         gl_FragColor = linearToOutputTexel(vec4(vLight * a, 1.0));
       }
     `,
-    // (not `transparent`: those are drawn after the land, and stars shone through far hills)
+    // (not `transparent`: those come after everything opaque, and the clouds go over the stars)
     blending: THREE.AdditiveBlending,
     depthWrite: false,
-    depthTest: false,
   }));
   points.frustumCulled = false;
   points.renderOrder = -19;
@@ -188,6 +198,8 @@ export type SkyView = {
   shown: number;
   /** the moment now, ms, when it is not the machine's (the stand) */
   real?: number;
+  /** how far off the haze closes, m: the sky goes over any land beyond (none given: behind everything) */
+  reach?: number;
 };
 
 export class SkyBodies {
@@ -203,9 +215,12 @@ export class SkyBodies {
 
   constructor() {
     this.group.add(this.dome, this.stars, this.clouds.mesh);
+    // (the group's place goes before that of its parts: after everything else that is opaque)
+    this.group.renderOrder = 1;
     // the clouds put back the sky they hide, the light round the sun and the moon with it
-    const clouds = this.clouds.mesh.material.uniforms, dome = this.dome.material.uniforms;
-    for (const name of ['uSunDir', 'uSunDisc', 'uMoonDir', 'uMoon']) clouds[name] = dome[name];
+    const clouds = this.clouds.mesh.material.uniforms, dome = this.dome.material.uniforms, stars = this.stars.material.uniforms;
+    for (const name of ['uSunDir', 'uSunDisc', 'uMoonDir', 'uMoon', 'uEye', 'uSkyReach']) clouds[name] = dome[name];
+    for (const name of ['uEye', 'uSkyReach']) stars[name] = dome[name];
   }
 
   /** A photo can reframe the sky without moving the clouds or advancing the light. */
@@ -227,6 +242,8 @@ export class SkyBodies {
     this.frame(view.unproject, view.rows);
     const [a, b, c] = this.corner;
     const u = this.dome.material.uniforms;
+    u.uEye.value.copy(view.eye);
+    u.uSkyReach.value = view.reach ?? NO_HAZE;
     u.uFogColor.value.copy(light.sky);
     const horizon = this.horizon.setRGB(light.sky.r ** 2.2, light.sky.g ** 2.2, light.sky.b ** 2.2);
     const h = light.sunPos.altitude * 180 / Math.PI;
@@ -266,7 +283,6 @@ export class SkyBodies {
     const dark = THREE.MathUtils.smoothstep(light.night, 0.15, 1);
     this.stars.visible = dark > 0;
     s.uTurn.value.copy(this.turn);
-    s.uEye.value.copy(view.eye);
     s.uFaintest.value = faintestStar(glow);
     s.uNight.value = dark;
     s.uTime.value = view.seconds % 3600;

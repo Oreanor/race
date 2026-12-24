@@ -160,12 +160,17 @@ export class Spawn {
     const level = (height ?? spawnRoadHeight(this.game, position) ?? this.game.altitude) + WING_HEIGHT;
     const sin = Math.sin(heading), cos = Math.cos(heading);
     const at = (along: number, side: number) => offsetPosition(position, sin * along + cos * side, cos * along - sin * side);
-    // car-wide lanes side by side, each swept from behind the tail to past the nose
-    for (let side = -JET_HALF; side <= JET_HALF; side += 2) {
-      const from = at(-JET_BEHIND, side), to = at(ahead, side);
-      if (collisions.blocked(from, from, heading, 1, level) || collisions.blocked(from, to, heading, 1, level)) return false;
+    // car-wide lanes side by side, each from behind the tail to past the nose
+    const lanes: [Position, Position][] = [];
+    for (let side = -JET_HALF; side <= JET_HALF; side += 2) lanes.push([at(-JET_BEHIND, side), at(ahead, side)]);
+    // a ray along a lane costs a fraction of sweeping it every 30 cm, and finds most of the walls
+    for (const [from, to] of lanes) {
+      if (map.raycastBuildings(from, level, to, level) || collisions.blocked(from, from, heading, 1, level)) return false;
+    }
+    for (const [from, to] of lanes) {
+      if (collisions.blocked(from, to, heading, 1, level)) return false;
       // what stops it as it taxis: porches and railings, which are no walls to a car
-      if (map.raycastBuildings(from, level, to, level) || map.world.raycastGlass(from, level, to, level, map.exaggeration)) return false;
+      if (map.world.raycastGlass(from, level, to, level, map.exaggeration)) return false;
       if (props && map.world.raycastProps(from, level, to, level, map.exaggeration, 1.2)) return false;
     }
     return true;

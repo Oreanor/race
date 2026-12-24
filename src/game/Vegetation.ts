@@ -19,11 +19,9 @@ export function plantRandom(x: number, y: number, salt = 0) {
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 export function limitVegetation(plants: Plant[], focusEast: number, focusNorth: number, plantCap = PLANT_CAP) {
-  const distance = (plant: Plant) => Math.hypot(plant.x - focusEast, plant.z + focusNorth);
-  const sorted = plants.sort((a, b) => distance(a) - distance(b));
+  const sorted = plants.map(plant => ({ plant, range: Math.hypot(plant.x - focusEast, plant.z + focusNorth) })).sort((a, b) => a.range - b.range);
   const nearPlants: Plant[] = [], middle: Plant[] = [], far: Plant[] = [];
-  for (const plant of sorted) {
-    const range = distance(plant);
+  for (const { plant, range } of sorted) {
     if (range < 145) nearPlants.push(plant);
     else if (range <= 460) middle.push(plant);
     else far.push(plant);
@@ -39,8 +37,9 @@ export function limitVegetation(plants: Plant[], focusEast: number, focusNorth: 
   const selected = spread(nearPlants, nearLimit)
     .concat(spread(middle, midLimit), spread(far, farLimit));
   if (selected.length >= plantCap) return selected.slice(0, plantCap);
+  if (selected.length === sorted.length) return selected;
   const included = new Set(selected.map(plant => plant.key));
-  for (const plant of sorted) {
+  for (const { plant } of sorted) {
     if (selected.length >= plantCap) break;
     if (!included.has(plant.key)) selected.push(plant);
   }
@@ -59,12 +58,14 @@ function segmentDistance(p: Position, a: Position, b: Position) {
   const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy || 1)));
   return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
 }
+/** A square cell as one number: a string for every place that is tried was much of the planting. */
+const cellKey = (x: number, y: number) => x * 65536 + y;
 /**
  * Areas in square cells by their (padded) bounds: a point tests the areas of its cell, not
  * every area of the tile (each tree candidate walked all the obstacles: a fifth of a tile).
  */
 function areaGrid(areas: Area[], pad: number, cell = 64) {
-  const cells = new Map<string, Area[]>();
+  const cells = new Map<number, Area[]>();
   const huge: Area[] = [];
   for (const area of areas) {
     const [a, b, c, d] = area.bounds;
@@ -72,12 +73,12 @@ function areaGrid(areas: Area[], pad: number, cell = 64) {
     // an area spanning a huge number of cells (a big forest) is tested everywhere
     if ((x1 - x0 + 1) * (y1 - y0 + 1) > 4096) { huge.push(area); continue; }
     for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
-      const key = x + ',' + y, list = cells.get(key);
+      const key = cellKey(x, y), list = cells.get(key);
       if (list) list.push(area); else cells.set(key, [area]);
     }
   }
   return (p: Position) => {
-    const list = cells.get(Math.floor(p[0] / cell) + ',' + Math.floor(p[1] / cell));
+    const list = cells.get(cellKey(Math.floor(p[0] / cell), Math.floor(p[1] / cell)));
     return huge.length ? [...(list ?? []), ...huge] : list ?? [];
   };
 }
@@ -96,19 +97,18 @@ type RoadPiece = {a: Position; b: Position; width: number};
 const ROAD_EXTRA_MAX = 2;
 const ROAD_CELL = 32;
 /** Road pieces in 32 m cells, so a point is tested against its own cell (it ran over every road for every plant). */
-const roadGrids = new WeakMap<RoadPiece[], { length: number; cells: Map<string, RoadPiece[]> }>();
+const roadGrids = new WeakMap<RoadPiece[], { length: number; cells: Map<number, RoadPiece[]> }>();
 function roadGrid(roads: RoadPiece[]) {
   const known = roadGrids.get(roads);
   if (known && known.length === roads.length) return known.cells;
-  const cells = new Map<string, RoadPiece[]>();
+  const cells = new Map<number, RoadPiece[]>();
   for (const r of roads) {
     const pad = r.width + ROAD_EXTRA_MAX;
     const x0 = Math.floor((Math.min(r.a[0], r.b[0]) - pad) / ROAD_CELL), x1 = Math.floor((Math.max(r.a[0], r.b[0]) + pad) / ROAD_CELL);
     const y0 = Math.floor((Math.min(r.a[1], r.b[1]) - pad) / ROAD_CELL), y1 = Math.floor((Math.max(r.a[1], r.b[1]) + pad) / ROAD_CELL);
     if ((x1 - x0 + 1) * (y1 - y0 + 1) > 2500) continue; // a broken, endless piece
     for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
-      const key = x + ',' + y;
-      const list = cells.get(key);
+      const key = cellKey(x, y), list = cells.get(key);
       if (list) list.push(r); else cells.set(key, [r]);
     }
   }
@@ -116,7 +116,7 @@ function roadGrid(roads: RoadPiece[]) {
   return cells;
 }
 function onRoad(roads: RoadPiece[], p: Position, extra = 0) {
-  const list = roadGrid(roads).get(Math.floor(p[0] / ROAD_CELL) + ',' + Math.floor(p[1] / ROAD_CELL));
+  const list = roadGrid(roads).get(cellKey(Math.floor(p[0] / ROAD_CELL), Math.floor(p[1] / ROAD_CELL)));
   if (!list) return false;
   return list.some(r => {
     const pad = r.width + extra;
@@ -173,9 +173,9 @@ export function* planVegetation(input: VegetationInput): Generator<null, Plant[]
       for (const poly of polys) {
         const rings = poly.map(r => r.map(local)).filter(r => r.length >= 3);
         if (!rings.length) continue;
-        const bounds = [Infinity,Infinity,-Infinity,-Infinity];
-        for (const p of rings[0]) { bounds[0]=Math.min(bounds[0],p[0]);bounds[1]=Math.min(bounds[1],p[1]);bounds[2]=Math.max(bounds[2],p[0]);bounds[3]=Math.max(bounds[3],p[1]); }
-        const area = {rings,bounds,kind};
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (const p of rings[0]) { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]); }
+        const area = {rings,bounds:[x0,y0,x1,y1],kind};
         if (near(area,focus,700 * reachScale)) target.push(area);
       }
     }
@@ -200,7 +200,6 @@ export function* planVegetation(input: VegetationInput): Generator<null, Plant[]
     }
   }
   const plants: Plant[] = [];
-  const seen = new Set<string>();
   // Overlapping wood and park polygons use the same planting grid.
   // Assign the cultivated sites first regardless of vector layer order.
   const thick = greens.filter(area => DENSE.test(area.kind)).sort((a, b) => Number(SOFT.test(b.kind)) - Number(SOFT.test(a.kind)));
@@ -213,14 +212,15 @@ export function* planVegetation(input: VegetationInput): Generator<null, Plant[]
     { areas: greens.filter(area => /^(grass|grassland|meadow|village_green)$/.test(area.kind)), spacing: 15, reach: 520 * reachScale, keep: 0.4, tag: 'g', inset: 2.2, min: 0 },
   ];
   for (const band of bands) {
+    const seen = new Set<number>();
     for (const area of band.areas) {
       const x0 = Math.max(area.bounds[0], focus[0] - band.reach), y0 = Math.max(area.bounds[1], focus[1] - band.reach);
       const x1 = Math.min(area.bounds[2], focus[0] + band.reach), y1 = Math.min(area.bounds[3], focus[1] + band.reach);
       for (let gx = Math.floor(x0 / band.spacing); gx <= Math.ceil(x1 / band.spacing); gx++) {
         for (let gy = Math.floor(y0 / band.spacing); gy <= Math.ceil(y1 / band.spacing); gy++) {
           if (++steps % 128 === 0) yield null;
-          const key = `${band.tag}:${gx}:${gy}`;
-          if (seen.has(key)) continue;
+          const cell = cellKey(gx, gy);
+          if (seen.has(cell)) continue;
           const p: Position = [(gx + 0.18 + plantRandom(gx, gy, 11) * 0.64) * band.spacing, (gy + 0.18 + plantRandom(gx, gy, 29) * 0.64) * band.spacing];
           if (Math.hypot(p[0] - focus[0], p[1] - focus[1]) > band.reach) continue;
           if (!near(area, p, 0) || !contains(area, p)) continue;
@@ -232,13 +232,14 @@ export function* planVegetation(input: VegetationInput): Generator<null, Plant[]
           const radius = bush ? 1.6 : 2.4;
           if (obstaclesAt(p).some(block => near(block, p, radius) && (contains(block, p) || edgeNear(block, p, radius)))) continue;
           if (onRoad(roads, p)) continue;
-          seen.add(key);
-          plants.push({ key, position: [input.origin[0] + p[0] / (M * cos), input.origin[1] + p[1] / M], x: p[0], z: -p[1],
+          seen.add(cell);
+          plants.push({ key: `${band.tag}:${gx}:${gy}`, position: [input.origin[0] + p[0] / (M * cos), input.origin[1] + p[1] / M], x: p[0], z: -p[1],
             seed: plantRandom(gx, gy, 71), bush, variant: Math.floor(plantRandom(gx, gy, 97) * 3), garden: SOFT.test(area.kind) });
         }
       }
     }
   }
+  const seen = new Set<number>();
   for (const line of roadsideLines) {
     const spacing = line.width >= 12 ? 13 : 16;
     let traveled = 0;
@@ -259,16 +260,16 @@ export function* planVegetation(input: VegetationInput): Generator<null, Plant[]
           const p: Position = [center[0] - dy / length * offset * side, center[1] + dx / length * offset * side];
           if (onRoad(roads, p, 1)) continue;
           const gx = Math.round(p[0] / 3), gy = Math.round(p[1] / 3);
-          const key = `r:${gx}:${gy}`;
-          if (seen.has(key)) continue;
+          const cell = cellKey(gx, gy);
+          if (seen.has(cell)) continue;
           if (plantRandom(gx, gy, 113) >= PLANT_DENSITY) continue;
           const bush = plantRandom(gx, gy, 47) < 0.2;
           const radius = bush ? 2 : 3.5;
           if (obstaclesAt(p).some(block => near(block, p, radius) && (contains(block, p) || edgeNear(block, p, radius)))) continue;
-          seen.add(key);
+          seen.add(cell);
           const seed = plantRandom(gx, gy, 71);
           plants.push({
-            key,
+            key: `r:${gx}:${gy}`,
             position: [input.origin[0] + p[0] / (M * cos), input.origin[1] + p[1] / M],
             x: p[0], z: -p[1],
             seed, bush,

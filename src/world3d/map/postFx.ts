@@ -20,6 +20,13 @@ import type { JetFlame } from '../../rendering/effects/JetFlame.ts';
 // pixel were a quarter of a whole frame over a dense city on a laptop's built-in graphics.
 // The frame is then drawn plain and its edges are smoothed in the last pass instead.
 
+// The frame's numbers have 16 bits and end at 65504, and the sun in smooth metal can be brighter than
+// that. One pixel without a number is a black blotch once the blur has spread it. Every material of
+// three.js hands its colour over here: this much is white already, and `min` lets no broken number by.
+const BRIGHTEST = 256;
+THREE.ShaderChunk.opaque_fragment = THREE.ShaderChunk.opaque_fragment
+  .replace('vec4( outgoingLight,', `vec4( min( outgoingLight, vec3( ${BRIGHTEST}.0 ) ),`);
+
 const VERTEX = /* glsl */ `
 varying vec2 vUv;
 #ifdef CINEMA_LENS
@@ -391,6 +398,13 @@ export function pickSceneFormat(gl: FormatGl, floatRenderable: boolean, precise:
   return { format: 'srgb8', samples: samplesOf(gl.SRGB8_ALPHA8) };
 }
 
+/** The frame's depth as a texture, with the scene's stencil in it if it has one (the same 32 bits a pixel either way). */
+function frameDepth(width: number, height: number, stencil: boolean) {
+  const depth = new THREE.DepthTexture(width, height, stencil ? THREE.UnsignedInt248Type : THREE.UnsignedIntType);
+  if (stencil) depth.format = THREE.DepthStencilFormat;
+  return depth;
+}
+
 const TARGET_TYPE: Record<SceneFormat, Pick<THREE.RenderTargetOptions, 'format' | 'type' | 'colorSpace'>> = {
   rgba16f: { format: THREE.RGBAFormat, type: THREE.HalfFloatType },
   r11g11b10: { format: THREE.RGBFormat, type: THREE.UnsignedInt101111Type },
@@ -474,6 +488,8 @@ export class PostFx {
   /** Set before the first frame where the water's rings and wakes bend the picture (refract): the frame then keeps its depth as a texture. */
   water = false;
   private get refractable() { return this.water && this.refractDrawable === true; }
+  /** Set where the scene marks what shows in a stencil (the land for its overlays, see materials.ts): the frame then has one. */
+  stencil = false;
   private bloomB: THREE.WebGLRenderTarget | null = null;
   /** share of the target drawn into this frame (dynamic resolution) */
   private readonly drawn = new THREE.Vector2(1, 1);
@@ -685,9 +701,9 @@ export class PostFx {
       const gl = renderer.getContext() as WebGL2RenderingContext;
       this.refractDrawable = canDrawHalfFloat(gl, renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float'));
     }
-    const samples = this.multisample ? this.chosen.samples : 0;
+    const samples = this.multisample ? this.chosen.samples : 0, { stencil } = this;
     const fits = (target: THREE.WebGLRenderTarget | null) =>
-      !!target && target.width === width && target.height === height && target.samples === samples;
+      !!target && target.width === width && target.height === height && target.samples === samples && target.stencilBuffer === stencil;
     if (!fits(this.target)) {
       // the other kind of the same size steps aside for a while; anything else is done with
       const old = this.target && this.target.width === width && this.target.height === height ? this.target : null;
@@ -701,8 +717,10 @@ export class PostFx {
           samples,
           depthBuffer: true,
           // the lens reads it; the water's twins draw against it (refract)
-          depthTexture: this.final.uniforms.uDepth || this.refractable ? new THREE.DepthTexture(width, height) : null,
-          stencilBuffer: false,
+          depthTexture: this.final.uniforms.uDepth || this.refractable ? frameDepth(width, height, stencil) : null,
+          // (only for the scene's own draws: nobody reads it afterwards, and resolving it is slow)
+          stencilBuffer: stencil,
+          resolveStencilBuffer: false,
           minFilter: THREE.LinearFilter,
           magFilter: THREE.LinearFilter,
           generateMipmaps: false,

@@ -5,14 +5,16 @@ import { GroundContact } from './groundContact.ts';
 import { DamagedTile, Destruction, Soot, keyFor, wallDistance, type BuildingRef, type Impact, type Scar, type Storeys } from './destruction.ts';
 import { FallingStoreys } from './FallingStoreys.ts';
 import { CrumblingWalls } from './CrumblingWalls.ts';
-import { tileBuildingOrder } from './drawOrder.ts';
+import { chunkOrder, tileBuildingOrder } from './drawOrder.ts';
+import type { HouseRuns } from './houseRuns.ts';
 import { installFacadeIndex, selectFacadeSkin } from './facadeIndex.ts';
 import { insideFootprint, roofProfileOf } from './footprintQuery.ts';
 import { releaseWorkerJobs } from '../tiles/workerRecovery.ts';
 import { VectorTile } from '@mapbox/vector-tile';
 import { PbfReader } from 'pbf';
-import type { ChunkData } from '../tiles/buildTile.ts';
-import { isAirportStyle, ROOF_STRIDE } from '../tiles/buildTile.ts';
+import { ROOF_STRIDE } from '../tiles/buildTile.ts';
+import type { HouseChunk } from '../tiles/housePack.ts';
+import { houseGeometry } from './houseGeometry.ts';
 import type { GeoFeature, MeshData, WorldTileData } from '../tiles/worldTile.ts';
 import { BRIDGE_SOLID_STRIDE, driveTerrainHeight, gridGround, pickDriveHeight } from '../tiles/worldTile.ts';
 import { waterLevelIn } from '../tiles/groundVector.ts';
@@ -34,12 +36,14 @@ import { hipClearance, roofClearanceAt, surfaceHeight as roofSurfaceHeight, type
 import { METERS_PER_DEGREE } from '@/game/meters';
 import { RAIL_MAST_KIND, roadStyle } from '../tiles/roadStyle.ts';
 import { FENCE_PARTS, MILITARY_FENCE_HALF_DEPTH, MILITARY_FENCE_HEIGHT, MILITARY_FENCE_STRIDE } from '../tiles/fenceStyle.ts';
-import { isCastleStyle, SKINS, SOUTHERN, type SkinId } from '../buildings/skins.ts';
+import { SKINS, SOUTHERN, type SkinId } from '../buildings/skins.ts';
 import { eachFacadeWindow, facadeGlassAt, type FacadeWindow } from './facadeGlass.ts';
 import { SHADOW_LAYER } from './sunShadow.ts';
 import { fadesByInstance, propInView } from './propCulling.ts';
 import { TileGroup } from './frameMatrices.ts';
 import { trianglesPerKm2 } from './densityReach.ts';
+import { AROUND_BUILD_S, buildersFor, timeLeft, type Unbuilt } from './buildCrew.ts';
+import { circleAhead, gapAside, type LandView } from './haze.ts';
 import type { BuildingSolid } from '@/game/BuildingCollisions';
 import type { WorldDamage } from '@/net/worldDamage';
 import { keySeed, seededRandom } from './sharedRandom.ts';
@@ -118,6 +122,12 @@ const PLANT_STEP = 0.4;
  * first draw. Nothing looks different: they go up, from the same data, as the car comes near.
  */
 export const NEAR_DETAIL_M = 1250;
+/** nearer than this (m) a light tile shows for what it is: a full one has its lamps from here on (PROP_FADE) */
+const DETAIL_SHOWS_M = 900;
+/** a plane faster than this (m/s) has gone over a light tile before its details could be built */
+const FLY_BY = 180;
+/** a build takes about so long (s), till some have been timed */
+const BUILD_S = 4;
 /** Keep waiting jobs on the page so their source buffers stay shared. */
 const WORKER_QUEUE = 1;
 /** While the loader is hidden, leave cores free for the foreground tab. */
@@ -160,6 +170,8 @@ type Live = {
   playHold: boolean;
   /** wall meshes — hidden on M-map (Manhattan fill-rate) */
   buildings: THREE.Mesh[];
+  /** their place among the other tiles' (drawOrder.ts) */
+  order?: number;
   /** Rigid, ground-lifted surfaces. */
   surfaces: THREE.BufferGeometry[];
   fadeProps?: THREE.InstancedMesh[];
@@ -261,6 +273,14 @@ type Shattered = {
 const FALL_TIME = 0.75; // s
 /** new tiles ease in from fog colour so they don't pop onto empty ground */
 const TILE_FADE_IN = 0.7; // s
+/**
+ * While the view turns, a tile's surfaces are cut to a wider and taller one (`wide`, `tall`: the real
+ * view's share of it), and the list may hold `spare` of itself out of view before it is written again.
+ * On the ground less: there the triangles count for more than the lists.
+ */
+const FLIGHT_SWEEP = { wide: 0.65, tall: 0.8, spare: 1 }, STREET_SWEEP = { wide: 0.85, tall: 0.95, spare: 0.2 };
+/** what is left over after a turn on the ground is cut away so many bytes of indices a frame */
+const STREET_TRIM = 512 * 1024;
 /** bucket size (m) of the tree / lamp index */
 const PROP_CELL = 16;
 /** where along a fence bay (−1 a post, 1 the next) a shot or a car is tested against it */
@@ -269,6 +289,11 @@ const ONE_ROUND = [0];
 /** bucket size (m) of the building index */
 const FOOTPRINT_CELL = 64;
 const cellKey = (i: number, j: number) => i * 73856093 ^ j * 19349663;
+const NOTHING_NEAR: readonly number[] = [];
+/** more than half the width of the widest road, with the margin pavedAt adds (m) */
+const WIDEST_HALF_ROAD = 6;
+/** how far from a shelter's middle its glass reaches (m, level): the far corner of the end pane, and a little */
+const SHELTER_GLASS_M = 1.8;
 const FALL_ANGLE = LIE_ANGLE; // lies almost flat, a bit propped on the crown
 /** how long a knocked prop must stay off-screen before it may stand up again */
 const UNSEEN_RESTORE = 75; // s — stay down until you've driven well away
@@ -280,23 +305,20 @@ const RESTORE_AWAY_M = 220;
  * the nearest hit t ∈ [0,1], or null. Matches shelterGlassGeometry().
  */
 function glassPaneHit(ax: number, ay: number, az: number, bx: number, by: number, bz: number): number | null {
-  let best: number | null = null;
   // back pane + end pane (thin boxes)
-  for (const box of [
-    { cx: 0, cy: 1.25, cz: -0.6, hx: 1.56, hy: 1.05, hz: 0.05 },
-    { cx: -1.6, cy: 1.25, cz: -0.03, hx: 0.05, hy: 1.05, hz: 0.55 },
-  ] as const) {
-    const t = rayAabb(ax - box.cx, ay - box.cy, az - box.cz, bx - box.cx, by - box.cy, bz - box.cz, box.hx, box.hy, box.hz);
-    if (t != null && (best == null || t < best)) best = t;
-  }
-  return best;
+  const back = rayAabb(ax, ay - 1.25, az + 0.6, bx, by - 1.25, bz + 0.6, 1.56, 1.05, 0.05);
+  const end = rayAabb(ax + 1.6, ay - 1.25, az + 0.03, bx + 1.6, by - 1.25, bz + 0.03, 0.05, 1.05, 0.55);
+  return back == null ? end : end == null ? back : Math.min(back, end);
 }
 
 /** Segment A→B vs axis-aligned box centred at 0 with half-extents hx/hy/hz. */
 function rayAabb(ax: number, ay: number, az: number, bx: number, by: number, bz: number, hx: number, hy: number, hz: number): number | null {
-  const dx = bx - ax, dy = by - ay, dz = bz - az;
   let t0 = 0, t1 = 1;
-  for (const [p, d, h] of [[ax, dx, hx], [ay, dy, hy], [az, dz, hz]] as const) {
+  // (an axis at a time, no lists: every shot asks this)
+  for (let axis = 0; axis < 3; axis++) {
+    const p = axis === 0 ? ax : axis === 1 ? ay : az;
+    const d = axis === 0 ? bx - ax : axis === 1 ? by - ay : bz - az;
+    const h = axis === 0 ? hx : axis === 1 ? hy : hz;
     if (Math.abs(d) < 1e-12) {
       if (p < -h || p > h) return null;
       continue;
@@ -373,11 +395,27 @@ export class WorldTiles {
   /**
    * How far the loader itself builds full tiles. 0 (the tile underfoot alone) when a landing map
    * follows: seen from above the rest need no detail yet, and where the car will stand is not
-   * known. The ring of bootFullRadius then comes up round the chosen spot while the map is open.
+   * known. The ring (carRing) comes up round the spot offered once all of that is begun, and round
+   * another one, if it is chosen, while the map is open.
    */
   startFullRadius = Infinity;
-  /** On the open map: how far round the car the tiles are full. */
-  carRing() { return Math.min(this.options.loadRadius, Math.max(NEAR_DETAIL_M, this.bootFullRadius || 1600)); }
+  /**
+   * On the open map: how far round the car the tiles are full. As far as the drive waits for them,
+   * no further: driving off keeps them full only so near anyway (update: fullNear). The ring stood as
+   * wide as the haze (2600 m on Medium), and in Manhattan six tiles more were built a second time for
+   * it, some fifty seconds of a builder, on into the first minute of the drive.
+   */
+  carRing() {
+    return NEAR_DETAIL_M;
+  }
+  /** Every tile wanted is built as soon as it can be: the landing map's, while the vehicles are still being prepared. */
+  allHands = false;
+  /** How far the haze lets one see (m), with or without ground there yet (ThreeMap). */
+  hazeFar = 0;
+  /** Who of the tiles not there yet is begun while how many are at work (buildCrew.ts). None: all hands. */
+  private builders: Map<string, number> | null = null;
+  /** A camera blend is on: nothing new is begun till it is over. */
+  private still = false;
   /** Spawn the loader warmed. Kept while the overhead map is still near it, so a pan does not evict the margin. */
   bootHold: LngLat | null = null;
   private mapBuild = false;
@@ -417,7 +455,9 @@ export class WorldTiles {
   /** after leaving M-map: hold the last screen tile set so toggle doesn't thrash GPU */
   /** M-map / calm: only ground+roads upload; buildings wait until chase */
   /** the stream plan of the last frame; reused (not copied) while its key holds: it is read only */
-  private streamPlan: { key: string; wanted: PlannedTile[]; wantedKeys: Set<string>; keep: Set<string>; arrival: Set<string> } | null = null;
+  private streamPlan: { key: string; wanted: PlannedTile[]; wantedKeys: Set<string>; keep: Set<string>; arrival: Set<string>; atOnce: Set<string>;
+    /** the circle it fills, driving and flying */
+    ring?: { at: LngLat; radius: number } } | null = null;
   private starting = false;
   /** hide trees/lamps while looking straight down (London fill-rate) */
   onTile: (key: string) => void = () => {};
@@ -432,6 +472,8 @@ export class WorldTiles {
   detailBoost = false;
   /** Multiplies existing LOD distances. 1 keeps Medium. */
   lodScale = 1;
+  /** street and roof clutter keeps its distances seen from the air (Ultra) */
+  private clutterAloft = false;
   facadeRelief = 180;
   facadeKeep = 450;
   facadeSwap = 550;
@@ -521,8 +563,9 @@ export class WorldTiles {
   }
 
   /** Visual LOD, façade relief and cache size. Tile contents and colliders stay the same. */
-  setLook(look: { lodScale: number; facadeRelief: number; facadeKeep: number; facadeSwap: number; residentMb: number; nearDetail: number }) {
+  setLook(look: { lodScale: number; facadeRelief: number; facadeKeep: number; facadeSwap: number; residentMb: number; nearDetail: number; clutterAloft?: boolean }) {
     this.lodScale = look.lodScale;
+    this.clutterAloft = look.clutterAloft ?? false;
     this.detailBoost = look.lodScale > 1;
     this.facadeRelief = look.facadeRelief;
     this.facadeKeep = look.facadeKeep;
@@ -541,6 +584,8 @@ export class WorldTiles {
   /** something that casts the sun's shadow moved, came or went (the shadow map may redraw) */
   onShape: (object: THREE.Object3D) => void = () => {};
   revision = 0;
+  /** how many times a street was broken: with `revision`, whenever the height of the ground may have changed */
+  streetBreaks = 0;
 
   constructor(private uniforms: BaseUniforms, readonly options: WorldTilesOptions = defaultWorldOptions) {
     this.root.matrixAutoUpdate = false;
@@ -727,18 +772,20 @@ export class WorldTiles {
     // (boot: stay on the spawn so the whole first-lap ring is warm, not just ahead)
     const cosLat = Math.cos(focus[1] * Math.PI / 180);
     // fast, the load centre runs further ahead: 520 m plus six seconds of travel (the
-    // speed from how far the focus moved), so 500 km/h has ~4 km loaded ahead, not ~3
-    const nowMove = performance.now();
+    // speed from how far the player moved), so 500 km/h has ~4 km loaded ahead, not ~3
+    // (the player, not the view: a map dragged about or the swoop down from it is no travel, and
+    // tiles far off were built in full for it)
+    const nowMove = performance.now(), mover = player ?? focus;
     if (this.moveAt && this.moveFrom) {
       const dt = (nowMove - this.moveAt) / 1000;
       if (dt > 0.05) {
-        const moved = Math.hypot((focus[0] - this.moveFrom[0]) * METERS_PER_DEGREE * cosLat, (focus[1] - this.moveFrom[1]) * METERS_PER_DEGREE);
+        const moved = Math.hypot((mover[0] - this.moveFrom[0]) * METERS_PER_DEGREE * cosLat, (mover[1] - this.moveFrom[1]) * METERS_PER_DEGREE);
         // a jump (teleport, a new city) is not a speed (a saucer flat out does 250 m/s)
         const v = moved / dt < 450 ? moved / dt : 0;
         this.speed += (v - this.speed) * Math.min(1, dt / 1.5);
-        this.moveAt = nowMove; this.moveFrom = [...focus];
+        this.moveAt = nowMove; this.moveFrom = [...mover];
       }
-    } else { this.moveAt = nowMove; this.moveFrom = [...focus]; }
+    } else { this.moveAt = nowMove; this.moveFrom = [...mover]; }
     // A separate flight corridor already leads the plane. Keep the surrounding
     // disc centred for banks and sudden turns, including the rear hemisphere.
     const aheadM = burst || screen || destination?.visualOnly ? 0 : 520 + Math.min(1300, this.speed * 6);
@@ -770,6 +817,7 @@ export class WorldTiles {
     let wanted: PlannedTile[];
     let keep: Set<string>;
     let arrival: Set<string>;
+    let ring: { at: LngLat; radius: number } | undefined;
     if (this.streamPlan?.key === planKey) {
       wanted = this.streamPlan.wanted;
       keep = this.streamPlan.keep;
@@ -777,6 +825,8 @@ export class WorldTiles {
     } else {
     keep = new Set<string>();
     arrival = new Set<string>();
+    // wanted now, however far off: what the open map shows, the ring round the car on it, where one is being taken
+    const atOnce = new Set<string>();
     if (screen) {
       // same pad for load + keep — old loadPad≪keepPad left edge tiles "kept" but never requested.
       // calm blend: tighter pad so we don't request a city block mid-lerp
@@ -796,6 +846,7 @@ export class WorldTiles {
       const inRect = new Set(rect.map((t) => t.key));
       wanted = [...rect, ...ring.filter((t) => !inRect.has(t.key))];
       this.ringKeys = inRing;
+      for (const t of [...tilesCovering(screen.west, screen.south, screen.east, screen.north, o.zoom, focus), ...ring]) atOnce.add(t.key);
       for (const t of wanted) keep.add(t.key);
       // The loader's disc stays while this view is still the spawn. Otherwise the
       // first pan evicts the margin and the edges go empty again.
@@ -827,6 +878,7 @@ export class WorldTiles {
     } else {
       this.ringKeys = new Set<string>();
       wanted = tilesAround(stream, loadRadius, o.zoom);
+      ring = { at: stream, radius: loadRadius };
       // prefer tiles in front of travel when several are equally near
       if (!burst) {
         const he = Math.sin(heading), hn = Math.cos(heading);
@@ -848,6 +900,8 @@ export class WorldTiles {
     if (destination) {
       const priority = tilesAround(destination.at, destination.radius, o.zoom);
       const keys = new Set(priority.map(t => t.key));
+      // (a plane flies on under the open map, whose own middle says nothing of its speed)
+      if (screen || !destination.visualOnly) for (const key of keys) atOnce.add(key);
       if (destination.visualOnly) {
         const start = player ?? focus;
         const mx = mercatorX(start[0]), my = mercatorY(start[1]);
@@ -861,7 +915,7 @@ export class WorldTiles {
       }
     }
     for (const p of wanted) keep.add(p.key);
-    this.streamPlan = { key: planKey, wanted, wantedKeys: new Set(wanted.map((t) => t.key)), keep, arrival };
+    this.streamPlan = { key: planKey, wanted, wantedKeys: new Set(wanted.map((t) => t.key)), keep, arrival, atOnce, ring };
     }
     // the small props of the tiles near the car (and near where it is going) go up now; on the
     // map the middle of the view is not the car, and from up there none of them is drawn
@@ -928,22 +982,53 @@ export class WorldTiles {
     // Fill gaps before rebuilding a present tile with detail, especially on
     // a plane or a zoom-out. Transfers still need their full tiles first.
     const gapsFirst = destination?.visualOnly && !arrival.size;
+    const isFull = (plan: PlannedTile, away: number) => screen ? this.ringKeys.has(plan.key) : arrival.has(plan.key) || away <= fullLimit;
+    // Before a landing map: the workers its own tiles leave free begin the detail round the spot offered.
+    // They stood idle for six seconds, till the map opened, and the drive then waited as much longer.
+    const detailNext = starting && this.startFullRadius < this.carRing();
+    // Behind the loading screen, and till the vehicles are nearly in, every worker builds. After that as few
+    // as will have each tile there before its lack shows (buildCrew.ts), and none new in a camera blend.
+    this.still = calm;
+    this.builders = null;
+    if (!hidden && !starting && !burst && !this.allHands) {
+      const took = this.buildTimes?.length ? this.buildTimes.reduce((sum, ms) => sum + ms, 0) / this.buildTimes.length / 1000 : BUILD_S;
+      const unbuilt: Unbuilt[] = [];
+      for (const plan of wanted) {
+        const away = distanceToTile(fmx, fmy, plan.tile, cosLat), full = isFull(plan, away);
+        const have = this.tiles.get(plan.key);
+        if (have && !(have.data?.lite && full)) continue;
+        const failed = this.failures.get(plan.key);
+        if (failed && now < failed.at) continue;
+        // (the times are of both kinds together, and a full tile takes about twice as long as a light one)
+        const build = full ? took * 1.5 : took;
+        // so far on will the player be by the time it could be there
+        const on = this.speed * (build + AROUND_BUILD_S) / cosLat;
+        const later = distanceToTile(fmx + Math.sin(heading) * on, fmy + Math.cos(heading) * on, plan.tile, cosLat);
+        const left = this.streamPlan!.atOnce.has(plan.key) ? 0
+          : screen || have && flightDetail > 0.5 && this.speed > FLY_BY ? Infinity
+          : timeLeft(away, have ? DETAIL_SHOWS_M : this.hazeFar, this.speed, later);
+        unbuilt.push({ key: plan.key, left, build });
+      }
+      this.builders = buildersFor(unbuilt, crew);
+    }
     const upgrades: PlannedTile[] = [];
     // The second pass handles only postponed upgrades. Never postpone the
     // ground under the aircraft while filling a distant corridor.
     for (const pass of [wanted, upgrades]) for (const plan of pass) {
-      const full = screen
-        ? this.ringKeys.has(plan.key)
-        : arrival.has(plan.key) || distanceToTile(fmx, fmy, plan.tile, cosLat) <= fullLimit;
+      const away = distanceToTile(fmx, fmy, plan.tile, cosLat);
+      const full = isFull(plan, away) || detailNext && pass === upgrades;
       const have = this.tiles.get(plan.key);
+      if (detailNext && pass === wanted && have?.data?.lite && !full && away <= this.carRing()) { upgrades.push(plan); continue; }
       if ((have && !(have.data?.lite && full)) || this.pending.has(plan.key)) continue;
-      if (gapsFirst && pass === wanted && have && !screen && distanceToTile(fmx, fmy, plan.tile, cosLat) > 800) {
+      if (gapsFirst && pass === wanted && have && !screen && away > 800) {
         upgrades.push(plan);
         continue;
       }
       const failed = this.failures.get(plan.key);
       if (failed && now < failed.at) continue;
       if (this.pending.size >= flightCap) break;
+      // One far off waits for its turn here, not among those under way: the next one needed soon finds a place.
+      if (this.builders && this.pending.size >= 3 * (this.builders.get(plan.key) ?? 1)) continue;
       // Let the GPU catch up before building another distant tile. Ground
       // near the player and explicit destinations must remain schedulable.
       if (!screen && !burst && !starting && !full && !destination && this.uploadBacklog > 200) continue;
@@ -1076,16 +1161,19 @@ export class WorldTiles {
 
   private pump() {
     const hidden = globalThis.document?.hidden;
-    if (this.disposed || (hidden && !this.starting) || !this.ready?.length) return;
+    if (this.disposed || this.still || (hidden && !this.starting) || !this.ready?.length) return;
     this.ready = this.ready.filter((r) => this.pending.get(r.key)?.id === r.id && this.jobs.has(r.id));
     const order = new Map((this.streamPlan?.wanted ?? []).map((t, i) => [t.key, i]));
-    this.ready.sort((a, b) => (order.get(a.key) ?? 1e9) - (order.get(b.key) ?? 1e9));
+    const limit = (key: string) => this.builders ? this.builders.get(key) ?? 1 : 1e9;
+    this.ready.sort((a, b) => limit(b.key) - limit(a.key) || (order.get(a.key) ?? 1e9) - (order.get(b.key) ?? 1e9));
     const queueSize = WORKER_QUEUE;
     // Include jobs already running when the tab went into the background.
-    let slots = hidden ? BACKGROUND_BUILDS - this.load.reduce((sum, n) => sum + n, 0) : Infinity;
+    let busy = this.load.reduce((sum, n) => sum + n, 0);
+    let slots = hidden ? BACKGROUND_BUILDS - busy : Infinity;
     while (this.ready.length && slots-- > 0) {
       let worker = -1, bestHits = -1;
       const next = this.ready[0];
+      if (busy++ >= limit(next.key)) return;
       for (let i = 0, crew = this.crew(); i < crew; i++) {
         if (!this.workerReady[i] || this.load[i] >= queueSize) continue;
         const cache = this.workerCache?.get(this.workers[i]);
@@ -1480,8 +1568,8 @@ export class WorldTiles {
    * fires, skins), so only what this draw needs: the fade when it differs from the draw
    * before (that one set it), the light map only while the lamps are on (the shaders do
    * not read it by day). It used to re-send on every change of tile, many times a frame.
-   * At night the map still changes from tile to tile: the houses of one tile share a
-   * renderOrder (updateFloraDetail, drawOrder.ts) so that happens once per tile.
+   * At night the map still changes from tile to tile: the houses of one tile are drawn one
+   * after another (drawOrder.ts) so that happens once per tile.
    */
   private lampLit<T extends THREE.Mesh>(mesh: T, live: Live): T {
     mesh.onBeforeRender = (_renderer, _scene, _camera, _geometry, material) => {
@@ -1509,17 +1597,27 @@ export class WorldTiles {
     return mesh;
   }
 
-  private addChunk(live: Live, chunk: ChunkData) {
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.BufferAttribute(chunk.positions, 3));
-    geometry.setAttribute('normal', new THREE.BufferAttribute(chunk.normals, 3, true));
-    geometry.setAttribute('aColor', new THREE.BufferAttribute(chunk.colors, 3, true));
-    geometry.setAttribute('aFacade', new THREE.BufferAttribute(chunk.facade, 3));
-    geometry.setAttribute('aGround', new THREE.BufferAttribute(chunk.ground, 1));
-    geometry.setAttribute('aWin', new THREE.BufferAttribute(chunk.win, 4));
-    geometry.setAttribute('aWinSize', new THREE.BufferAttribute(chunk.winSize, 4));
-    geometry.setAttribute('aWindowStart', new THREE.BufferAttribute(chunk.windowStart, 1));
-    geometry.setAttribute('aStyle', new THREE.BufferAttribute(chunk.style, 3));
+  /** Several stretches of an index in one call (WEBGL_multi_draw): houses can be drawn by squares, nearest first. */
+  multiDraw = false;
+
+  /**
+   * Draw a chunk of houses by the squares cullBuildings chose. In the frame itself only: the shadow
+   * maps have materials of their own, the upload queue draws in another scene, and the walls that
+   * fall off a house borrow its callback for their own geometry.
+   */
+  private drawInRuns(mesh: THREE.Mesh) {
+    const { geometry, onBeforeRender: light } = mesh, runs = geometry.userData.runs as HouseRuns | undefined;
+    if (!runs) return;
+    mesh.onBeforeRender = (renderer, scene, camera, drawn, material, group) => {
+      light(renderer, scene, camera, drawn, material, group);
+      if (runs.draws && drawn === geometry && scene === this.root.parent
+        && (material === this.farMat || material === this.distantMat || material === this.perBuildingMat)) runs.begin(geometry);
+    };
+    mesh.onAfterRender = renderer => runs.end(renderer, geometry);
+  }
+
+  private addChunk(live: Live, chunk: HouseChunk) {
+    const geometry = houseGeometry(chunk);
     live.bytes += installFacadeIndex(geometry, chunk, this.uniforms.uSkin.value);
     // aGround*uExag lifts walls in the vertex shader (not in positions): the sphere is
     // raised to the chunk's ground, else a city 600 m up culls the houses by the car.
@@ -1535,11 +1633,10 @@ export class WorldTiles {
       Math.hypot(chunk.radius * Math.SQRT2, chunk.maxHeight) + 20,
     );
     liftSphere(geometry, this.uniforms.uExag.value);
-    for (let i = 1; i < chunk.style.length; i += 3) {
-      if (isAirportStyle(chunk.style[i]) || isCastleStyle(chunk.style[i])) { geometry.userData.perBuildingSkin = true; break; }
-    }
-    const material = geometry.userData.perBuildingSkin ? this.perBuildingMat : this.farMat;
+    if (chunk.ownStyles) geometry.userData.perBuildingSkin = true;
+    const material = chunk.ownStyles ? this.perBuildingMat : this.farMat;
     const mesh = this.lampLit(caster(new THREE.Mesh(geometry, material)), live);
+    this.drawInRuns(mesh);
     mesh.matrixAutoUpdate = false;
     mesh.visible = true;
     live.group.add(mesh);
@@ -1596,16 +1693,23 @@ export class WorldTiles {
     }
   }
 
-  /** Cull only the main pass. Off-camera buildings can still cast visible shadows. */
+  /**
+   * Cull only the main pass. Off-camera buildings can still cast visible shadows. The surfaces'
+   * indices are cut to the cells in view: with a margin while the view is `sweeping`, and what is
+   * left over after that is cut away `trimBytes` a frame (in flight; Infinity: on the ground, see STREET_TRIM).
+   */
   cullBuildings(clip: THREE.Matrix4, eye: THREE.Vector3, far: number, allowDistant = false, sweeping = false, trimBytes = Infinity) {
+    const flying = trimBytes !== Infinity;
+    if (!flying) trimBytes = STREET_TRIM;
     const u = this.uniforms;
     // The full shader can cut away any wall between the camera and the car.
     const keepFull = allowDistant && u.uXray.value > 0.5 ? eye.distanceTo(u.uCar.value) + 8 : 0;
     this.frustum.setFromProjectionMatrix(clip);
     // Only the surface index cache gets a margin. The camera, tile bounds,
     // buildings and props still use the real view on every frame.
-    const margin = sweeping ? this.sweepFrustum.setFromProjectionMatrix(
-      this.sweepClip.makeScale(0.65, 0.8, 1).multiply(clip)) : undefined;
+    const { wide, tall, spare } = flying ? FLIGHT_SWEEP : STREET_SWEEP;
+    const wider = () => this.sweepFrustum.setFromProjectionMatrix(this.sweepClip.makeScale(wide, tall, 1).multiply(clip));
+    let margin = sweeping ? wider() : undefined;
     for (const forest of this.vegetation?.forests ?? []) forest.choose(this.frustum, u.uFogFar.value);
     const box = this.buildingBox, scale = this.sceneScale, relief = this.uniforms.uExag.value;
     for (const live of this.tiles.values()) {
@@ -1633,7 +1737,10 @@ export class WorldTiles {
         if (hit && selection) {
           const index = geometry.index!;
           const version = index.version;
-          live.bytes += selection.update(geometry, this.frustum, box, origin, scale, relief, margin, trimBytes > 0);
+          // A tile new in view stays whole till its turn in flight, where many come at once. On the
+          // ground it is cut straight away, and only what is left over waits for the next frame.
+          if (!flying && trimBytes <= 0) margin ??= wider();
+          live.bytes += selection.update(geometry, this.frustum, box, origin, scale, relief, margin, !flying || trimBytes > 0, spare);
           if (index.version !== version) {
             // A partial copy uploads its written prefix; restoring the source uploads all of it.
             trimBytes -= (index.updateRanges[0]?.count ?? index.count) * index.array.BYTES_PER_ELEMENT;
@@ -1647,16 +1754,19 @@ export class WorldTiles {
         const { boundingBox, userData } = mesh.geometry;
         // A zero mask belongs to the GPU upload queue.
         if (!boundingBox || !mesh.layers.isEnabled(SHADOW_LAYER)) continue;
-        const { min, max } = boundingBox;
-        const [lo, hi] = userData.groundSpan;
-        box.min.set(origin.x + min.x * scale, min.y + lo * relief, origin.z + min.z * scale);
-        box.max.set(origin.x + max.x * scale, max.y + hi * relief, origin.z + max.z * scale);
+        const { min, max } = boundingBox, span = userData.groundSpan;
+        box.min.set(origin.x + min.x * scale, min.y + span[0] * relief, origin.z + min.z * scale);
+        box.max.set(origin.x + max.x * scale, max.y + span[1] * relief, origin.z + max.z * scale);
         box.expandByScalar(2);
         const distance = box.distanceToPoint(eye);
         userData.facadeFar = distance >= (this.facadeRelief ?? 180);
         mesh.geometry.setDrawRange(0, userData.facadeFar ? userData.baseIndexCount : userData.fullIndexCount ?? Infinity);
-        if (this.frustum.intersectsBox(box) && distance <= far) {
+        const runs = userData.runs as HouseRuns | undefined, inRuns = runs && this.multiDraw;
+        if (runs) runs.draws = 0;
+        if (this.frustum.intersectsBox(box) && distance <= far
+          && (!inRuns || runs.choose(mesh.geometry, this.frustum, box, eye, origin, scale))) {
           mesh.layers.enable(0);
+          mesh.renderOrder = chunkOrder(live.order ?? 0, distance);
           // Independent of the 180 m relief cut. Use the closest point of the
           // entire batch and hysteresis so the shader won't flap at the boundary.
           const threshold = mesh.material === this.distantMat ? (this.facadeKeep ?? 450) : (this.facadeSwap ?? 550);
@@ -1684,11 +1794,12 @@ export class WorldTiles {
   updateFloraDetail(eye: THREE.Vector3, above: number, flight = 0) {
     this.groundContact.update(eye, above, this.sceneScale, this.contactTiles());
     // (from the air the small plants and the clutter go sooner: eased every frame, not in the steps
-    // below; High and Ultra are drawn whole, so there the clutter stays)
+    // below. High thins its plants less; only Ultra keeps the clutter: a fence post is under a
+    // pixel from a plane, and there were 200 thousand triangles of such things in view)
     const whole = (this.lodScale ?? 1) > 1;
     const floraScale = 1 + (whole ? 0.75 : 1.5) * flight;
     this.vegetation.setFloraScale(floraScale);
-    this.vegetation.setAloft(whole ? 0 : flight);
+    this.vegetation.setAloft(this.clutterAloft ? 0 : flight);
     this.vegetation.aimForests(eye, above, floraScale);
     // only after 4 m of camera travel (or a new tile, the lamps going on, half a second):
     // the thresholds are hundreds of metres, and the walk over every batch took ~6% of a frame
@@ -1714,7 +1825,8 @@ export class WorldTiles {
         if (bounds) {
           const dx = Math.max(gx + bounds[0] * this.sceneScale - eye.x, 0, eye.x - gx - bounds[2] * this.sceneScale);
           const dz = Math.max(gz + bounds[1] * this.sceneScale - eye.z, 0, eye.z - gz - bounds[3] * this.sceneScale);
-          return Math.hypot(dx, dz);
+          // (thousands of roof cells at once: a root, for Math.hypot is a call that makes garbage)
+          return Math.sqrt(dx * dx + dz * dz);
         }
         // instances stand in the tile's frame, as the plants' bounds (scaled the same way)
         const m = mesh.instanceMatrix.array;
@@ -1726,9 +1838,9 @@ export class WorldTiles {
         return Math.sqrt(best + lift * lift);
       });
       // the tile's houses drawn one after another, nearest tiles first: one change of the
-      // shared façade material's lamp map per tile, not per chunk (see drawOrder.ts)
-      const order = tileBuildingOrder(Math.hypot(gx + span / 2 - eye.x, gz + span / 2 - eye.z));
-      for (const mesh of live.buildings) mesh.renderOrder = order;
+      // shared façade material's lamp map per tile, not per chunk (see drawOrder.ts; the
+      // chunks' own places within it are set as they are culled)
+      live.order = tileBuildingOrder(Math.hypot(gx + span / 2 - eye.x, gz + span / 2 - eye.z));
       const nearRoads = Math.hypot(px, pz, above) < roadReach;
       for (const mesh of live.roadDetail) if (mesh.visible !== nearRoads) {
         mesh.visible = nearRoads;
@@ -1794,6 +1906,27 @@ export class WorldTiles {
       if (d < reach && !this.baseReady(plan)) reach = d;
     }
     return reach;
+  }
+
+  /**
+   * The land as the picture shows it, m from the eye and at most `limit`: how far off the nearest of
+   * it is that is not ready (haze.ts, gapAside: out of the picture a gap counts as further), and
+   * where the circle of tiles ends.
+   */
+  landAhead(eye: LngLat, limit: number, view: LandView) {
+    if (!this.streamPlan) return { ready: limit, end: limit };
+    const { wanted, ring } = this.streamPlan;
+    const x = mercatorX(eye[0]), y = mercatorY(eye[1]), scale = Math.cos(eye[1] * Math.PI / 180);
+    const span = tileSpan(this.options.zoom);
+    let ready = limit;
+    for (const plan of wanted) {
+      const d = distanceToTile(x, y, plan.tile, scale);
+      if (d >= ready || this.baseReady(plan)) continue;
+      const [west, north] = tileCorner(plan.tile);
+      ready = Math.min(ready, d + gapAside(west - x, north - span - y, span, view));
+    }
+    const end = ring ? circleAhead((x - mercatorX(ring.at[0])) * scale, (y - mercatorY(ring.at[1])) * scale, ring.radius, view) : limit;
+    return { ready, end: Math.min(limit, end) };
   }
 
   /**
@@ -2007,7 +2140,11 @@ export class WorldTiles {
     const roads = live.data.features.transportation;
     if (!roads) return false;
     const kx = METERS_PER_DEGREE * Math.cos(lat * Math.PI / 180), ky = METERS_PER_DEGREE;
-    for (let f = 0; f < roads.count; f++) {
+    // (a shot that lands asks this: the thousands of roads that are nowhere near go by their box alone)
+    const { boxes } = roads, padLng = WIDEST_HALF_ROAD / kx, padLat = WIDEST_HALF_ROAD / ky;
+    const west = lng + padLng, east = lng - padLng, south = lat + padLat, north = lat - padLat;
+    for (let f = 0, b = 0; f < roads.count; f++, b += 4) {
+      if (boxes[b] > west || boxes[b + 2] < east || boxes[b + 1] > south || boxes[b + 3] < north) continue;
       const p = roads.properties[f];
       const cls = String(p.class ?? ''), sub = String(p.subclass ?? '');
       if (cls === 'track' || p.surface === 'unpaved') continue;
@@ -2628,6 +2765,7 @@ export class WorldTiles {
       if (x < -r || z < -r || x > span + r || z > span + r) continue;
       if (this.damageTile(live).scorch({ x, z, radius: r, power })) {
         live.groundSamples = undefined;
+        this.streetBreaks++;
         changed = true;
       }
     }
@@ -2902,7 +3040,7 @@ export class WorldTiles {
           high = Math.max(ax + dx * enter, ax + dx * leave);
         }
         const start = Math.max(i0, Math.floor((low - widest) / cell)), last = Math.min(i1, Math.floor((high + widest) / cell));
-        for (let ci = start; ci <= last; ci++) for (const i of cells.get(cellKey(ci, cj)) ?? []) {
+        for (let ci = start; ci <= last; ci++) for (const i of cells.get(cellKey(ci, cj)) ?? NOTHING_NEAR) {
           // too far aside for the widest of them
           const aside = (fell[i + 1] - ax) * dz - (fell[i + 2] - az) * dx;
           if (aside * aside > near2) continue;
@@ -2910,8 +3048,8 @@ export class WorldTiles {
           const pole = kind === PROP_KIND.lamp || kind === RAIL_MAST_KIND;
           if (webOnly && kind !== 0 && !pole) continue;
           if (noFences && kind === PROP_KIND.fence) continue;
-          const key = `${live.key}#${i}`;
-          const down = this.fallen.get(key);
+          // (its name is spelled only where something is down already, and for the one that is hit)
+          const down = this.fallen.size ? this.fallen.get(`${live.key}#${i}`) : undefined;
           if (down && !down.snap) continue; // already down; a broken trunk still stops a shot on the stump
           const charred = kind === PROP_KIND.tree && this.charredTrees?.get(live.key)?.has(i);
           const treeShot = reach === 0 && kind === PROP_KIND.tree;
@@ -2957,7 +3095,7 @@ export class WorldTiles {
           // which side of the path it stood on: +1 toward (-dz, dx), -1 the other way
           const lateral = ((fell[i + 1] - ax) * -dz + (fell[i + 2] - az) * dx) / len * live.data.metersScale;
           const side = Math.abs(lateral) > 0.1 ? Math.sign(lateral) : ((i * 0.618034) % 1 < 0.5 ? 1 : -1);
-          best = { t, point, altitude, key, live, index: i, dirX: dx / len, dirZ: dz / len, side };
+          best = { t, point, altitude, key: `${live.key}#${i}`, live, index: i, dirX: dx / len, dirZ: dz / len, side };
         }
       }
     }
@@ -3171,18 +3309,21 @@ export class WorldTiles {
       const dx = bx - ax, dz = bz - az, dy = toAlt - fromAlt;
       const len2 = dx * dx + dz * dz;
       if (len2 < 1e-12) continue;
+      const reach = SHELTER_GLASS_M / ms, aside2 = reach * reach * len2;
+      const x0 = Math.min(ax, bx) - reach, x1 = Math.max(ax, bx) + reach, z0 = Math.min(az, bz) - reach, z1 = Math.max(az, bz) + reach;
       for (let i = 0, slot = 0; i < glass.length; i += GLASS_STRIDE, slot++) {
+        const gx = glass[i], gz = glass[i + 1];
+        // Every shot and the aim ask about every shelter of the tile: nearly all go by here.
+        if (gx < x0 || gx > x1 || gz < z0 || gz > z1) continue;
+        const aside = (gx - ax) * dz - (gz - az) * dx;
+        if (aside * aside > aside2) continue;
         const key = `${live.key}:glass#${slot}`;
         if (this.shattered.has(key)) continue;
-        const gx = glass[i], gz = glass[i + 1], ground = glass[i + 2] * exaggeration, yaw = glass[i + 3];
+        const ground = glass[i + 2] * exaggeration, yaw = glass[i + 3];
         const c = Math.cos(yaw), s = Math.sin(yaw);
         // shelter-local meters (same yaw as the instance): glass sits near the back and one end
-        const toLocal = (x: number, z: number, alt: number) => {
-          const ex = (x - gx) * ms, ez = (z - gz) * ms;
-          return { x: c * ex - s * ez, y: alt - ground, z: s * ex + c * ez };
-        };
-        const a = toLocal(ax, az, fromAlt), b = toLocal(bx, bz, toAlt);
-        const hitT = glassPaneHit(a.x, a.y, a.z, b.x, b.y, b.z);
+        const aex = (ax - gx) * ms, aez = (az - gz) * ms, bex = (bx - gx) * ms, bez = (bz - gz) * ms;
+        const hitT = glassPaneHit(c * aex - s * aez, fromAlt - ground, s * aex + c * aez, c * bex - s * bez, toAlt - ground, s * bex + c * bez);
         if (hitT == null || hitT < 0 || hitT > 1 || (best && hitT >= best.t)) continue;
         const altitude = fromAlt + dy * hitT;
         const point: LngLat = [from[0] + (to[0] - from[0]) * hitT, from[1] + (to[1] - from[1]) * hitT];

@@ -2,6 +2,7 @@ import { classifyRings, type VectorTile } from '@mapbox/vector-tile';
 import { isPedestrianArea, isPedestrianPaving, railKind } from './roadStyle.ts';
 import { GARAGE_PITCH, type Display } from './doorSteps.ts';
 import { civicKind, type CivicPoint } from './civicSites.ts';
+import { hypot } from './hypot.ts';
 import { industrialPoint, type IndustrialPoint } from './industrialSites.ts';
 import { venueKind, type VenuePoint } from './venueSites.ts';
 
@@ -18,8 +19,8 @@ const OCCUPIED = /^(house|residential|apartments|terrace|detached|semidetached_h
 function contains(ring: Point[], x: number, z: number) {
   let inside = false;
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const [ax, az] = ring[i], [bx, bz] = ring[j];
-    if ((az > z) !== (bz > z) && x < (bx - ax) * (z - az) / (bz - az) + ax) inside = !inside;
+    const a = ring[i], b = ring[j], az = a[1], bz = b[1];
+    if ((az > z) !== (bz > z) && x < (b[0] - a[0]) * (z - az) / (bz - az) + a[0]) inside = !inside;
   }
   return inside;
 }
@@ -31,8 +32,9 @@ function contains(ring: Point[], x: number, z: number) {
 export function stationCovers(vt: VectorTile, extent: number, scale: number) {
   const layer = vt.layers.transportation;
   if (!layer) return null;
-  type Span = [number, number, number, number];
-  const platforms: Span[] = [], tracks: Span[] = [];
+  // x, z of both ends, span after span; and the box round them all: most houses are nowhere near
+  const platforms = { ends: [] as number[], box: [Infinity, Infinity, -Infinity, -Infinity] };
+  const tracks = { ends: [] as number[], box: [Infinity, Infinity, -Infinity, -Infinity] };
   const k = extent / layer.extent;
   for (let i = 0; i < layer.length; i++) {
     const f = layer.feature(i), p = f.properties;
@@ -47,21 +49,32 @@ export function stationCovers(vt: VectorTile, extent: number, scale: number) {
       const dx = (b.x - a.x) * k / steps, dz = (b.y - a.y) * k / steps;
       for (let s = 0; s < steps; s++) {
         const x = a.x * k + s * dx, z = a.y * k + s * dz;
-        spans.push([x, z, x + dx, z + dz]);
+        spans.ends.push(x, z, x + dx, z + dz);
+        spans.box[0] = Math.min(spans.box[0], x); spans.box[2] = Math.max(spans.box[2], x);
+        spans.box[1] = Math.min(spans.box[1], z); spans.box[3] = Math.max(spans.box[3], z);
       }
     }
   }
-  if (!platforms.length || !tracks.length) return null;
+  if (!platforms.ends.length || !tracks.ends.length) return null;
   return (tags: Tags, ring: Point[], unit = 1) => {
+    let left = Infinity, right = -Infinity, front = Infinity, back = -Infinity;
+    for (const p of ring) {
+      const x = p[0]*unit, z = p[1]*unit;
+      left = Math.min(left,x); right = Math.max(right,x);
+      front = Math.min(front,z); back = Math.max(back,z);
+    }
+    const apart = ({ box }: typeof tracks) => box[0] > right || box[2] < left || box[1] > back || box[3] < front;
+    if (apart(platforms) || apart(tracks)) return false;
     const kind = String(tags.building || tags['building:part'] || tags.subclass || tags.class || '');
     if (!/^(|yes|building|roof|canopy|train_station)$/.test(kind) || Number(tags['building:levels'] ?? tags.levels) > 1) return false;
-    let left = Infinity, right = -Infinity, front = Infinity, back = -Infinity;
-    for (const [x,z] of ring) {
-      left = Math.min(left,x*unit); right = Math.max(right,x*unit);
-      front = Math.min(front,z*unit); back = Math.max(back,z*unit);
-    }
-    const covered = (spans: Span[]) => spans.some(([x,z,u,v]) => x >= left && x <= right && z >= front && z <= back
-      && contains(ring, x / unit, z / unit) && contains(ring, u / unit, v / unit));
+    const covered = ({ ends }: typeof tracks) => {
+      for (let i = 0; i < ends.length; i += 4) {
+        const x = ends[i], z = ends[i + 1];
+        if (x >= left && x <= right && z >= front && z <= back
+          && contains(ring, x / unit, z / unit) && contains(ring, ends[i + 2] / unit, ends[i + 3] / unit)) return true;
+      }
+      return false;
+    };
     return covered(platforms) && covered(tracks);
   };
 }
@@ -98,8 +111,8 @@ export function plazaPavilions(vt: VectorTile, extent: number, kiosks: Point[]) 
     if (!kiosk && ((!islands.size && !kiosks.length) || !/^(|yes|building|commercial|retail|shop)$/.test(kind))) return false;
     let twice = 0;
     for (let i = 0; i < ring.length; i++) {
-      const [x,z] = ring[i], [u,v] = ring[(i+1) % ring.length];
-      if (Math.hypot(u-x, v-z) * scale > 15) return false;
+      const p = ring[i], q = ring[(i+1) % ring.length], x = p[0], z = p[1], u = q[0], v = q[1];
+      if (hypot(u-x, v-z) * scale > 15) return false;
       twice += x*v - z*u;
     }
     if (Math.abs(twice) * scale * scale > 150) return false;
@@ -196,7 +209,7 @@ export function solidPart(tags: Tags, ring: Point[], scale: number, height: numb
 
   let twice = 0, longest = 0, dx = 0, dz = 0;
   for (let i = 0; i < ring.length; i++) {
-    const [x,z] = ring[i], [u,v] = ring[(i+1) % ring.length];
+    const p = ring[i], q = ring[(i+1) % ring.length], x = p[0], z = p[1], u = q[0], v = q[1];
     twice += x*v - z*u;
     const len2 = (u-x)**2 + (v-z)**2;
     if (len2 > longest) { longest = len2; dx = u-x; dz = v-z; }
@@ -205,8 +218,8 @@ export function solidPart(tags: Tags, ring: Point[], scale: number, height: numb
   if (!longest || !area) return 'panel';
   const unit = scale / Math.sqrt(longest);
   let u0 = Infinity, v0 = Infinity, u1 = -Infinity, v1 = -Infinity;
-  for (const [x,z] of ring) {
-    const u = (x*dx + z*dz) * unit, v = (z*dx - x*dz) * unit;
+  for (const p of ring) {
+    const x = p[0], z = p[1], u = (x*dx + z*dz) * unit, v = (z*dx - x*dz) * unit;
     u0 = Math.min(u0,u); u1 = Math.max(u1,u); v0 = Math.min(v0,v); v1 = Math.max(v1,v);
   }
   const span = Math.max(u1-u0, v1-v0), depth = Math.min(u1-u0, v1-v0);

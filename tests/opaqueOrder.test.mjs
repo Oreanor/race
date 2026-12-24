@@ -20,3 +20,10 @@ test('opaque vehicle parts group by linked program within a single draw priority
   assert.ok(compare({...a,z:0},a)<0);
   assert.ok(compare({...a,id:10},a)>0);
 });
+
+test('what stands is drawn before the ground and the sky it hides, each keeping its own layers', () => {
+  const at = { land:-4, lawn:-3.9, water:-3, kerb:-1.05, road:-1, paint:-0.95, dome:-20, stars:-19, clouds:-18, car:0, house:0.2, trim:0.5 };
+  const items = Object.entries(at).map(([name,renderOrder],id) => ({ name, renderOrder, groupOrder:0, z:0, id, material:{ id, depthTest:true, depthWrite:true }, object:{ userData:{} } }));
+  const names = [...items].sort(opaqueOrder({ properties:new Map() })).map(i => i.name).join(' ');
+  assert.equal(names, 'car house trim kerb road paint water land lawn dome stars clouds');
+});

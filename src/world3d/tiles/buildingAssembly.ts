@@ -1,35 +1,51 @@
-import { VectorTile, classifyRings } from '@mapbox/vector-tile';
-import { PbfReader } from 'pbf';
 import { prepareRing } from './buildTile.ts';
 import { partTop } from './buildingForm.ts';
 import { venueAt, venuePoints, type Venue, type VenuePoint } from './venueSites.ts';
 import type { TileId } from '../mercator.ts';
+import { outlinePoints, outlinesOf, readVectorTile } from './tileReader.ts';
 
 type Point = [number, number];
 export type BuildingAssembly = { key: string; height: number; base: number; contours: Point[][]; local?: Map<string, Point[]>; tiles?: TileId[]; outline?: Point[]; crest?: number; venue?: Venue; /** A part has a courtyard inside. */ holes?: boolean };
 type Part = { tile: TileId; id: string; ring: Point[]; height: number; base: number; parent: number; holes: boolean };
 export type BuildingSource = { tile: TileId; buffer: ArrayBuffer };
-// Neighbour tiles participate in several assemblies. Decode their polygons once;
+/** A building part cut by its tile's edge, clipped to the tile and in its own units. */
+type CutPart = { id: string; height: number; base: number; holes: boolean; local: Point[];
+  /** its walls along the edge: from corner i to the next; the coordinate that stays; which side of the cut it stands on */
+  cuts: { i: number; axis: 0 | 1; side: number }[] };
+// Neighbour tiles participate in several assemblies. Look through their polygons once;
 // weak keys let the worker's bounded vector cache control their lifetime.
-const decodedSources = new WeakMap<ArrayBuffer, {
-  extent: number;
-  venues: VenuePoint[];
-  features: { f: number; height: number; base: number; polygons: ReturnType<typeof classifyRings> }[];
-}>();
+// Only what an edge cuts can go on in the next tile, a few of a tile's thousands of houses:
+// the rest is part of no assembly and is left out here.
+const decodedSources = new WeakMap<ArrayBuffer, { extent: number; venues: VenuePoint[]; parts: CutPart[] }>();
 
 function decodeSource(buffer: ArrayBuffer) {
   const cached = decodedSources.get(buffer);
   if (cached) return cached;
-  const vt = new VectorTile(new PbfReader(buffer));
-  const layer = vt.layers.building;
-  const decoded = { extent: layer?.extent ?? 4096, venues: venuePoints(vt), features: [] as { f: number; height: number; base: number; polygons: ReturnType<typeof classifyRings> }[] };
-  if (layer) for (let f = 0; f < layer.length; f++) {
-    const feature = layer.feature(f), props = feature.properties;
-    if (feature.type !== 3 || props.hide_3d === true || props.hide_3d === 'true') continue;
+  const vt = readVectorTile(buffer);
+  const layer = vt.layers.building, shapes = outlinesOf(vt), extent = layer?.extent ?? 4096;
+  const decoded = { extent, venues: venuePoints(vt), parts: [] as CutPart[] };
+  if (layer && shapes) for (let f = 0; f < layer.length; f++) for (let p = shapes.polygons[f]; p < shapes.polygons[f + 1]; p++) {
+    const { boxes, rings } = shapes;
+    if (boxes[p * 4] >= 0.01 && boxes[p * 4 + 1] >= 0.01 && boxes[p * 4 + 2] <= extent - 0.01 && boxes[p * 4 + 3] <= extent - 0.01) continue;
+    const props = layer.feature(f).properties;
+    if (props.hide_3d === true || props.hide_3d === 'true') continue;
+    const local = prepareRing(outlinePoints(shapes, rings[p]), extent);
+    if (local.length < 3) continue;
+    const area = local.reduce((sum, p, i) => { const q = local[(i + 1) % local.length]; return sum + p[0] * q[1] - q[0] * p[1]; }, 0);
+    if (Math.abs(area) < 0.01) continue; // buffered neighbours may clip to a line
+    const cuts: CutPart['cuts'] = [];
+    for (let i = 0; i < local.length; i++) {
+      const a = local[i], b = local[(i + 1) % local.length];
+      const vertical = Math.abs(a[0] - b[0]) < 0.01 && (Math.abs(a[0]) < 0.01 || Math.abs(a[0] - extent) < 0.01);
+      const horizontal = Math.abs(a[1] - b[1]) < 0.01 && (Math.abs(a[1]) < 0.01 || Math.abs(a[1] - extent) < 0.01);
+      if (!vertical && !horizontal) continue;
+      const axis = vertical ? 0 : 1;
+      cuts.push({ i, axis, side: a[axis] < extent / 2 ? -1 : 1 });
+    }
+    if (!cuts.length) continue;
     const reported = Number(props.render_height ?? props.height);
     const base = Math.max(0, Number(props.render_min_height ?? props.min_height ?? 0) || 0);
-    const height = partTop(reported, base);
-    decoded.features.push({ f, height, base, polygons: classifyRings(feature.loadGeometry()) });
+    decoded.parts.push({ id: `${f}:${p - shapes.polygons[f]}`, height: partTop(reported, base), base, holes: rings[p + 1] - rings[p] > 1, local, cuts });
   }
   decodedSources.set(buffer, decoded);
   return decoded;
@@ -82,30 +98,21 @@ export function assembleBuildings(sources: BuildingSource[], target: TileId, nee
     if (!buffer.byteLength) continue;
     const decoded = decodeSource(buffer);
     for (const p of decoded.venues) venues.push({x:tile.x*4096+p.x,y:tile.y*4096+p.y,kind:p.kind});
-    const extent = decoded.extent, scale = 4096 / extent;
-    for (const { f, height, base, polygons } of decoded.features) {
-      polygons.forEach((polygon, pi) => {
-        const local = prepareRing(polygon[0], extent);
-        if (local.length < 3) return;
-        const area = local.reduce((sum, p, i) => { const q = local[(i + 1) % local.length]; return sum + p[0] * q[1] - q[0] * p[1]; }, 0);
-        if (Math.abs(area) < 0.01) return; // buffered neighbours may clip to a line
-        const index = parts.length;
-        const ring: Point[] = local.map(([x, y]) => [tile.x * 4096 + x * scale, tile.y * 4096 + y * scale]);
-        parts.push({ tile, id: `${f}:${pi}`, ring, height, base, parent: index, holes: polygon.length > 1 });
-        for (let i = 0; i < local.length; i++) {
-          const a = local[i], b = local[(i + 1) % local.length];
-          const vertical = Math.abs(a[0] - b[0]) < 0.01 && (Math.abs(a[0]) < 0.01 || Math.abs(a[0] - extent) < 0.01);
-          const horizontal = Math.abs(a[1] - b[1]) < 0.01 && (Math.abs(a[1]) < 0.01 || Math.abs(a[1] - extent) < 0.01);
-          if (!vertical && !horizontal) continue;
-          const axis = vertical ? 0 : 1, other = 1 - axis;
-          const at = Math.round(ring[i][axis]);
-          const lo = Math.min(ring[i][other], ring[(i + 1) % ring.length][other]);
-          const hi = Math.max(ring[i][other], ring[(i + 1) % ring.length][other]);
-          const key = `${axis}:${at}`;
-          let list = seams.get(key); if (!list) seams.set(key, list = []);
-          list.push({ part: index, lo, hi, side: a[axis] < extent / 2 ? -1 : 1 });
-        }
-      });
+    const scale = 4096 / decoded.extent;
+    for (const { id, height, base, holes, local, cuts } of decoded.parts) {
+      const index = parts.length;
+      // (the weld below moves these points: every assembly needs its own)
+      const ring: Point[] = local.map(([x, y]) => [tile.x * 4096 + x * scale, tile.y * 4096 + y * scale]);
+      parts.push({ tile, id, ring, height, base, parent: index, holes });
+      for (const { i, axis, side } of cuts) {
+        const other = 1 - axis;
+        const at = Math.round(ring[i][axis]);
+        const lo = Math.min(ring[i][other], ring[(i + 1) % ring.length][other]);
+        const hi = Math.max(ring[i][other], ring[(i + 1) % ring.length][other]);
+        const key = `${axis}:${at}`;
+        let list = seams.get(key); if (!list) seams.set(key, list = []);
+        list.push({ part: index, lo, hi, side });
+      }
     }
   }
   const root = (i: number): number => {
@@ -165,12 +172,17 @@ export function assembleBuildings(sources: BuildingSource[], target: TileId, nee
 export function foundationHeight(assembly: BuildingAssembly,
   sample: (tile: TileId, u: number, v: number) => number | undefined) {
   if (!assembly.tiles) return;
-  const corners = assembly.outline && new Set(assembly.outline.map(String));
+  // the corners' y by their x: exact, and without a string for every corner of an airport
+  let corners: Map<number, number[]> | undefined;
+  if (assembly.outline) {
+    corners = new Map();
+    for (const [x, y] of assembly.outline) { const list = corners.get(x); if (list) list.push(y); else corners.set(x, [y]); }
+  }
   let crest = -Infinity;
   for (const [i, ring] of assembly.contours.entries()) {
     const tile = assembly.tiles[i];
     for (const p of ring) {
-      if (corners && !corners.has(String(p))) continue;
+      if (corners && !corners.get(p[0])?.includes(p[1])) continue;
       const h = sample(tile, p[0]/4096-tile.x, p[1]/4096-tile.y);
       if (h == null || !Number.isFinite(h)) return;
       crest = Math.max(crest, h);

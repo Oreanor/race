@@ -68,7 +68,9 @@
   background:var(--ui-bg);color:var(--ui-ink);box-shadow:var(--ui-shadow);
   border-radius:var(--ui-radius-sm);font:700 14px/1.35 var(--ui-font);
 }
-.game-shell:has(.clock-hud:not(.is-hidden)) .skin-loading{top:88px}
+/* Never `.game-shell:has(…)`: with it, every text changed anywhere on the page (the metres on a
+   marker, several a frame) made the browser restyle the whole page, 7 ms a frame while driving. */
+.skin-loading.is-under-clock{top:88px}
 .skin-loading::before{
   content:"";width:18px;height:18px;border:3px solid var(--ui-line);
   border-top-color:var(--ui-accent);border-radius:50%;animation:car-preview-spin .7s linear infinite;
@@ -78,7 +80,6 @@
   transform:translateX(-50%);padding:10px 16px;border:0;border-radius:var(--ui-radius-sm);
   background:var(--ui-bg);color:var(--ui-ink);text-align:center;text-shadow:none;
   font:650 13px/1.35 var(--ui-font);letter-spacing:0;box-shadow:var(--ui-shadow);
-  backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
 }
 @media(max-width:800px){.mission-toast{bottom:18px;font-size:12px;padding:8px 14px}}
 .car-card.selected,.city-option.selected,.city-option:hover{background:#e2ebf0}
@@ -115,25 +116,29 @@
 /* ---- fuel gauge ---- */
 .fuel-gauge{position:absolute;z-index:6;left:24px;bottom:12px;display:flex;align-items:flex-end;gap:8px;color:#f8f6e8;filter:drop-shadow(0 2px 5px #000a);pointer-events:none}
 .fuel-gauge svg{display:block;overflow:visible}
+.gauge-dial{position:relative}
+/* what moves every frame is a layer of its own, moved by the graphics card: painted into the page,
+   each of these had the browser lay out and paint it anew for every frame of the game */
+.fuel-gauge,.speed-hud,.fuel-needle,.compass-rose,.mission-indicator-arrow,.traffic-indicator-arrow{will-change:transform}
 .fuel-arc{fill:none;stroke:#f8f6e8cc;stroke-width:5;stroke-linecap:round}
 .fuel-arc-low{fill:none;stroke:#ff4b3e;stroke-width:5;stroke-linecap:round}
 .fuel-tick{stroke:#f8f6e8;stroke-width:2;stroke-linecap:round}
 .fuel-label{fill:#f8f6e8;font:700 10px ui-monospace,monospace}
-.fuel-needle line{stroke:#ff6b3d;stroke-width:3;stroke-linecap:round}
-.fuel-needle{transition:transform .25s ease-out}
-.fuel-hub{fill:#263d38;stroke:#f8f6e8;stroke-width:2}
+/* in the dial's own measure, 120 by 70: from 22 down to 66, turning about 62 */
+.fuel-needle{position:absolute;left:calc(50% - 1.5px);top:31.43%;width:3px;height:62.86%;border-radius:1.5px;background:#ff6b3d;transform-origin:50% 90.91%;transition:transform .25s ease-out}
+.fuel-hub{position:absolute;box-sizing:border-box;left:calc(50% - 5.5px);top:calc(88.57% - 5.5px);width:11px;height:11px;border:2px solid #f8f6e8;border-radius:50%;background:#263d38}
 .fuel-readout{display:grid;gap:2px;padding-bottom:4px;font-variant-numeric:tabular-nums}
 .fuel-readout strong{font-size:18px;line-height:1;font-weight:700}
 .fuel-readout small{font-size:11px;font-weight:600;opacity:.8}
 .fuel-readout span{font-size:10px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;opacity:.9}
 .fuel-gauge.is-low .fuel-readout strong,.fuel-gauge.is-redline .fuel-readout strong{color:#ff7a6b;animation:fuel-blink 1s steps(2,start) infinite}
-.fuel-gauge.is-redline .fuel-needle line{stroke:#ff3b2e}
+.fuel-gauge.is-redline .fuel-needle{background:#ff3b2e}
 .gauge-col{display:grid;justify-items:center;gap:3px}
 .gauge-caption{font-size:10px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;opacity:.9;white-space:nowrap;font-variant-numeric:tabular-nums}
 .fuel-gauge.is-refuelling .tank-gauge + .gauge-caption{color:#9ff0b8}
 .tank-icon{fill:none;stroke:#f8f6e8aa;stroke-width:1.5;stroke-linejoin:round;stroke-linecap:round}
 .fuel-gauge.is-low .tank-icon{stroke:#ff4b3e;animation:fuel-blink 1s steps(2,start) infinite}
-.fuel-gauge.is-refuelling .tank-gauge .fuel-needle line{stroke:#9ff0b8}
+.fuel-gauge.is-refuelling .tank-gauge .fuel-needle{background:#9ff0b8}
 @keyframes fuel-blink{to{opacity:.35}}
 .fuel-out h2{color:#ff6b55}
 @media(max-width:800px){.fuel-gauge{left:12px;bottom:8px}.fuel-gauge svg{width:96px;height:56px}}
@@ -288,24 +293,14 @@
 .game-shell[data-theme='night'] .city-list{
   /* solid panel — translucent --ui-bg made a seam over the card vs the world */
   background:#161e28;border-color:#3d4b5c99;
-  backdrop-filter:none;-webkit-backdrop-filter:none;
 }
 .game-shell[data-theme='night'] .city-option.selected,.game-shell[data-theme='night'] .city-option:hover{background:#243040}
 .game-shell[data-theme='night'] .drive{background:var(--ui-accent);color:#0e1620}
 .game-shell[data-theme='night'] .drive:hover{background:var(--ui-accent-hover)}
 .game-shell[data-theme='night'] .drive>span{color:#0e1620cc}
 .game-shell[data-theme='night'] .ui-backdrop{background:var(--ui-backdrop)}
-.trip-card,
-.roster-hud,
-.wallet-hud,
-.clock-hud,
-.mission-toast,
-.map-hint,
-.settings,
-.ui-dialog,
-.net-online{
-  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
-}
+/* no backdrop-filter on the plaques: the browser would blur the game's picture under each of
+   them anew every frame, on the same graphics card the game draws with */
 .ui-backdrop{position:absolute;inset:0;z-index:70;display:flex;align-items:center;justify-content:center;padding:16px;background:#eef3f566;backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px);animation:ui-fade .14s ease-out}
 .ui-dialog{width:min(380px,100%);max-height:calc(100dvh - 32px);overflow:auto;display:flex;flex-direction:column;gap:12px;padding:20px;border-radius:var(--ui-radius);background:var(--ui-bg);color:var(--ui-ink);box-shadow:var(--ui-shadow);font-family:var(--ui-font);animation:ui-rise .16s ease-out}
 .ui-dialog.is-wide{width:min(460px,100%)}
@@ -621,10 +616,10 @@
 .traffic-indicator.is-onscreen .traffic-indicator-arrow{background:var(--traffic-color,#fff)}
 
 /* clock + date: own plaque, centered top */
-.clock-hud{position:absolute;z-index:12;top:8px;left:50%;transform:translateX(-50%);padding:4px 14px 5px;border-radius:var(--ui-radius-sm);background:var(--ui-bg);color:var(--ui-ink);box-shadow:var(--ui-shadow);pointer-events:none;font-family:var(--ui-font);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);text-align:center;line-height:1.08}
+.clock-hud{position:absolute;z-index:12;top:8px;left:50%;transform:translateX(-50%);padding:4px 14px 5px;border-radius:var(--ui-radius-sm);background:var(--ui-bg);color:var(--ui-ink);box-shadow:var(--ui-shadow);pointer-events:none;font-family:var(--ui-font);text-align:center;line-height:1.08}
 .clock-hud{opacity:1;visibility:visible;transition:opacity .45s ease,visibility 0s}
 .clock-hud.is-hidden{opacity:0;visibility:hidden;transition:opacity .45s ease,visibility 0s .45s}
-.game-shell:has(.survival-hud:not([hidden])) .clock-hud{visibility:hidden}
+.survival-hud:not([hidden])~.clock-hud{visibility:hidden}
 .survival-hud{position:absolute;z-index:12;top:10px;left:50%;transform:translateX(-50%);white-space:nowrap;pointer-events:none;padding:8px 15px;border-radius:var(--ui-radius-sm);background:#241c1bf2;border-bottom:2px solid #fe6939;color:#ffe7c0;box-shadow:var(--ui-shadow);font:700 14px/1.2 var(--ui-font);font-variant-numeric:tabular-nums}
 .clock-hud .local-place{display:block;margin:0;min-width:0;max-width:60vw;color:inherit;text-shadow:none;font-size:22px;font-weight:750;letter-spacing:.2px;line-height:1.15;white-space:normal}
 .clock-hud .local-district{display:block;margin:0;min-width:0;max-width:60vw;color:inherit;text-shadow:none;font-size:13px;font-weight:650;letter-spacing:.2px;line-height:1.35;white-space:normal;opacity:.75}
@@ -724,9 +719,9 @@
 }
 /* Keep the real logo above the departing film. The loading image and the
    map stay below it, even when the map finishes loading during the move. */
-.game-shell:has(.intro-movie.is-releasing) .brand-stage{z-index:1001;overflow:hidden}
-.game-shell:has(.intro-movie.is-releasing) .brand-stage-slot{animation:intro-fade .46s ease .86s both}
-.game-shell:has(.intro-movie.is-releasing) .brand-stage *{pointer-events:none}
+.game-shell[data-intro-leaving] .brand-stage{z-index:1001;overflow:hidden}
+.game-shell[data-intro-leaving] .brand-stage-slot{animation:intro-fade .46s ease .86s both}
+.game-shell[data-intro-leaving] .brand-stage *{pointer-events:none}
 
 /* Keep the spawn pin visible in the menu while the gameplay overlays fade away. */
 .roster-hud,.wallet-hud,.map-marker-layer,.map-label-filters{transition:opacity .45s ease,visibility 0s}
@@ -745,7 +740,6 @@
   top:calc(100% + 8px);padding:6px;border:0;border-radius:var(--ui-radius);
   /* solid: the drive button under it must not show through */
   background:#fbfcfa;box-shadow:var(--ui-shadow);
-  backdrop-filter:none;-webkit-backdrop-filter:none;
   scrollbar-color:#22313a33 transparent;font-family:var(--ui-font);
 }
 .trip-card .city-option{

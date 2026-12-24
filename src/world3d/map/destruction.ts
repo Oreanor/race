@@ -1,13 +1,15 @@
 import * as THREE from 'three';
 import earcut from 'earcut';
 import { MAP_STOREY } from '../../game/buildings/BuildingStyles.ts';
-import { ROOF_STRIDE, type FootprintData, type TileData } from '../tiles/buildTile.ts';
+import { ROOF_STRIDE, type FootprintData } from '../tiles/buildTile.ts';
+import { charVertex, houseRow, houseRows, houseStorey, houseY, setHousePoint, setHouseRow, setHouseY, type HouseTile } from '../tiles/housePack.ts';
 import { latFromMercator, lngFromMercator, tileSpan, type LngLat } from '../mercator.ts';
 import { insideFootprint } from './footprintQuery.ts';
 import { towerSupports } from './towerSupport.ts';
 import { roofBatches } from './vegetation.ts';
 import type { FallingStoreys } from './FallingStoreys.ts';
 import type { CrumblingWalls } from './CrumblingWalls.ts';
+import { HAZE_SHARE } from './shaders/skyLight.ts';
 
 /** Damage survives tile eviction, but no meshes or tile data are retained by a run. */
 type Hit = { x: number; z: number; radius: number; power: number };
@@ -235,12 +237,13 @@ export class Soot {
         }`,
       fragmentShader: `
         uniform vec3 uCameraPos;
-        uniform float uFogNear, uFogFar, uTileFade;
+        uniform float uTileFade;
+        ${HAZE_SHARE}
         varying vec3 vEdge;
         varying vec3 vWorld;
         void main() {
           float d = length(vec2(vEdge.x - clamp(vEdge.x, 0.0, vEdge.z), vEdge.y));
-          float visible = (1.0 - smoothstep(uFogNear, uFogFar, distance(vWorld, uCameraPos))) * uTileFade;
+          float visible = (1.0 - hazeShare(distance(vWorld, uCameraPos), vWorld.y)) * uTileFade;
           float fade = 1.0 - smoothstep(0.0, 1.0, d);
           gl_FragColor = vec4(0.0, 0.0, 0.0, 0.8 * fade * fade * visible);
         }`,
@@ -422,7 +425,7 @@ export class DamagedTile {
   private retiringIndex?: Map<number, number[]>;
   private get f() { return this.tile.footprints; }
 
-  constructor(private tile: TileData, private saved: Damage, private group: THREE.Group, private buildings: THREE.Mesh[],
+  constructor(private tile: HouseTile, private saved: Damage, private group: THREE.Group, private buildings: THREE.Mesh[],
     private material: THREE.Material, private terrain?: (x: number, z: number) => number, private falls?: FallingStoreys,
     deferRubble = false, private supportLost?: (weld: string, key: string, total: number) => void, private walls?: CrumblingWalls) {
     if (saved.streets.length) {
@@ -496,14 +499,12 @@ export class DamagedTile {
   storeys(b: number): Storeys {
     const base = this.f.bases[b], height = this.f.heights[b];
     for (const { chunk, start, end } of this.index()[b] ?? []) {
-      const { positions, facade, win } = this.tile.chunks[chunk];
-      if (!win) continue;
+      const walls = this.tile.chunks[chunk];
       for (let i = start; i < end; i++) {
-        const step = win[i * 4 + 3], rows = win[i * 4 + 1];
-        if (win[i * 4] < 1 || rows < 1 || step <= 0) continue;
+        const rows = houseRows(walls.place, i), step = rows && houseStorey(walls, i);
+        if (step <= 0) continue;
         // A wall quad starts with its two feet. Its upper corners share the crest datum.
-        const top = (i + 2) * 3 + 1;
-        const bottom = positions[top] - facade[top] * step;
+        const bottom = houseY(walls.place, i + 2) - houseRow(walls, i + 2) * step;
         const count = Math.max(1, Math.min(rows, Math.round((height - bottom) / step)));
         return { bottom, step, count };
       }
@@ -545,22 +546,21 @@ export class DamagedTile {
     if (crumble) this.walls?.shed(this.group, f, b, left, this.buildings, runs, this.tile.metersScale, this.terrain);
     for (const { chunk, start, end } of runs) {
       // On a partial cut the existing roof closes the surviving floors.
-      const { positions: xyz, win, facade, style } = this.tile.chunks[chunk];
-      if (!left) xyz.fill(0, start * 3, end * 3);
+      const walls = this.tile.chunks[chunk], { place } = walls;
+      if (!left) for (let v = start; v < end; v++) setHousePoint(place, v, 0, 0, 0);
       else for (let v = start; v < end; v++) {
-        // Negative skin IDs mark burnt walls. Keep the original skin and window layout.
-        if (style && style[v * 3] >= 0) style[v * 3] = -1 - style[v * 3];
-        const i = v * 3 + 1;
-        if (xyz[i] <= left) continue;
+        charVertex(place, v);
+        const y = houseY(place, v);
+        if (y <= left) continue;
         // Trim the texture at the same floor. Otherwise all the old windows
         // would be squeezed onto the surviving part of the wall.
-        const step = win?.[v * 4 + 3];
-        if (step > 0 && win[v * 4] >= 0) facade[i] -= (xyz[i] - left) / step;
-        xyz[i] = left;
+        const step = houseStorey(walls, v);
+        if (step > 0) setHouseRow(walls, v, houseRow(walls, v) - (y - left) / step);
+        setHouseY(place, v, left);
       }
-      for (const name of left ? ['position', 'aFacade', 'aStyle'] : ['position']) {
+      for (const name of left ? ['aPlace', 'aGrid'] : ['aPlace']) {
         const attr = this.buildings[chunk]?.geometry.getAttribute(name) as THREE.BufferAttribute | undefined;
-        if (attr) { attr.addUpdateRange(start * 3, (end - start) * 3); attr.needsUpdate = true; }
+        if (attr) { attr.addUpdateRange(start * 4, (end - start) * 4); attr.needsUpdate = true; }
       }
     }
     // The base is part of the address, even after the geometry is gone.

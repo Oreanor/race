@@ -67,10 +67,12 @@ vec4 screenMirror(vec3 from, vec3 ray, float blur) {
   float start = 0.75 + 0.5 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
   float reach = 0.28 * start, before = 0.0;
   vec2 last = vec2(-1.0);
-  float open = 0.0;
+  bool met = false, open = false;
   // fire, lamps and beams have no distance of their own in the picture: what shines past white
   // along the ray's way is taken as light hanging there, and leaves its streak
   vec3 shining = vec3(0.0);
+  // (One way out of the loop, and nothing nested in it: with returns from within, a graphics
+  // driver built the jet's paint wrong, and pixels of its blue came out as no number at all.)
   for (int i = 0; i < ${count}; i++) {
     vec3 at = from + ray * reach;
     vec4 clip = uMirrorClip * vec4(at, 1.0);
@@ -78,32 +80,30 @@ vec4 screenMirror(vec3 from, vec3 ray, float blur) {
     vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
     if (uv.x <= 0.0 || uv.y <= 0.0 || uv.x >= 1.0 || uv.y >= 1.0) break;
     float seen = texelFetch(uMirrorMap, ivec2(uv * vec2(size)), 0).a;
-    float mine = distance(at, uMirrorEye);
+    float behind = distance(at, uMirrorEye) - seen;
     last = uv;
-    open = seen >= ${(MIRROR_SKY * 0.9).toFixed(1)} ? 1.0 : 0.0;
-    float behind = mine - seen;
     if (behind < 0.0) shining = max(shining, min(max(textureLod(uMirrorMap, uv, 3.4 + 0.4 * blur).rgb - 0.8, 0.0) * 0.5, 1.1) * exp(-reach * 0.05));
-    if (behind > 0.02 * reach) {
-      // a thing is taken to be as thick as the step was long
-      if (behind > (reach - before) * 1.25 + 0.4) { before = reach; reach *= ${count > 14 ? '1.42' : '1.62'}; open = 0.0; continue; }
-      // halve the step down to where the ray went in
-      float near = before, far = reach;
-      for (int k = 0; k < 5; k++) {
-        float middle = 0.5 * (near + far);
-        vec3 p = from + ray * middle;
-        vec4 c = uMirrorClip * vec4(p, 1.0);
-        vec2 q = c.xy / max(c.w, 1e-4) * 0.5 + 0.5;
-        if (distance(p, uMirrorEye) > texelFetch(uMirrorMap, ivec2(clamp(q, 0.0, 0.9999) * vec2(size)), 0).a) { far = middle; uv = q; }
-        else near = middle;
-      }
-      vec2 edge = smoothstep(vec2(0.0), vec2(0.09), min(uv, 1.0 - uv));
-      return vec4(max(textureLod(uMirrorMap, uv, blur).rgb, shining), edge.x * edge.y);
-    }
+    bool under = behind > 0.02 * reach;
+    // a thing is taken to be as thick as the step was long
+    met = under && behind <= (reach - before) * 1.25 + 0.4;
+    if (met) break;
+    open = !under && seen >= ${(MIRROR_SKY * 0.9).toFixed(1)};
     before = reach;
     reach *= ${count > 14 ? '1.42' : '1.62'};
   }
-  // nothing in the way: the sky the ray ended up in, if it did
-  if (open > 0.5) {
+  if (met) {
+    // halve the step down to where the ray went in
+    for (int k = 0; k < 5; k++) {
+      float middle = 0.5 * (before + reach);
+      vec3 p = from + ray * middle;
+      vec4 c = uMirrorClip * vec4(p, 1.0);
+      vec2 q = c.xy / max(c.w, 1e-4) * 0.5 + 0.5;
+      if (distance(p, uMirrorEye) > texelFetch(uMirrorMap, ivec2(clamp(q, 0.0, 0.9999) * vec2(size)), 0).a) { reach = middle; last = q; }
+      else before = middle;
+    }
+  }
+  // what the ray met or, with nothing in the way, the sky it ended up in
+  if (met || open) {
     vec2 edge = smoothstep(vec2(0.0), vec2(0.09), min(last, 1.0 - last));
     return vec4(max(textureLod(uMirrorMap, last, blur).rgb, shining), edge.x * edge.y);
   }

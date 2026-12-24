@@ -4,7 +4,7 @@ import { cityHaze } from '../cityHaze.ts';
 import { COAT_COVER, chromeWalls, metalCity, metalSheen } from '../metalSheen.ts';
 import { GLOW } from './carFinishes.ts';
 import { carFinish } from './carGlass.ts';
-import { farStandIn } from './carModel.ts';
+import { farCopyIn, farStandIn } from './carModel.ts';
 
 // Every car far off in one draw call.
 //
@@ -522,7 +522,16 @@ function fill(shapes: readonly THREE.BufferGeometry[], atlas: THREE.DataTexture)
   return { batch, ids };
 }
 
-type Own = { path: string; materials: THREE.Material[] };
+/** a car's copy of a far model, and the materials of its own it has there */
+type Own = { copy: THREE.Object3D; path: string; materials: THREE.Material[] };
+
+/** Its own materials draw the car, or they leave it to the batch. */
+function drawAlone({ materials }: Own, alone: boolean) {
+  for (let i = 0; i < materials.length; i++) {
+    materials[i].visible = alone;
+    materials[i].userData.batched = !alone;
+  }
+}
 
 export class FarCars {
   /** in the scene once the far models are in it; hidden, it leaves every car to itself */
@@ -532,7 +541,7 @@ export class FarCars {
   private readonly shown = new Int32Array(ROOM).fill(-1);
   private readonly own = new WeakMap<THREE.Object3D, Own>();
   /** the cars this frame's batch draws */
-  private readonly taken: { copy: THREE.Object3D; own: Own }[] = [];
+  private readonly taken: Own[] = [];
   private readonly place = new THREE.Matrix4();
   private readonly parent = new THREE.Matrix4();
 
@@ -628,10 +637,7 @@ export class FarCars {
 
   /** Every car is its own again, until it is taken for this frame. */
   begin() {
-    for (const { own } of this.taken) for (const material of own.materials) {
-      material.visible = true;
-      material.userData.batched = false;
-    }
+    for (let i = 0; i < this.taken.length; i++) drawAlone(this.taken[i], true);
     this.taken.length = 0;
   }
 
@@ -639,16 +645,13 @@ export class FarCars {
   take(holder: THREE.Object3D) {
     const { batch, taken } = this;
     if (!batch?.parent || !batch.visible || taken.length >= ROOM) return;
-    const far = farStandIn(holder);
-    if (!far) return;
-    let own = this.own.get(far.model);
-    if (!own) this.own.set(far.model, own = { path: far.copy.userData.roadModel, materials: materialsOf(far.model) });
+    const copy = farCopyIn(holder);
+    if (!copy) return;
+    let own = this.own.get(copy);
+    if (!own) this.own.set(copy, own = { copy, path: copy.userData.roadModel, materials: materialsOf(farStandIn(copy)) });
     if (!this.shapes.has(own.path) || !own.materials.length) return;
-    for (const material of own.materials) {
-      material.visible = false;
-      material.userData.batched = true;
-    }
-    taken.push({ copy: far.copy, own });
+    drawAlone(own, false);
+    taken.push(own);
   }
 
   /** Put the cars taken where they stand now. */
@@ -656,8 +659,8 @@ export class FarCars {
     const { batch, taken, place, parent, shown } = this;
     if (!batch) return;
     let used = 0;
-    for (const { copy, own } of taken) {
-      const opacity = own.materials[0].opacity;
+    for (let i = 0; i < taken.length; i++) {
+      const { copy, path, materials } = taken[i], opacity = materials[0].opacity;
       if (opacity <= 0) continue;
       let seen = true;
       place.identity();
@@ -666,7 +669,7 @@ export class FarCars {
         place.premultiply(parent.compose(node.position, node.quaternion, node.scale));
       }
       if (!seen) continue;
-      const shape = this.shapes.get(own.path)!;
+      const shape = this.shapes.get(path)!;
       if (shown[used] !== shape) {
         if (shown[used] < 0) batch.setVisibleAt(used, true);
         batch.setGeometryIdAt(used, shape);

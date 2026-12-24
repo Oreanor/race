@@ -1,4 +1,4 @@
-import { metersBetween } from './meters.ts';
+import { METERS_PER_DEGREE, metersBetween } from './meters.ts';
 import { NearIndex } from './nearIndex.ts';
 import type { Position } from './VehicleController.ts';
 
@@ -212,7 +212,7 @@ export function nearestStation(position: Position, stations: readonly Station[],
 
 export function atStation(
   position: Position,
-  stations: readonly Station[],
+  stations: Iterable<Station>,
   fallbackReach = STATION_REACH,
   preferPlace = false,
   minimumReach = 0,
@@ -221,8 +221,10 @@ export function atStation(
   let bestDistance = Infinity;
   for (const station of stations) {
     const at = servicePoint(station, preferPlace || station.radius != null);
-    const d = metersBetween(position, at);
     const reach = Math.max(minimumReach, serviceReach(station, fallbackReach));
+    // (asked every frame about every pump, bank and showroom loaded: the far ones go by latitude alone)
+    if (Math.abs(at[1] - position[1]) * METERS_PER_DEGREE > reach) continue;
+    const d = metersBetween(position, at);
     if (d <= reach && d < bestDistance) {
       best = station;
       bestDistance = d;

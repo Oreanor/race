@@ -146,7 +146,7 @@ import { PerfMonitor, benchmark, type BenchResult, type PerfSnapshot } from '@/w
 import { Price } from './Price';
 import { LoadingScreen } from './LoadingScreen';
 import { BrandWheel } from './BrandWheel';
-import { formatRange } from '@/game/hud/indicators';
+import { formatRange, setText } from '@/game/hud/indicators';
 
 type RosterNodes = {
   entry: HTMLDivElement;
@@ -167,7 +167,7 @@ function syncRoster(root: HTMLElement, store: Map<string, RosterNodes>, drivers:
   for (const child of [...root.children]) {
     if (![...store.values()].some((nodes) => nodes.entry === child)) child.remove();
   }
-  for (const driver of drivers) {
+  for (const [place, driver] of drivers.entries()) {
     let nodes = store.get(driver.id);
     if (!nodes) {
       const entry = document.createElement('div');
@@ -194,19 +194,26 @@ function syncRoster(root: HTMLElement, store: Map<string, RosterNodes>, drivers:
       nodes = { entry, name, meter, fill, distance };
       store.set(driver.id, nodes);
     }
-    nodes.name.textContent = driver.name;
+    setText(nodes.name, driver.name);
     const dead = driver.id !== 'player' && driver.hp <= 0;
     nodes.entry.classList.toggle('is-dead', dead);
     nodes.entry.classList.toggle('is-hostile', driver.hostile === true);
     const distance = driver.distance == null ? '' : formatRange(driver.distance);
-    if (nodes.distance.textContent !== distance) nodes.distance.textContent = distance;
+    setText(nodes.distance, distance);
     nodes.name.style.color = dead ? '#8b9198' : driver.color;
-    nodes.meter.className = `roster-health ${dead ? 'dead' : healthColor(driver.hp, driver.maxHp)}`;
-    nodes.meter.setAttribute('aria-valuemax', String(driver.maxHp));
-    nodes.meter.setAttribute('aria-valuenow', String(Math.ceil(driver.hp)));
+    const health = `roster-health ${dead ? 'dead' : healthColor(driver.hp, driver.maxHp)}`;
+    if (nodes.meter.className !== health) nodes.meter.className = health;
+    setAttribute(nodes.meter, 'aria-valuemax', String(driver.maxHp));
+    setAttribute(nodes.meter, 'aria-valuenow', String(Math.ceil(driver.hp)));
     nodes.fill.style.width = `${Math.max(0, Math.min(100, driver.hp / driver.maxHp * 100))}%`;
-    root.appendChild(nodes.entry);
+    // moved only when out of order: put back in every time, each line was laid out again ten times a second
+    if (root.children[place] !== nodes.entry) root.insertBefore(nodes.entry, root.children[place] ?? null);
   }
+}
+
+/** An attribute only when it changed: the same value written again still restyles the element. */
+function setAttribute(element: Element, name: string, value: string) {
+  if (element.getAttribute(name) !== value) element.setAttribute(name, value);
 }
 
 /** the garage as saved is a new array every time: keep the old one while nothing changed (no re-render of the whole page) */
@@ -751,24 +758,24 @@ export default function Game() {
           const hud = survivalHud.current;
           if (hud && game) {
             const run = game.purgatory;
-            hud.hidden = !run;
+            if (hud.hidden === Boolean(run)) hud.hidden = !run;
             if (run) {
               const label = t('purgatory.hud', { time: run.time, reward: formatNumber(run.reward), kills: run.kills, ruins: game.map.world.destruction?.ruins ?? 0 });
-              if (hud.textContent !== label) hud.textContent = label;
+              setText(hud, label);
             }
           }
           if (speedRef.current) {
-            speedRef.current.textContent = String(shown).padStart(2, '0');
+            setText(speedRef.current, String(shown).padStart(2, '0'));
           }
           if (flightRef.current && game) {
             const flight = game.flightReadout();
-            flightRef.current.hidden = !flight;
+            if (flightRef.current.hidden === Boolean(flight)) flightRef.current.hidden = !flight;
             if (flight && heightRef.current && climbRef.current) {
-              heightRef.current.textContent = t('unit.m', { n: Math.round(flight.height) });
+              setText(heightRef.current, t('unit.m', { n: Math.round(flight.height) }));
               const vertical = formatNumber(flight.verticalSpeed, {
                 minimumFractionDigits: 1, maximumFractionDigits: 1, signDisplay: 'exceptZero',
               });
-              climbRef.current.textContent = t('unit.mps', { n: vertical });
+              setText(climbRef.current, t('unit.mps', { n: vertical }));
             }
           }
           // the nitro bar under the speedometer
@@ -783,7 +790,7 @@ export default function Game() {
           if (clockRef.current && game?.map.clockRunning()) {
             const { at, timeZone } = game.map.localTime();
             const text = localClock(at, timeZone);
-            if (clockRef.current.textContent !== text) clockRef.current.textContent = text;
+            setText(clockRef.current, text);
           }
           if ((placeRef.current || clockRef.current) && now - clockAt > 500 && game) {
             clockAt = now;
@@ -808,12 +815,12 @@ export default function Game() {
               placeFlashTimer.current = window.setTimeout(() => setPlaceFlash(false), 2000);
             }
             if (!onMap) roadTitle = road;
-            if (placeRef.current) placeRef.current.textContent = shown;
+            if (placeRef.current) setText(placeRef.current, shown);
             if (districtRef.current) {
-              districtRef.current.textContent = context;
-              districtRef.current.hidden = !context;
+              setText(districtRef.current, context);
+              if (districtRef.current.hidden === Boolean(context)) districtRef.current.hidden = !context;
             }
-            if (clockRef.current) clockRef.current.textContent = localClock(at, timeZone);
+            if (clockRef.current) setText(clockRef.current, localClock(at, timeZone));
           }
           if (drivingRef.current && game?.runStarted) {
             const money = Math.floor(game.playerMoney);
@@ -1527,11 +1534,12 @@ export default function Game() {
       {t('drive')}
     </button>
   );
+  const clockShown = booted && driving && !approaching && (mapViewOpen || placeFlash);
   return (
     <main className={`game-shell${driving ? ' is-driving' : ''}`} data-theme={settings.theme}>
       <div ref={host} className="map" />
       {visibleSkin !== settings.skin && !graphicsIssue && (
-        <div className="skin-loading" role="status">
+        <div className={`skin-loading${clockShown ? ' is-under-clock' : ''}`} role="status">
           {t('skin.loading', { name: t(`skin.${settings.skin}`) })}
         </div>
       )}
@@ -1657,16 +1665,17 @@ export default function Game() {
           ))}
         </div>
       )}
+      {/* before the clock, which gives way to it (see .survival-hud in globals.css) */}
+      {driving && !mapViewOpen && <div className="survival-hud" hidden ref={survivalHud} />}
       {booted && (
         // on the M map, and for a moment on coming to a new place (not on the intro screen)
-        <div className={`clock-hud${!driving || approaching || !mapViewOpen && !placeFlash ? ' is-hidden' : ''}`} aria-hidden="true">
+        <div className={`clock-hud${clockShown ? '' : ' is-hidden'}`} aria-hidden="true">
           <span className="local-place" ref={placeRef} />
           <span className="local-district" ref={districtRef} hidden />
           <span className="local-clock" ref={clockRef} />
         </div>
       )}
       {/* the corner plaques are the road's: in the menu the name and the purse stand on the trip plaque */}
-      {driving && !mapViewOpen && <div className="survival-hud" hidden ref={survivalHud} />}
       <div className={`roster-hud${!driving ? ' is-hidden' : ''}`} ref={rosterRef} aria-label={t('hud.racers')} />
       <WalletHud purse={purse} known={purseKnown} hidden={!driving} subscribe={subscribeWallet} />
 

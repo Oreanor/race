@@ -6,7 +6,6 @@
 // Geometry is relative to the tile's north-west corner, in mercator meters
 // horizontally (x east, z south) and true meters vertically.
 
-import { PbfReader } from 'pbf';
 import { VectorTile, classifyRings } from '@mapbox/vector-tile';
 import earcut from 'earcut';
 import { createRecipe, HIGH_RISE_HEIGHT, HOUSE_PALETTE, indexFor, MAP_STOREY, portuguesePastel, unitRand, type BuildingRecipe } from '../../game/buildings/BuildingStyles.ts';
@@ -34,6 +33,7 @@ import { cutCoveredWalls } from './wallCut.ts';
 import { cutCoveredRoofs, type FlatRoof } from './roofCut.ts';
 import { addFacadeRelief, COOLER, coolerMount } from './facadeRelief.ts';
 import { prepareFacadeIndex, type FacadeIndex } from './facadeIndices.ts';
+import { sortBySquare, type HouseBlocks } from './houseBlocks.ts';
 import { cityDistricts } from './cityDistricts.ts';
 import type { StandFootprint } from './stadium.ts';
 import { basementBays, CITY_RHYTHM, cityRhythm, DISPLAY, doorRoom, doorSteps, encodeClearance, GRADE_SCALE, gradeOffset, HUMP_STEPS, OPENING_PLAN, pavementBend, seeded3, SIGNED_ENTRY, stepGrade, STEP_DEPTH, STEP_RISE, STEP_ROWS, STEP_SINK, type Display } from './doorSteps.ts';
@@ -43,6 +43,7 @@ import type { PoiFeature, SignKind } from '../../game/poi.ts';
 import { tileCorner, tileSpan, latFromMercator, mercatorX, mercatorY, type TileId } from '../mercator.ts';
 import { DEM_SIZE, sampleDem } from './dem.ts';
 import { desertness } from './desertGround.ts';
+import { outlinePoints, outlinesOf, readVectorTile } from './tileReader.ts';
 
 /** Facade texture layout: one bay (BAY m wide, 4 windows) by one floor. */
 export const BAY = 8;
@@ -100,6 +101,8 @@ export type ChunkData = {
   /** Indices before the optional near-only relief at the end of the batch. */
   baseIndexCount?: number;
   index: Uint16Array | Uint32Array;
+  /** The squares the base index is sorted by, to draw it nearest first. */
+  blocks?: HouseBlocks;
   /** Undefined for offline builds without a requested style, null if no filtering is needed. */
   facadeIndex?: FacadeIndex | null;
   windows: WindowData;
@@ -108,6 +111,7 @@ export type ChunkData = {
 export type TileStats = {
   features: number;
   buildings: number;
+  /** of the full tile's houses, in a far one too: the haze is set by them (densityReach.ts) */
   triangles: number;
   windows: number;
   bytes: number;
@@ -165,6 +169,12 @@ export type TileData = {
 };
 
 export type BuildOptions = {
+  /**
+   * A far tile (worldTile.ts), drawn from a kilometre away and further, where a pixel is over half a
+   * metre: leave out what cannot be told from there. The outlines, colours, window grids and collision
+   * volumes stay those of the full tile, which takes over in front of the player's eyes.
+   */
+  lite?: boolean;
   stationCovers?: ReturnType<typeof stationCovers>;
   facadeSkin?: number;
   cityCenter?: [number, number];
@@ -214,6 +224,9 @@ export type BuildOptions = {
   onElevatedBridge?: (x: number, z: number, crest: number, foot: number, top: number, decksOnly?: boolean) => boolean;
   /** Stadium stands (stadium.ts), drawn on their own: the parts they replace and their footprints for the collisions. */
   stands?: { replace: (id: string, ring: Pt[]) => boolean; footprints: StandFootprint[] };
+  /** The vertices are packed next (housePack.ts), never sent as they are: left where the builders wrote
+   * them, not copied out to size. */
+  packed?: boolean;
 };
 
 /** Sample the two terrain triangles at tile fraction (u, v). */
@@ -336,6 +349,8 @@ class ChunkBuilder {
   firstWindowRow = 0;
   index: number[] = [];
   relief: number[] = [];
+  /** triangles of the full tile left out of a far one */
+  skipped = 0;
   buildingRuns: number[] = [];
   finishPart(fp: number) {
     const runs = this.buildingRuns;
@@ -790,11 +805,11 @@ function footprintIndex(fpBuildings: number[], fpRings: number[], fpCoords: numb
   // Footprints by 32 m cell, to find a lower roof standing against a wall.
   const fpCount = fpBuildings.length - 1;
   const fpCell = 32 / metersScale;
-  const fpGrid = new Map<string, number[]>();
+  const fpGrid = new Map<number, number[]>();
   for (let b = 0; b < fpCount; b++) {
     for (let gx = Math.floor(fpBounds[b * 4] / fpCell); gx <= Math.floor(fpBounds[b * 4 + 2] / fpCell); gx++) {
       for (let gz = Math.floor(fpBounds[b * 4 + 1] / fpCell); gz <= Math.floor(fpBounds[b * 4 + 3] / fpCell); gz++) {
-        const key = `${gx},${gz}`;
+        const key = gx * 65536 + gz;
         const list = fpGrid.get(key);
         if (list) list.push(b); else fpGrid.set(key, [b]);
       }
@@ -812,21 +827,28 @@ function footprintIndex(fpBuildings: number[], fpRings: number[], fpCoords: numb
     }
     return hit;
   };
-  const atPoint = (x: number, z: number) => fpGrid.get(`${Math.floor(x / fpCell)},${Math.floor(z / fpCell)}`) ?? [];
+  const nowhere: number[] = [];
+  const atPoint = (x: number, z: number) => fpGrid.get(Math.floor(x / fpCell) * 65536 + Math.floor(z / fpCell)) ?? nowhere;
+  /** the houses already looked at for a wall, by the number of the question */
+  const asked = new Int32Array(fpCount);
+  let question = 0;
   /** Nearby houses for shared side walls and projecting roof trim. */
   const standingNear = (face: Face) => {
     const pad = Math.max(PARTY_GAP, TRIM_REACH + 0.3) * toMerc;
     const x0 = Math.min(face.ax, face.bx) - pad, x1 = Math.max(face.ax, face.bx) + pad;
     const z0 = Math.min(face.az, face.bz) - pad, z1 = Math.max(face.az, face.bz) + pad;
-    const near = new Set<number>();
+    const near: number[] = [];
+    question++;
     for (let gx = Math.floor(x0 / fpCell); gx <= Math.floor(x1 / fpCell); gx++) {
       for (let gz = Math.floor(z0 / fpCell); gz <= Math.floor(z1 / fpCell); gz++) {
-        for (const b of fpGrid.get(`${gx},${gz}`) ?? []) {
-          if (b !== face.fp && fpBounds[b * 4] <= x1 && fpBounds[b * 4 + 2] >= x0 && fpBounds[b * 4 + 1] <= z1 && fpBounds[b * 4 + 3] >= z0) near.add(b);
+        for (const b of fpGrid.get(gx * 65536 + gz) ?? nowhere) {
+          if (asked[b] === question || b === face.fp) continue;
+          asked[b] = question;
+          if (fpBounds[b * 4] <= x1 && fpBounds[b * 4 + 2] >= x0 && fpBounds[b * 4 + 1] <= z1 && fpBounds[b * 4 + 3] >= z0) near.push(b);
         }
       }
     }
-    return [...near];
+    return near;
   };
   /**
    * How far (m) footprint b is from the segment p–q: 0 where they touch or cross. Exact up to
@@ -877,7 +899,7 @@ function startBuildings(tile: TileId, options: BuildOptions) {
   const fpBases: number[] = [];
   const fpRoofs: number[] = [];
   const pitchMasks: number[] = [];
-  const flatRoofs: (FlatRoof & { chunk: ChunkBuilder; rgb: Pt3; style: Pt3; fp: number; fixedMaterial?: number })[] = [];
+  const flatRoofs: (FlatRoof & { chunk: ChunkBuilder; rgb: Pt3; style: Pt3; fp: number; fixedMaterial?: number; raise: number })[] = [];
   /** Per footprint: how far its roof's trim stands up over the roof (a parapet) and out past its walls (eaves, a cornice), in metres. */
   const fpTrim: number[] = [];
   const faces: Face[] = [];
@@ -912,44 +934,55 @@ function containsHeight(outer: Candidate, inner: Candidate) {
 
 /** Decode every source feature once. Group equal outlines for comparison
  * while retaining their original order for wall and roof ownership. */
-function readBuildingParts(layer: VectorTile['layers'][string], tile: TileId, metresPerPixel: number, stands?: BuildOptions['stands']) {
-  const extent = layer.extent;
+function readBuildingParts(vt: VectorTile, tile: TileId, metresPerPixel: number, stands?: BuildOptions['stands']) {
+  const layer = vt.layers.building, shapes = outlinesOf(vt)!, extent = layer.extent;
   let order = 0;
-  const byFootprint = new Map<string, Candidate[]>();
+  // Equal outlines have equal boxes, and next to no two houses do: only where a box is met
+  // again are the corners written out (`key`) and compared.
+  type Footprint = { key?: string; parts: Candidate[] };
+  const footprints: Footprint[] = [], byBox = new Map<number, Footprint[]>();
   const ringKey = (outline: Point[]) => [...new Set(outline.map(p => `${p.x},${p.y}`))].sort().join(';');
+  const footprintOf = ([ring, ...holes]: Point[][]) => [ringKey(ring), ...holes.map(ringKey).sort()].join('|');
   for (let f = 0; f < layer.length; f++) {
+    const from = shapes.polygons[f], to = shapes.polygons[f + 1];
+    if (from === to) continue;
     const feature = layer.feature(f);
     const props = feature.properties;
-    if (feature.type !== 3 || props.hide_3d === true || props.hide_3d === 'true') continue;
+    if (props.hide_3d === true || props.hide_3d === 'true') continue;
     const reported = Number(props.render_height ?? props.height);
     const base0 = Math.max(0, Number(props.render_min_height ?? props.min_height ?? 0) || 0);
     const height0 = partTop(reported, base0);
-    const polygons = classifyRings(feature.loadGeometry());
-    polygons.forEach((polygon, pi) => {
+    for (let p = from; p < to; p++) {
+      const id = `${f}:${p - from}`, polygon: Point[][] = [];
+      for (let r = shapes.rings[p]; r < shapes.rings[p + 1]; r++) polygon.push(outlinePoints(shapes, r));
       const ring = polygon[0];
-      if (!ring || ring.length < 3) return;
-      const fp = [ringKey(ring), ...polygon.slice(1).map(ringKey).sort()].join('|');
-      let sx = 0, sy = 0, x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-      for (const p of ring) { sx += p.x; sy += p.y; x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
+      if (ring.length < 3) continue;
+      const x0 = shapes.boxes[p * 4], y0 = shapes.boxes[p * 4 + 1], x1 = shapes.boxes[p * 4 + 2], y1 = shapes.boxes[p * 4 + 3];
+      let sx = 0, sy = 0;
+      for (const p of ring) { sx += p.x; sy += p.y; }
       // a landmark's own model stands here (landmarks/registry): its OSM parts give way
       const span = Math.hypot(x1 - x0, y1 - y0) * metresPerPixel;
-      if (clearedByLandmark(...lngLatOf(tile, extent, sx / ring.length, sy / ring.length), span)) return;
+      if (clearedByLandmark(...lngLatOf(tile, extent, sx / ring.length, sy / ring.length), span)) continue;
       // a stadium's stands stand here (stadium.ts)
-      if (stands?.replace(`${f}:${pi}`, ring.map((p): Pt => [p.x * tileSpan(tile.z) / extent, p.y * tileSpan(tile.z) / extent]))) return;
+      if (stands?.replace(id, ring.map((p): Pt => [p.x * tileSpan(tile.z) / extent, p.y * tileSpan(tile.z) / extent]))) continue;
       const candidate: Candidate = {
-        id: `${f}:${pi}`, order: order++, props, polygon, height: height0, base: base0,
+        id, order: order++, props, polygon, height: height0, base: base0,
         ring, cx: sx / ring.length, cy: sy / ring.length,
         box: [x0, y0, x1, y1], area: ringArea(ring),
       };
-      const group = byFootprint.get(fp);
-      if (group) group.push(candidate);
-      else byFootprint.set(fp, [candidate]);
-    });
+      const at = ((x0 * 8209 + y0) * 8209 + x1) * 8209 + y1, here = byBox.get(at);
+      const key = here && footprintOf(polygon);
+      const same = here?.find(other => (other.key ??= footprintOf(other.parts[0].polygon)) === key);
+      if (same) { same.parts.push(candidate); continue; }
+      const footprint: Footprint = { key, parts: [candidate] };
+      footprints.push(footprint);
+      if (here) here.push(footprint); else byBox.set(at, [footprint]);
+    }
   }
   const candidates: Candidate[] = [];
-  for (const group of byFootprint.values()) {
+  for (const { parts } of footprints) {
     const visible: Candidate[] = [];
-    for (const part of group.sort((a, b) => a.base - b.base || b.height - a.height)) {
+    for (const part of parts.sort((a, b) => a.base - b.base || b.height - a.height)) {
       if (!visible.some(prior => containsHeight(prior, part))) visible.push(part);
     }
     candidates.push(...visible);
@@ -963,9 +996,7 @@ function planBuildingStyles(candidates: Candidate[], vt: VectorTile, batch: Buil
   const styleParts = candidates.map((c) => {
     const outer = prepareRing(c.ring, extent);
     const ring = outer.map(([x, y]) => ({ x, y }));
-    const ll = ring.map((p) => lngLatOf(tile, extent, p.x, p.y));
     const edge = primaryTileSeam(ring, extent);
-    const seam = edge.map(p => lngLatOf(tile, extent, p.x, p.y));
     let x = (c.box[0] + c.box[2]) / 2, y = (c.box[1] + c.box[3]) / 2;
     if (edge.length >= 2) {
       // Unassembled halves have the shared seam, but different centres.
@@ -978,9 +1009,15 @@ function planBuildingStyles(candidates: Candidate[], vt: VectorTile, batch: Buil
       y = (y0 + y1) / 2;
     }
     const { id, order, box, height, base, cx, cy, polygon, props } = c;
-    return { id, order, box, height, base, cx, cy, polygon, props, outer, ring, area: ringArea(ring), onSeam: edge.length > 0,
+    let styleKey: string | undefined;
+    return { get keyed() { return styleKey !== undefined; }, id, order, box, height, base, cx, cy, polygon, props, outer, ring, area: ringArea(ring), onSeam: edge.length > 0, seam: edge.length > 0,
       east: corner[0] + x * k, north: corner[1] - y * k,
-      styleKey: buildingStyleKey(c.height, c.base, ll, seam), assembly: options.buildingAssemblies?.get(c.id) };
+      // All the corners in degrees, sorted, as one long string: of a whole block of houses
+      // only one is ever asked for its own (see clusterBuildingStyleKeys).
+      get styleKey() {
+        return styleKey ??= buildingStyleKey(height, base, ring.map((p) => lngLatOf(tile, extent, p.x, p.y)), edge.map(p => lngLatOf(tile, extent, p.x, p.y)));
+      },
+      assembly: options.buildingAssemblies?.get(c.id) };
   });
   // Shared walls / overlapping parts only: proximity alone recolours unrelated houses.
   const cluster = (list: typeof styleParts) => clusterBuildingStyleKeys(list,
@@ -1009,6 +1046,15 @@ function planBuildingStyles(candidates: Candidate[], vt: VectorTile, batch: Buil
       styleKeys.set(part.id, footprint ? buildingStyleKey(assembly.height, assembly.base, footprint) : assembly.key);
     }
   }
+  // A cluster's look is drawn at the part whose own key it goes by. Another part can have that
+  // very key only with the same corners and the same height: the rest need not write theirs out.
+  const speakers = new Map<string, typeof styleParts[number]>();
+  for (const part of styleParts) if (part.keyed) speakers.set(part.styleKey, part);
+  const hasKey = (part: typeof styleParts[number], key: string) => {
+    const speaker = part.keyed || part.seam ? undefined : speakers.get(key);
+    return (!speaker || (Math.round(part.height) === Math.round(speaker.height) && part.box.every((v, i) => Math.abs(v - speaker.box[i]) < 4)))
+      && part.styleKey === key;
+  };
   // Resolve once per building, after collecting the tallest of its parts.
   // Reuse the tuple for GPU data after sampling at the canonical part.
   const districts = cityDistricts(options.cityCenter);
@@ -1022,7 +1068,7 @@ function planBuildingStyles(candidates: Candidate[], vt: VectorTile, batch: Buil
     const styleHeight = part.assembly?.height ?? part.height;
     if (!prior) styles.set(key, [part.east, part.north, styleHeight]);
     else {
-      if (key === part.styleKey) { prior[0] = part.east; prior[1] = part.north; }
+      if (hasKey(part, key)) { prior[0] = part.east; prior[1] = part.north; }
       prior[2] = Math.max(prior[2], styleHeight);
     }
   }
@@ -1051,9 +1097,9 @@ function buildingNeighbours(candidates: Candidate[], metresPerPixel: number, cou
   const crowded = new Set<string>();
   const buried = new Set<string>();
   const cell = 64;
-  const grid = new Map<string, Candidate[]>();
+  const grid = new Map<number, Candidate[]>(), none: Candidate[] = [];
   for (const c of candidates) {
-    const key = `${Math.floor(c.cx / cell)},${Math.floor(c.cy / cell)}`;
+    const key = Math.floor(c.cx / cell) * 65536 + Math.floor(c.cy / cell);
     const list = grid.get(key);
     if (list) list.push(c); else grid.set(key, [c]);
   }
@@ -1090,7 +1136,7 @@ function buildingNeighbours(candidates: Candidate[], metresPerPixel: number, cou
   for (const a of candidates) {
     for (let gx = Math.floor(a.box[0] / cell); gx <= Math.floor(a.box[2] / cell); gx++) {
       for (let gy = Math.floor(a.box[1] / cell); gy <= Math.floor(a.box[3] / cell); gy++) {
-        for (const b of grid.get(`${gx},${gy}`) ?? []) {
+        for (const b of grid.get(gx * 65536 + gy) ?? none) {
           if (b === a || b.cx < a.box[0] || b.cx > a.box[2] || b.cy < a.box[1] || b.cy > a.box[3]) continue;
           if (!insideRing({ x: b.cx, y: b.cy }, a.ring)) continue;
           // A freestanding house in a mapped open court has room for a
@@ -1108,8 +1154,21 @@ function buildingNeighbours(candidates: Candidate[], metresPerPixel: number, cou
 
   // A neighbouring block must be deep enough for rooms, span the full
   // elevation and share an edge in reverse. A corner contact is insufficient.
+  let boxed: Map<number, Candidate[]> | undefined;
   const backsFacade = (a: Pt, b: Pt, base: number, height: number) => {
-    for (const c of candidates) {
+    // (the parts by every cell their boxes touch: a tile has thousands, and hundreds of walls ask)
+    if (!boxed) {
+      boxed = new Map();
+      for (const c of candidates) {
+        for (let gx = Math.floor(c.box[0] / cell); gx <= Math.floor(c.box[2] / cell); gx++) {
+          for (let gy = Math.floor(c.box[1] / cell); gy <= Math.floor(c.box[3] / cell); gy++) {
+            const key = gx * 65536 + gy, list = boxed.get(key);
+            if (list) list.push(c); else boxed.set(key, [c]);
+          }
+        }
+      }
+    }
+    for (const c of boxed.get(Math.floor(a[0] / cell) * 65536 + Math.floor(a[1] / cell)) ?? none) {
       const [x0, z0, x1, z1] = c.box;
       if (c.base > base || c.height < height || a[0] < x0 || a[0] > x1 || a[1] < z0 || a[1] > z1
         || c.area * metresPerPixel < 3 * Math.hypot(x1-x0, z1-z0) || buried.has(c.id)) continue;
@@ -1237,7 +1296,7 @@ function planBuildings(vt: VectorTile, batch: BuildingBatch) {
   const inset = (options.inset ?? 0) * toMerc / k; // meters → tile pixels
   const metresPerPixel = k * metersScale;
   const { monuments, kiosks, civic, industry, venues, gates } = buildingPoints(vt, extent);
-  let candidates = layer ? readBuildingParts(layer, tile, metresPerPixel, options.stands) : [];
+  let candidates = layer ? readBuildingParts(vt, tile, metresPerPixel, options.stands) : [];
   if (civic.length) {
     const sites: CivicSite[] = [];
     const taken = planCivicSites(civic,candidates,extent,k,metersScale,site => {
@@ -1348,7 +1407,9 @@ function planBuildings(vt: VectorTile, batch: BuildingBatch) {
   return { parts: parts.filter(p => !buried.has(p.id)), k, extent, groundAt, inset, metresPerPixel,
     styleKeys, styles, crowded, backsFacade, unsupportedTrim, ruinAt, monuments, coversStation, isPavilion, uses,
     /** Houses across a tile edge, trimmed once for all their parts. */
-    cleared: new Map<BuildingAssembly, BuildingAssembly>() };
+    cleared: new Map<BuildingAssembly, BuildingAssembly>(),
+    /** What the parts under one style key have in common. */
+    looks: new Map<string, { height: number; base: number; seed: number; recipe?: BuildingRecipe }>() };
 }
 type BuildingPlan = NonNullable<ReturnType<typeof planBuildings>>;
 
@@ -1433,17 +1494,19 @@ const LANE_CUTS = 16;
 export function clearOfLanes(ring: Pt[], k: number, step: number, laneAt: (x: number, z: number) => Lane | undefined): Cleared {
   const area = (trim: Cleared | null) => trim ? Math.abs(signedArea(trim.ring)) : 0;
   /** The street pieces an outline stands in, the deepest first. */
-  const standsIn = (outline: Pt[]) => {
-    const depths = new Map<Lane, number>();
+  const standsIn = (outline: Pt[]): Lane[] => {
+    let depths: Map<Lane, number> | undefined;
     for (let i = 0; i < outline.length; i++) {
       const p = outline[i], q = outline[(i + 1) % outline.length];
       const count = Math.max(1, Math.ceil(Math.hypot(q[0] - p[0], q[1] - p[1]) / step));
       for (let j = 0; j < count; j++) {
         const x = (p[0] + (q[0] - p[0]) * j / count) * k, z = (p[1] + (q[1] - p[1]) * j / count) * k;
         const lane = laneAt(x, z);
-        if (lane) depths.set(lane, Math.max(depths.get(lane) ?? 0, lane.carriage - laneDistance(x, z, lane.a, lane.b)));
+        if (lane) (depths ??= new Map()).set(lane, Math.max(depths.get(lane) ?? 0, lane.carriage - laneDistance(x, z, lane.a, lane.b)));
       }
     }
+    // (nearly every house stands clear)
+    if (!depths) return [];
     // To a tenth of a millimetre or so: the outline starts at the same
     // corner in every tile and settles the rest.
     const order = new Map([...depths].map(([lane, depth]) => [lane, Math.round(depth * 1e4)]));
@@ -1588,7 +1651,11 @@ function planVolume(part: BuildingPlan['parts'][number], plan: BuildingPlan, bat
     assembly ? undefined : (a, b) => backsFacade(a, b, base, height));
   if (solid === 'panel' && local && base >= 3 && height - base < 2.2
     && !props['building:part'] && !props.building && unsupportedTrim(outer, base)) return;
-  const seed = keySeed(key);
+  // The parts of one building all draw its look from the same facts: worked out once for all.
+  const facts = recipeFacts(key, assembly, style, measured, base);
+  let look = plan.looks.get(key);
+  if (!look || look.height !== facts.height || look.base !== facts.base) plan.looks.set(key, look = { height: facts.height, base: facts.base, seed: keySeed(key) });
+  const { seed } = look;
   const glassIndex = indexFor(GLASS_VARIANTS, seed ^ 0x6d2b79f5);
   const cellIndex = (v: number) => Math.min(n - 1, Math.max(0, Math.floor(v / extent * n)));
   const chunk = builders[cellIndex(cy) * n + cellIndex(cx)];
@@ -1666,7 +1733,7 @@ function planVolume(part: BuildingPlan['parts'][number], plan: BuildingPlan, bat
   }
   const oldTown = isCastleStyle(style[1]);
   const wallRecipe = options.detailed && !ruin
-    ? createRecipe(recipeFacts(key, assembly, style, measured, base), oldTown ? COURT_PLASTER : HOUSE_PALETTE,
+    ? look.recipe ??= createRecipe(facts, oldTown ? COURT_PLASTER : HOUSE_PALETTE,
       oldTown ? 'european' : 'auto', options.detailed.region)
     : null;
   const recipe = solid && use !== 'tank' && use !== 'castle' ? null : wallRecipe;
@@ -1920,7 +1987,7 @@ function buildWallRings(volume: Volume, plan: BuildingPlan, batch: BuildingBatch
 type BuildingShell = ReturnType<typeof buildWallRings>;
 
 /** Choose a single roof profile for the visible mesh, collision queries and props. */
-function planRoof(volume: Volume, shell: BuildingShell) {
+function planRoof(volume: Volume, shell: BuildingShell, lite = false) {
   const { pavilion, recipe, chunk, freeRoof, hitsBridge } = volume;
   const { points, top, clear, trim, wall, roof } = shell;
   const oldTown = isCastleStyle(chunk.styleValues[1]);
@@ -1934,14 +2001,15 @@ function planRoof(volume: Volume, shell: BuildingShell) {
   // eaves standing 30–50 cm out past the walls, the gable ends 25 cm
   // Court houses can butt against the towers. End the hip at its own wall.
   const eaves = pitched && !oldTown ? 0.3 + Math.floor(trimRoll(recipe.seed, 0x7a11) * 3) * 0.1 : 0;
-  let ridge = pitched ? buildRoof(points, top + ROOF_LIP - 0.04, roofKind as PitchedKind, recipe.seed, { eaves, rake: 0.25 }) : null;
+  let ridge = pitched ? buildRoof(points, top + ROOF_LIP - 0.04, roofKind as PitchedKind, recipe.seed, { eaves, rake: 0.25, bare: lite }) : null;
   // A low building can fit below a viaduct while its generated ridge
   // pokes through the asphalt. Keep the flat roof and its collider.
   if (ridge && hitsBridge?.(ridge.ridgeY)) ridge = null;
   const parapet = canShape && !ridge && (roofKind === 'parapet' || (clear >= 12 && recipe.seed % 5 < 2))
     ? parapetHeight(recipe.seed) : 0;
   const capY = recipe && !volume.special ? top + ROOF_LIP : top;
-  const flatY = ridge ? ridge.eavesY - DECK_RECESS : capY;
+  // (without its rim, below, a far deck closes the walls right under the eaves)
+  const flatY = ridge ? ridge.eavesY - (lite ? 0.1 : DECK_RECESS) : capY;
   // light stone or stucco for mouldings and the boards under the eaves
   const trimRgb: Pt3 = [0, 1, 2].map((c) => Math.round(wall[c] * 0.45 + [238, 232, 220][c] * 0.55)) as Pt3;
   if (ridge) {
@@ -2132,9 +2200,10 @@ function placeRoofProps(volume: Volume, shell: BuildingShell, plan: RoofPlan, ba
 
 function buildRoofGeometry(volume: Volume, shell: BuildingShell, k: number, batch: BuildingBatch) {
   const { pitchMasks, fpHeights, fpRoofs, fpTrim, flatRoofs, span } = batch;
+  const { lite } = batch.options;
   const { chunk, roofMerc, crest } = volume;
   const { trim, shrunk, bx0, bz0, bx1, bz1, roof } = shell;
-  const plan = planRoof(volume, shell);
+  const plan = planRoof(volume, shell, lite);
   const { ridge, period, capY, flatY, parapet, projection } = plan;
 
   // A recessed flat deck also closes the gaps around a simplified pitched outline.
@@ -2182,13 +2251,16 @@ function buildRoofGeometry(volume: Volume, shell: BuildingShell, k: number, batc
       x0: bx0, z0: bz0, x1: bx1, z1: bz1, chunk, rgb: roof, style: chunk.styleValues, fp: fpHeights.length - 1,
       // The palace and the roof of its portico share the metal panel atlas.
       fixedMaterial: volume.special === 'palace' ? PALACE_ROOF_MATERIAL : volume.special ? 0 : undefined,
+      // from far off a roof behind its parapet is level with the parapet's top
+      raise: lite ? parapet : 0,
     };
     flatRoofs.push(surface);
     if (trim.mode === 'cornice') trim.deck = surface;
   }
-  buildRoofRim(volume, shell, plan, k);
+  if (lite) chunk.skipped += shrunk[0].length * (parapet ? 4 : ridge && plan.contemporary ? 2 : 0) + (ridge?.left ?? 0);
+  else buildRoofRim(volume, shell, plan, k);
   buildRoofSlopes(volume, shell, plan, span);
-  placeRoofProps(volume, shell, plan, batch);
+  if (!lite) placeRoofProps(volume, shell, plan, batch);
 }
 
 // An attached landmark replaces its mapped building, so it no longer appears
@@ -2453,6 +2525,12 @@ function visibleBays({ wall: face, t0, t1 }: WallSpan, { full, ceiling, near }: 
   return stretches;
 }
 
+/** The full tile's relief and signs per wall that takes them, on average, in triangles. */
+const RELIEF_TRIANGLES = 15;
+
+/** A plate of a public building's facade too thin or too small to be told from a kilometre: a glazing bar, a sill, a sign's stroke. */
+const tooFine = (a: number, b: number) => a * b < .6 || Math.min(a, b) < .28 && a * b < 1.2;
+
 function emitSpecialWall(piece: WallSpan, plan: FacadePlan, batch: BuildingBatch) {
   const { wall:face, t0, t1 } = piece;
   const { chunk, crest, nx, nz } = face;
@@ -2502,6 +2580,7 @@ function emitSpecialWall(piece: WallSpan, plan: FacadePlan, batch: BuildingBatch
     chunk.grid = [0,0,0,0,0,0];
     return;
   }
+  const lite = !!batch.options.lite && face.special !== 'castle';
   const near = plan.standingNear(face).filter(b => batch.fpBases[b]+batch.fpRoofs[b*ROOF_STRIDE+7] < top+crest-.01);
   const front=plan.loading.get(face.fp) === piece;
   const right=tx*nz-tz*nx>0 ? 1 : -1;
@@ -2526,11 +2605,14 @@ function emitSpecialWall(piece: WallSpan, plan: FacadePlan, batch: BuildingBatch
   };
   if (face.special === 'works') {
     hallPanels(width,top,high-crest,front,(from,to,lo,hi,depth,rgb) => {
+      if (lite && tooFine(to-from,hi-lo)) { chunk.skipped += 2; return; }
       const x = ax+nx*depth*toMerc, z = az+nz*depth*toMerc;
       chunk.quad(x+tx*at(from),z+tz*at(from),x+tx*at(to),z+tz*at(to),lo,hi,nx,nz,rgb,0,0,0,0,false,[crest,crest,crest,crest]);
     },clear,floorAt);
   } else if (face.special) {
+    const side = (a: Pt3,b: Pt3) => Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
     venueWall(face.special,width,top,high-crest,front,face,(points,[u,y,v],rgb,material=0)=>{
+      if (lite && points.length===4 && tooFine(side(points[0],points[1]),side(points[1],points[2]))) { chunk.skipped += 2; return; }
       const vertices=points.map(([s,h,d]):Pt3=>[ax+tx*at(s)+nx*d*toMerc,h,az+tz*at(s)+nz*d*toMerc]);
       chunk.grid[3]=material;
       chunk.face(vertices,[nz*u+nx*v,y,-nx*u+nz*v],rgb,0,crest);
@@ -2560,7 +2642,7 @@ function emitFacade(piece: WallSpan, layout: FacadeLayout, plan: FacadePlan, bat
     else {
       const floors = Math.max(1, Math.floor((ceiling - face.base - 3.5) / 3.1));
       const start = Math.floor(roll(0xc0) * floors);
-      const units = floors > 1 && roll(0xad) < .4 ? 2 : 1;
+      const units = options.lite ? 0 : floors > 1 && roll(0xad) < .4 ? 2 : 1;
       for (let u = 0; u < units; u++) {
         const y = face.base + 3.75 + 3.1 * ((start + u) % floors);
         coolers.push(x + face.nx * COOLER.offset * toMerc, y, z + face.nz * COOLER.offset * toMerc,
@@ -2568,6 +2650,10 @@ function emitFacade(piece: WallSpan, layout: FacadeLayout, plan: FacadePlan, bat
       }
     }
   }
+  // Seen from far off the band round the roof (emitTrim) is no more than the top of its wall, and one quad draws both.
+  const { trim } = face;
+  const rim = !options.lite || capped || !trim.height ? wallTop
+    : trim.mode === 'parapet' ? trim.top : face.top + (trim.mode === 'cornice' ? ROOF_LIP : trim.height);
   for (const { t0: s0, t1: s1, grid, rowSkip } of stretches) {
     const ax = face.ax + (face.bx - face.ax) * s0, az = face.az + (face.bz - face.az) * s0;
     const bx = face.ax + (face.bx - face.ax) * s1, bz = face.az + (face.bz - face.az) * s1;
@@ -2591,7 +2677,7 @@ function emitFacade(piece: WallSpan, layout: FacadeLayout, plan: FacadePlan, bat
     const u1 = grid ? (face.facadeOffset + face.length * s1 - grid.u0) / grid.step : face.length * (s1 - s0);
     // the rows count from the drawn height (y over the ground at that corner), so on a
     // slope they stay level: the bottom corners stand on ga and gb, the top on the crest
-    const v1 = rows ? (wallTop - rows.v0) / rows.rowStep : 0;
+    const v1 = rows ? (rim - rows.v0) / rows.rowStep : 0;
     // where the ground is in rows (doors stand on it only where it is near the grid's foot)
     if (rows) {
       const fa = (ga - face.crest - rows.v0) / rows.rowStep, fb = (gb - face.crest - rows.v0) / rows.rowStep;
@@ -2664,8 +2750,9 @@ function emitFacade(piece: WallSpan, layout: FacadeLayout, plan: FacadePlan, bat
         const [fa, , slope] = chunk.feet;
         signed = entrySignFits(grid.n, grid.step, grid.rowStep, fa - u0 * slope + bend, slope)
           && !!options.facesStreet?.(x, z, face.nx, face.nz, true);
-        if (signed) {
-          glass += SIGNED_ENTRY;
+        if (signed) glass += SIGNED_ENTRY;
+        // (the boards are drawn with the relief, close by only)
+        if (signed && !options.lite) {
           const lobby = grid.n % 2 || isCastleStyle(face.styleValues[1]) ? 0 : 4 | (face.styleValues[0] === 2 ? 16 : 0);
           if (highSign) {
             const rim = face.trim.mode === 'parapet' ? face.trim.top : face.top + ROOF_LIP;
@@ -2686,12 +2773,17 @@ function emitFacade(piece: WallSpan, layout: FacadeLayout, plan: FacadePlan, bat
     if (face.allowRelief && grid && grid.m >= 2 && grid.n >= 3 && !rowSkip && !capped && face.base <= 0.3
       && chunk.firstWindowRow <= HUMP_STEPS && u0 <= 0.05 && u1 >= grid.n - 0.05) {
       glass += OPENING_PLAN * addFacadeRelief(chunk, face, grid, toMerc, (x, z, xx, zz, depth) =>
-        near.some(b => footprintToSegment(b, x, z, xx, zz, depth) <= depth), mount, terrainAt);
+        near.some(b => footprintToSegment(b, x, z, xx, zz, depth) <= depth), mount, terrainAt, options.lite);
+      if (options.lite) chunk.skipped += RELIEF_TRIANGLES;
     }
     chunk.firstWindowRow += grade * 256;
     const v0 = rows ? (y0 + ga - face.crest - rows.v0) / rows.rowStep : 0;
     const v0b = rows ? (y0 + gb - face.crest - rows.v0) / rows.rowStep : 0;
-    chunk.quad(ax, az, bx, bz, y0, wallTop, face.nx, face.nz, face.wall, u1, v0, v1, glass, true, [ga, gb, face.crest, face.crest], u0, v0b);
+    chunk.quad(ax, az, bx, bz, y0, rim, face.nx, face.nz, face.wall, u1, v0, v1, glass, true, [ga, gb, face.crest, face.crest], u0, v0b);
+    if (options.lite) {
+      if (planned) chunk.skipped += planned.length * 8;
+      continue;
+    }
     // a step under each front door, sunk into the ground: the terrain cuts it where it rises
     if (grid && !rowSkip && face.base <= 0.3) {
       const [fa, , slope] = chunk.feet;
@@ -2751,12 +2843,17 @@ function emitFacade(piece: WallSpan, layout: FacadeLayout, plan: FacadePlan, bat
   chunk.feet = [0, 0, 0];
 }
 
-function emitTrim({ wall: face, t0, t1 }: WallSpan, layout: FacadeLayout, { corniceTurn }: FacadePlan, toMerc: number) {
+function emitTrim({ wall: face, t0, t1 }: WallSpan, layout: FacadeLayout, { corniceTurn }: FacadePlan, toMerc: number, lite = false) {
   const { chunk, trim } = face;
   const { capped, ax, az, bx, bz } = layout;
   // Structural parts take part in shared-wall clipping, but end at their
   // measured cap. They carry neither equipment nor a decorative cornice.
   if (!trim.height || capped) return;
+  if (lite) {
+    // the wall itself reaches up to the roof (emitFacade), and a cornice stands out less than a pixel
+    chunk.skipped += trim.mode === 'cornice' ? 5 : 2;
+    return;
+  }
   const g4: [number, number, number, number] = [face.crest, face.crest, face.crest, face.crest];
   if (trim.mode !== 'cornice') {
     // in the wall's own plane, so it meets the next wall's on the corner: the parapet, the
@@ -2808,14 +2905,16 @@ function finishBuildings(batch: BuildingBatch, started: number): TileData {
     fpHeights, fpBases, fpRoofs, pitchMasks, chimneys, vents, antennas, dishes, coolers,
     tile, corner, metersScale } = batch;
   cutCoveredRoofs(flatRoofs);
-  for (const { chunk, style, flat, triangles, height, rgb, crest, fp, fixedMaterial } of flatRoofs) {
+  for (const { chunk, style, flat, triangles, height, rgb, crest, fp, fixedMaterial, raise } of flatRoofs) {
     chunk.styleValues = style;
-    chunk.flatRoof(flat, triangles, height, rgb, crest, fixedMaterial);
+    chunk.flatRoof(flat, triangles, height + raise, rgb, crest, fixedMaterial);
     chunk.finishPart(fp);
   }
 
   const chunkSpan = span / n;
   const chunks: ChunkData[] = [];
+  const cut = <A extends Float32Array | Int8Array | Uint8Array | Int16Array>(all: A, end: number) =>
+    (options.packed ? all.subarray(0, end) : all.slice(0, end)) as A;
   builders.forEach((b, i) => {
     if (!b.index.length) return;
     const gx = i % n;
@@ -2838,7 +2937,7 @@ function finishBuildings(batch: BuildingBatch, started: number): TileData {
     const baseIndexCount = b.index.length;
     const Index = b.count <= 65535 ? Uint16Array : Uint32Array;
     const index = new Index(baseIndexCount + b.relief.length);
-    index.set(b.index);
+    const blocks = sortBySquare(b.index, index, b.buildingRuns, fpBounds, b.positions, b.count, x0, z0, x1, z1);
     index.set(b.relief, baseIndexCount);
     const chunk: ChunkData = {
       baseIndexCount,
@@ -2850,19 +2949,20 @@ function finishBuildings(batch: BuildingBatch, started: number): TileData {
       buildings: b.buildings,
       buildingRuns: Uint32Array.from(b.buildingRuns),
       // (a copy cut to size: the buffers go to the main thread as they are)
-      positions: b.positions.slice(0, b.count * 3),
-      normals: b.normals.slice(0, b.count * 3),
-      colors: b.colors.slice(0, b.count * 3),
-      facade: b.facade.slice(0, b.count * 3),
-      ground: b.ground.slice(0, b.count),
+      positions: cut(b.positions, b.count * 3),
+      normals: cut(b.normals, b.count * 3),
+      colors: cut(b.colors, b.count * 3),
+      facade: cut(b.facade, b.count * 3),
+      ground: cut(b.ground, b.count),
       wallQuads: Uint32Array.from(b.wallQuads),
       center: Float32Array.from(b.center),
-      style: b.style.slice(0, b.count * 3),
-      win: b.win.slice(0, b.count * 4),
-      winSize: b.winSize.slice(0, b.count * 4),
-      windowStart: b.windowStart.slice(0, b.count),
+      style: cut(b.style, b.count * 3),
+      win: cut(b.win, b.count * 4),
+      winSize: cut(b.winSize, b.count * 4),
+      windowStart: cut(b.windowStart, b.count),
       // 65535 is reserved for primitive restart in WebGL2.
       index,
+      blocks,
       windows,
     };
     if (options.facadeSkin !== undefined) {
@@ -2870,7 +2970,7 @@ function finishBuildings(batch: BuildingBatch, started: number): TileData {
       chunk.facadeIndex = active;
       if (active) stats.bytes += active.array.byteLength + active.ranges.byteLength;
     }
-    stats.triangles += chunk.index.length / 3;
+    stats.triangles += chunk.index.length / 3 + b.skipped;
     stats.windows += windows.count;
     stats.bytes += chunk.buildingRuns!.byteLength + chunk.positions.byteLength + chunk.normals.byteLength + chunk.colors.byteLength
       + chunk.facade.byteLength + chunk.ground.byteLength + chunk.wallQuads.byteLength + chunk.center.byteLength
@@ -2983,7 +3083,7 @@ function buildSpecialTop(volume: Volume, shell: BuildingShell, k: number, batch:
 export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: TileId, options: BuildOptions): TileData {
   const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const batch = startBuildings(tile, options);
-  const vt = buffer instanceof VectorTile ? buffer : new VectorTile(new PbfReader(buffer));
+  const vt = buffer instanceof VectorTile ? buffer : readVectorTile(buffer);
   if (vt.layers.building || vt.layers.poi) {
     batch.stats.features = vt.layers.building?.length ?? 0;
     const plan = planBuildings(vt, batch);
@@ -3014,7 +3114,7 @@ export function buildTile(buffer: ArrayBuffer | Uint8Array | VectorTile, tile: T
       else {
         const layout = layoutFacade(piece, plan, batch);
         emitFacade(piece, layout, plan, batch);
-        emitTrim(piece, layout, plan, batch.toMerc);
+        emitTrim(piece, layout, plan, batch.toMerc, options.lite);
       }
       piece.wall.chunk.finishPart(piece.wall.fp);
     }

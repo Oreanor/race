@@ -12,7 +12,7 @@ import { havalLivery } from './havalLivery.ts';
 import { hellcatLivery } from './hellcatLivery.ts';
 import { noteLivery } from './noteLivery.ts';
 import { scanLiveries } from './scanLiveries.ts';
-import { markingTools } from './vehicleMarkings.ts';
+import { markings, markingTools } from './vehicleMarkings.ts';
 import { decalSwitch } from './garagePaint.ts';
 import { howlerArt, howlerArtTools } from './howlerArt.ts';
 
@@ -21,6 +21,11 @@ export type BodyPaint = { key: string; procedural?: boolean; matte?: boolean | '
 
 export function stockBodyColor(path: string): string | undefined {
   return schemes[path.slice(path.lastIndexOf('/') + 1)]?.color;
+}
+
+/** How much there is to a car's painted body: what its shader takes to compile grows with it. */
+export function paintWeight(path: string) {
+  return schemes[path.slice(path.lastIndexOf('/') + 1)]?.paint.length ?? 0;
 }
 
 /** Whether the scheme has makers' stripes the garage can put on or leave off (uDecals). */
@@ -34,10 +39,12 @@ export { decalsByDefault };
 const bands = /* glsl */ `
   varying vec3 vBody;
   float paintBand(float p, float lo, float hi) {
-    float w = max(fwidth(p), 0.00001);
     // Subtract before adding the half pixel. On a flat panel p can be
     // large enough that p + 0.5*w and p - 0.5*w round to the same float.
-    return clamp((hi-p)/w + 0.5, 0.0, 1.0) - clamp((lo-p)/w + 0.5, 0.0, 1.0);
+    // (one clamp for both edges: these are written a hundred to a paint, and the
+    // driver on Windows takes seconds to compile each)
+    float w = 1.0 / max(fwidth(p), 0.00001);
+    return clamp(min(min(hi-p, p-lo)*w + 0.5, (hi-lo)*w), 0.0, 1.0);
   }
 `;
 
@@ -84,7 +91,10 @@ export function bodyPaint(file: string, placement: THREE.Matrix4, length: number
         shader.fragmentShader = 'uniform float uFarBody;\n' + shader.fragmentShader;
         shader.uniforms.uFarBody = { value: far ? 1 : 0 };
       }
-      if (scheme.paint.includes('stamp(')) shader.fragmentShader = markingTools + shader.fragmentShader;
+      if (scheme.paint.includes('stamp(')) {
+        shader.fragmentShader = markingTools + shader.fragmentShader;
+        shader.uniforms.uMarkings = markings();
+      }
       if (scheme.paint.includes('howlerPicture(')) {
         shader.fragmentShader = howlerArtTools + shader.fragmentShader;
         Object.assign(shader.uniforms, howlerArt());

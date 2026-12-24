@@ -239,7 +239,7 @@ export function buildCopter(paint: string, _accent?: string): MechModel {
     });
   });
   // the disc the blades blur into when they turn fast: faint, so the blades stay the picture
-  const discMat = new THREE.MeshBasicMaterial({ color: '#2a2d31', transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide });
+  const discMat = new THREE.MeshBasicMaterial({ color: '#2a2d31', transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true });
   const discGeometry = new THREE.RingGeometry(0.28, BLADE, 36, 1).rotateX(-Math.PI / 2);
   const discs = rings.map((ring) => {
     const disc = new THREE.Mesh(discGeometry, discMat);

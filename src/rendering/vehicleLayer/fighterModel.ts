@@ -267,7 +267,8 @@ export function buildFighter(color: string, accent?: string) {
   const titanium = metalSheen(cityHaze(new THREE.MeshPhongMaterial({
     color: '#646669', specular: '#c3b4a3', shininess: 85, side: THREE.DoubleSide,
   })), 0.66, 0.20);
-  const barrel = cityHaze(new THREE.MeshPhongMaterial({ color: '#313c42', specular: '#838f94', shininess: 62, side: THREE.DoubleSide }));
+  const iron = () => cityHaze(new THREE.MeshPhongMaterial({ color: '#313c42', specular: '#838f94', shininess: 62, side: THREE.DoubleSide }));
+  const barrel = iron();
   const black = cityHaze(new THREE.MeshPhongMaterial({ color: '#20262b', flatShading: true, side: THREE.DoubleSide }));
   const glass = fighterCanopy();
   const stencil = new THREE.MeshBasicMaterial({ color: '#c4cbd0', side: THREE.DoubleSide });
@@ -444,7 +445,9 @@ export function buildFighter(color: string, accent?: string) {
   };
   wheel(0, forebodyForward(4.1), 1.18 + forebodyRise(4.1));
   const nozzleX = nacelle[0][1], nozzleY = 1.38;
-  const ribs = new THREE.InstancedMesh(new THREE.BoxGeometry(0.065, 0.035, 0.59), barrel, 24);
+  // (a material of their own: one in an instanced mesh and in plain ones is another program at every
+  // change between them, two a frame for each jet)
+  const ribs = new THREE.InstancedMesh(new THREE.BoxGeometry(0.065, 0.035, 0.59), iron(), 24);
   const rib = new THREE.Object3D();
   for (const side of [-1, 1]) {
     const s = (points: Point[]): Point[] => points.map(([x, y, z]) => [x * side, y, z]);
@@ -584,27 +587,37 @@ export function buildFighter(color: string, accent?: string) {
     },
   };
   registerPaint(root, skin.color, insignia);
+  fragments ??= breakAirframe(airframe);
   return root;
 }
 
 const insigniaTextures = new Map<InsigniaKey, THREE.CanvasTexture>();
-/** Recover both swept wings with their pylons, the glazed nose and the twin-fin engine section
- * from the painted aircraft. Exclude animated gear, exhaust, lights and live ordnance. */
-export function fighterFragments(model: THREE.Object3D) {
-  const airframe = model.userData.airframe as THREE.Group | undefined;
-  if (!airframe) return [];
+/** The four parts a wreck falls into: their shape, and how many of its corners each painted part gave, in order. */
+type Fragment = { name: string; position: THREE.BufferAttribute; normal: THREE.BufferAttribute; from: { part: number; corners: number }[] };
+/** One set for every jet: they share their shapes. */
+let fragments: Fragment[] | null = null;
+
+/** The painted parts a wreck is made of: no animated gear, exhaust, lights or live ordnance. */
+function wreckParts(airframe: THREE.Object3D) {
+  return airframe.children.filter((part): part is THREE.Mesh<THREE.BufferGeometry, THREE.MeshPhongMaterial> =>
+    part instanceof THREE.Mesh && !(part instanceof THREE.InstancedMesh)
+    && Boolean(part.geometry.hasAttribute('aBelly') || part.userData.nozzle));
+}
+
+/**
+ * Both swept wings with their pylons, the glazed nose and the twin-fin engine section, cut from the
+ * aircraft's shapes. Worked out once, as the first jet is built: at the crash itself it held the frame.
+ */
+function breakAirframe(airframe: THREE.Object3D): Fragment[] {
   const bins = ['nose', 'tail', 'wing-left', 'wing-right'].map(name => ({
-    name, positions: [] as number[], colors: [] as number[],
+    name, positions: [] as number[], from: [] as Fragment['from'],
   }));
   const point = new THREE.Vector3(), transform = new THREE.Matrix4();
   airframe.updateMatrix();
-  for (const part of airframe.children) {
-    if (!(part instanceof THREE.Mesh) || part instanceof THREE.InstancedMesh) continue;
-    const geometry: THREE.BufferGeometry = part.geometry;
-    if (!geometry.hasAttribute('aBelly') && !part.userData.nozzle) continue;
+  wreckParts(airframe).forEach((part, order) => {
+    const geometry = part.geometry;
     part.updateMatrix();
     transform.multiplyMatrices(airframe.matrix, part.matrix);
-    const color: THREE.Color = part.material.color;
     const p = geometry.getAttribute('position'), index = geometry.getIndex();
     const ranges = wings.get(geometry);
     for (let i = 0; i < (index?.count ?? p.count); i += 3) {
@@ -615,19 +628,40 @@ export function fighterFragments(model: THREE.Object3D) {
       for (let j = i; j < i + 3; j++) {
         point.fromBufferAttribute(p, index ? index.getX(j) : j).applyMatrix4(transform);
         bin.positions.push(point.x, point.y, point.z);
-        bin.colors.push(color.r, color.g, color.b);
       }
+      if (bin.from.at(-1)?.part === order) bin.from.at(-1)!.corners += 3;
+      else bin.from.push({ part: order, corners: 3 });
     }
-  }
-  return bins.filter(bin => bin.positions.length).map(bin => {
+  });
+  return bins.filter(bin => bin.positions.length).map(({ name, positions, from }) => {
     const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(bin.positions, 3));
-    geometry.setAttribute('color', new THREE.Float32BufferAttribute(bin.colors, 3));
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     geometry.computeVertexNormals();
+    return { name, from, position: geometry.getAttribute('position') as THREE.BufferAttribute, normal: geometry.getAttribute('normal') as THREE.BufferAttribute };
+  });
+}
+
+/** The wreck of this aircraft in its four parts, in its paint. */
+export function fighterFragments(model: THREE.Object3D) {
+  const airframe = model.userData.airframe as THREE.Group | undefined;
+  if (!airframe) return [];
+  fragments ??= breakAirframe(airframe);
+  const paints = wreckParts(airframe).map(part => part.material.color);
+  return fragments.map(({ name, position, normal, from }) => {
+    const geometry = new THREE.BufferGeometry(), colors = new Float32Array(position.count * 3);
+    let at = 0;
+    for (const { part, corners } of from) {
+      const { r, g, b } = paints[part];
+      for (let i = 0; i < corners; i++) { colors[at++] = r; colors[at++] = g; colors[at++] = b; }
+    }
+    // its own copies: a wreck frees its buffers when it goes
+    geometry.setAttribute('position', position.clone());
+    geometry.setAttribute('normal', normal.clone());
+    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     const mesh = new THREE.Mesh(geometry, cityHaze(new THREE.MeshPhongMaterial({
       vertexColors: true, side: THREE.DoubleSide, shininess: 12, specular: 0x151515,
     })));
-    mesh.name = 'fighter-' + bin.name;
+    mesh.name = 'fighter-' + name;
     return mesh;
   });
 }

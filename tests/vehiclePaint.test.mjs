@@ -48,6 +48,35 @@ test('procedural body paint ships without an atlas or UVs at every detail level'
   }
 });
 
+test('the shader linked ahead for a painted body is the one its model is drawn with', async t => {
+  const { cars } = await import('../src/config/vehicle.config.ts');
+  const { loadCar, paintSample } = await import('../src/rendering/vehicleLayer/carModel.ts');
+  t.mock.method(GLTFLoader.prototype, 'loadAsync', async url => ({ scene: await loadBody(url.split('/models/')[1]) }));
+  let painted = 0;
+  for (const car of cars.filter(car => /\/models\/[^/]+\.glb$/.test(car.path))) {
+    const sample = paintSample(car.path);
+    if (!sample) continue;
+    painted++;
+    const model = await loadCar(car, true), worn = new Set();
+    model.traverse(part => { for (const m of [part.material].flat()) if (m?.userData.livery) worn.add(m); });
+    assert.ok(worn.size, car.name);
+    const program = m => [m.type, m.side, m.alphaHash, m.vertexColors, m.flatShading, m.transparent, !!m.map, m.fog, m.dithering, m.toneMapped,
+      m.alphaTest, m.premultipliedAlpha, JSON.stringify(m.defines ?? null), m.customProgramCacheKey()].join();
+    for (const paint of worn) assert.equal(program(paint), program(sample.material), car.name);
+  }
+  assert.ok(painted > 20, painted + ' painted bodies');
+});
+
+test('the lettering sheet holds every text once, upright, with a clear edge round it', async () => {
+  const { marking, markings } = await import('../src/rendering/vehicleLayer/vehicleMarkings.ts');
+  const row = +/,(\d+)\.0\)$/.exec(marking('FL', 'side', 4, 5))[1];
+  assert.equal(marking('FL', 'end', 9, 9).endsWith(`,${row}.0)`), true);
+  const { data, width } = markings().value.image, at = (x, y) => data[(row * 8 + y) * width + x] / 255;
+  const lines = Array.from({ length: 8 }, (_, y) => Array.from({ length: 13 }, (_, x) => at(x, 7 - y) ? '#' : '.').join(''));
+  assert.deepEqual(lines, ['.............', '.#####.#.....', '.#.....#.....', '.####..#.....', '.#.....#.....', '.#.....#.....', '.#.....#####.', '.............']);
+  assert.throws(() => marking('?', 'side', 1, 1));
+});
+
 test('taxi glazing closes the door and quarter panes without covering the pillars or roof at either LOD', async t => {
   const { cars } = await import('../src/config/vehicle.config.ts');
   const { loadCar } = await import('../src/rendering/vehicleLayer/carModel.ts');

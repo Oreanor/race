@@ -66,9 +66,11 @@ export function coolerMount(stretches: { t0: number; t1: number; grid: Grid | nu
   return at;
 }
 
+/** The openings plan of a wall (balconyAt), with its relief written into the batch. `bare`: the plan alone. A far
+ * tile's walls (buildTile, `lite`) are never near enough for relief, but their windows are those of the near one. */
 export function addFacadeRelief(batch: Batch, wall: Wall, g: Grid, scale: number,
   blocked: (x: number, z: number, xx: number, zz: number, depth: number) => boolean, mount: number | null = null,
-  terrainAt?: (x: number, z: number) => number) {
+  terrainAt?: (x: number, z: number) => number, bare = false) {
   const { nx, nz, wall: rgb, crest, styleValues } = wall;
   const seed = wall.recipe.seed ^ Math.imul(Math.round(nx * 127), 997) ^ Math.imul(Math.round(nz * 127), 7919);
   // Limit work on heavily subdivided blocks. Keep the roll independent of the tile origin.
@@ -97,6 +99,7 @@ export function addFacadeRelief(batch: Batch, wall: Wall, g: Grid, scale: number
     const x = wall.ax + ux * left * scale, z = wall.az + uz * left * scale;
     const width = right - left;
     if (blocked(x, z, x + ux * width * scale, z + uz * width * scale, depth + .04)) return;
+    if (bare) return true;
     // Negative columns exclude these vertices from gameplay window scans. Local UVs in
     // metres (including depth) let the material cut out the rails without a second pass.
     batch.grid = [oldTown ? -31 : -bits, 0, RELIEF[key], high - low, width, depth];
@@ -134,12 +137,12 @@ export function addFacadeRelief(batch: Batch, wall: Wall, g: Grid, scale: number
     return true;
   }
 
-  const belt = mask('belt');
+  const belt = bare ? 0 : mask('belt');
   prism('belt', belt, start + .08, end - .08, floor - .16, floor + .04, .23);
-  const bay = mask('bay');
+  const bay = bare ? 0 : mask('bay');
   const mid = start + g.step * Math.floor((g.n - 1) / 2);
   prism('bay', bay, mid, end - (mid - start), floor + .05, ceiling, .57);
-  const pier = mask('pier');
+  const pier = bare ? 0 : mask('pier');
   const margin = Math.min(start, len / scale - end);
   const w = Math.min(.78, margin - .085);
   if (pier && w > .14) {

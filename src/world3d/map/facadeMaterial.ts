@@ -8,6 +8,7 @@ import { RELIEF_SURFACE } from './reliefShader.ts';
 import { richWalls } from './screenMirror.ts';
 import { BALCONY_DOOR } from '../tiles/facadeRelief.ts';
 import { DISPLAY, DOOR_HEADROOM, GARAGE_PITCH, GRADE_SCALE, HUMP_STEPS, OPENING_PLAN, SHOP_DOOR_HEIGHT, SIGN_HEADROOM, SIGNED_ENTRY, STEP_RISE, STEP_ROWS, WIDE_BAY } from '../tiles/doorSteps.ts';
+import { HOUSE_VERTEX } from '../tiles/housePack.ts';
 import { businessSigns } from './businessSigns.ts';
 import { loadBuildingTextures } from './buildingAtlas.ts';
 
@@ -263,13 +264,8 @@ export function farBuildingMaterial(u: BaseUniforms) {
       uniform float uExag;
       uniform float uSkin;
       uniform bool uLimestone;
-      attribute vec3 aColor;
-      attribute vec3 aFacade;
-      attribute float aGround;
-      attribute vec4 aWin;
-      attribute vec4 aWinSize;
-      attribute float aWindowStart;
-      attribute vec3 aStyle;
+      // the wall's grid, sizes and codes (aWin, aFacade, aStyle...), and its corner and normal
+      ${HOUSE_VERTEX}
       // Flat inputs keep the per-building hashes constant across rasterized triangles.
       flat out vec4 vStyle;
       flat out vec3 vColor;
@@ -367,9 +363,10 @@ export function farBuildingMaterial(u: BaseUniforms) {
       varying vec3 vDistantGlass;
       flat out vec2 vDistantSpan;
       flat out vec4 vDistantGlow;
+      flat out vec3 vDistantSun;
 
       // Light both colours at vertices. Distant fragments only need the
-      // window grid and fog, with no atlas reads or per-style shading.
+      // window grid, the clouds' shade and fog, with no atlas reads or per-style shading.
       vec3 distantColor(vec3 n, float skin, int bank, bool roof, vec3 pigment) {
         vec3 glass = pigment;
         vDistantSpan = vec2(0.0);
@@ -389,10 +386,13 @@ export function farBuildingMaterial(u: BaseUniforms) {
           }
         }
         float d = max(0.0, dot(n, uSun));
-        vec3 light = n.y > 0.5 ? (uAmbient + uSunColor * d) / 1.2 : (uAmbient + uSunColor * 0.5 * d) / 0.84;
-        if (!roof && uLampOn > 0.01 && position.y < 9.0) {
-          float lamp = textureLod(uLampMap, position.xz / uTileSpan, 0.0).r;
-          light += uLampColor * lamp * uLampOn * 1.7 * (1.0 - smoothstep(1.5, 9.0, position.y));
+        vec3 sun = uSunColor * (n.y > 0.5 ? d : 0.5 * d);
+        vec3 light = (uAmbient + sun) / (n.y > 0.5 ? 1.2 : 0.84);
+        // the sun's part of it, which a cloud overhead takes from (see the fragment)
+        vDistantSun = sun / max(uAmbient + sun, vec3(0.001));
+        if (!roof && uLampOn > 0.01 && corner.y < 9.0) {
+          float lamp = textureLod(uLampMap, corner.xz / uTileSpan, 0.0).r;
+          light += uLampColor * lamp * uLampOn * 1.7 * (1.0 - smoothstep(1.5, 9.0, corner.y));
         }
         vDistantGlass = glass * light;
         return pigment * light;
@@ -400,6 +400,7 @@ export function farBuildingMaterial(u: BaseUniforms) {
       #endif
       #endif
       void main() {
+        unpackHouse();
         // Same packing as facadeIndices. Southern shares the old city's
         // openings and relief, and the modern flat deck and parapet.
         bool southern = uSkin == ${glslFloat(SOUTHERN)};
@@ -425,7 +426,7 @@ export function farBuildingMaterial(u: BaseUniforms) {
         vStyle = vec4(skin, aStyle.yz, plan);
         vFacade = aFacade;
         vFacade.z -= plan * ${glslFloat(OPENING_PLAN)};
-        vLampUv = position.xz / uTileSpan;
+        vLampUv = corner.xz / uTileSpan;
         vWin = aWin;
         vWinSize = aWinSize.xy;
         float clearance = mod(aWindowStart, 256.0);
@@ -438,15 +439,15 @@ export function farBuildingMaterial(u: BaseUniforms) {
           vWindowStart = -2.0;
           if (aWin.y > 0.0) vWin.x = floor(-aWin.x / 32.0);
         }
-        vNormal = normalize(mat3(modelMatrix) * normal);
+        vNormal = normalize(mat3(modelMatrix) * facing);
         int bank = max(0, int(skin + 0.5) - 1);
         vPigment = buildingPaint(skin, bank, vNormal.y);
         #ifdef DISTANT_FACADE
         vDistant = distantColor(vNormal, skin, bank, vNormal.y > 0.35, vPigment.rgb);
         #endif
-        vHeight = position.y;
+        vHeight = corner.y;
         #endif
-        vec4 world = modelMatrix * vec4(position.x, position.y + aGround * uExag, position.z, 1.0);
+        vec4 world = modelMatrix * vec4(corner.x, corner.y + aGround * uExag, corner.z, 1.0);
         vWorld = world.xyz;
         gl_Position = projectionMatrix * viewMatrix * world;
       }
@@ -980,7 +981,7 @@ export function farBuildingMaterial(u: BaseUniforms) {
         bool relief = vWindowStart < -1.5;
         if (relief && fogDist > 125.0 && bayer(gl_FragCoord.xy) < smoothstep(125.0, 175.0, fogDist)) discard;
         float aerial = aerialDetail(fogDist, 340.0, 810.0);
-        float fogAmt = 1.0 - (1.0 - smoothstep(uFogNear, uFogFar, fogDist)) * uTileFade;
+        float fogAmt = 1.0 - (1.0 - hazeShare(fogDist, vWorld.y)) * uTileFade;
         if (fogAmt > 0.92) {
           gl_FragColor = linearToOutputTexel(vec4(skyLight((vWorld - uCameraPos) / fogDist), 1.0));
           return;
@@ -1772,6 +1773,11 @@ export function farBuildingMaterial(u: BaseUniforms) {
             albedo = stripTone();
             futureLit = albedo;
           }
+        } else if (storeys && !roofFace && vStyle.y >= 0.0 && vHeight > vStyle.z + 0.3) {
+          // The walls of a far tile have no crown: they run on up to the roof themselves (buildTile, lite).
+          // What stands over the house's own height there takes the mean tone of the crown above. (Only
+          // from 0.3 m over it: no other wall may take it, even with that height stored in quarter metres.)
+          albedo = regional ? vPigment.rgb * 0.86 : skin < 0.5 ? toLinear(uFrame) * 0.89 : skinTrim * (skin > 2.5 ? 0.89 : 0.92);
         }
         ${RELIEF_SURFACE}
         // windows on fire and burnt out: soot up the wall, the opening a black room, the flames
@@ -1888,14 +1894,19 @@ export function distantFacadeMaterial(base: THREE.ShaderMaterial) {
       varying vec3 vDistantGlass;
       flat in vec2 vDistantSpan;
       flat in vec4 vDistantGlow;
+      flat in vec3 vDistantSun;
       varying vec3 vWorld;
       void main() {
         vec2 uv = vFacade.xy;
         vec2 footprint = fwidth(uv);
-        vec3 color = vDistant;
+        // The clouds' shadows lie over the roofs as they do over the streets between them. From the
+        // air a house whose shade came with the full shader lost a sixth of its light in one step.
+        vec3 shade = vec3(1.0);
+        if (vDistantSun.g > 0.0) shade -= vDistantSun * (1.0 - cloudSun(vWorld));
+        vec3 color = vDistant * shade;
         if (vDistantSpan.x > 0.0 && uv.x >= 0.0 && uv.x < vWin.x
             && uv.y < vWin.y && uv.y >= firstRow(floor(uv.x))) {
-          vec3 glass = vDistantGlass;
+          vec3 glass = vDistantGlass * shade;
           if (uNight > 0.01) glass += vDistantGlow.rgb * windowLight(windowSeed(floor(uv)), vDistantGlow.a, footprint);
           color = mix(color, glass, windowCoverage(uv, vDistantSpan, footprint));
         }

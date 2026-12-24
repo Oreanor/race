@@ -10,8 +10,9 @@ import { classifyRings, type VectorTile } from '@mapbox/vector-tile';
 import { DEM_SIZE, sampleDem } from './dem.ts';
 import { restoreSummits } from './summits.ts';
 import { roadSegments } from './roadStyle.ts';
-import { desertness } from './desertGround.ts';
+import { desertness, nearDesert } from './desertGround.ts';
 import { ICE, POLAR, tundraCover } from './flora.ts';
+import { hypot } from './hypot.ts';
 import { surfaceMetadata, surfaceIndexType, type SurfaceBounds, type SurfaceCells } from './surfaceGeometry.ts';
 import { EARTH_RADIUS, latFromMercator } from '../mercator.ts';
 
@@ -130,6 +131,8 @@ function inside(x: number, z: number, rings: Pt[][]) {
 const AREA_CELLS_FROM = 6, AREA_GRID = 16;
 type AreaCells = { x0: number; z0: number; x1: number; z1: number; perX: number; perZ: number; lists: Int32Array[] };
 const areaCells = new WeakMap<readonly WaterArea[], AreaCells | null>();
+/** The areas asked about last, and their cells: a road's heights ask about the same ones again and again. */
+let lastAreas: readonly WaterArea[] = [], lastCells: AreaCells | null = null;
 /** The areas by the cells of a 16 × 16 grid over all of them (null: boxes that cannot be gridded). */
 function cellsOf(areas: readonly WaterArea[]): AreaCells | null {
   let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
@@ -155,8 +158,12 @@ function waterAreaIn(areas: readonly WaterArea[], x: number, z: number): WaterAr
   let best: WaterArea | null = null;
   if (areas.length > AREA_CELLS_FROM) {
     // a tile with many ponds and river pieces: only those whose box reaches the point's cell
-    let cells = areaCells.get(areas);
-    if (cells === undefined) areaCells.set(areas, cells = cellsOf(areas));
+    if (areas !== lastAreas) {
+      let cells = areaCells.get(areas);
+      if (cells === undefined) areaCells.set(areas, cells = cellsOf(areas));
+      lastAreas = areas; lastCells = cells;
+    }
+    const cells = lastCells;
     if (cells) {
       if (!(x >= cells.x0 && x <= cells.x1 && z >= cells.z0 && z <= cells.z1)) return null;
       const cx = Math.min(AREA_GRID - 1, Math.floor((x - cells.x0) * cells.perX)), cz = Math.min(AREA_GRID - 1, Math.floor((z - cells.z0) * cells.perZ));
@@ -297,10 +304,32 @@ class Builder {
       const color = tint ? tint(x, z, h) : rgb;
       this.colors.push(color[0], color[1], color[2]);
       if (shore) this.shore.push(shore[i]);
-      if (fade) this.edge.set(start + i, Math.round(255 * Math.max(0, Math.min(1, fade(x, z)))));
+      if (fade) this.soften(start + i, fade(x, z));
     }
-    const [x0, z0] = points[0], [x1, z1] = points[1], [x2, z2] = points[2];
-    const cross = (x1 - x0) * (z2 - z0) - (z1 - z0) * (x2 - x0);
+    this.fan(points, start);
+  }
+  /** A piece lying on the ground: `polygon` with its corners as they were cut, and their heights beside them. */
+  lay(points: Pt[], heights: number[], rgb: Rgb, tint?: (x: number, z: number, h: number) => Rgb, fade?: (x: number, z: number) => number) {
+    if (points.length < 3) return;
+    const start = this.positions.length / 3;
+    for (let i = 0; i < points.length; i++) {
+      const x = points[i][0], z = points[i][1], h = heights[i];
+      this.positions.push(x, 0, z);
+      this.ground.push(h);
+      const color = tint ? tint(x, z, h) : rgb;
+      this.colors.push(color[0], color[1], color[2]);
+      if (fade) this.soften(start + i, fade(x, z));
+    }
+    this.fan(points, start);
+  }
+  private soften(vertex: number, fade: number) {
+    // most of a meadow is not in its soft edge: note the points that are, and one to say that the mesh has any
+    const soft = Math.round(255 * Math.max(0, Math.min(1, fade)));
+    if (soft || !this.edge.size) this.edge.set(vertex, soft);
+  }
+  private fan(points: readonly (readonly number[])[], start: number) {
+    const a = points[0], b = points[1], c = points[2];
+    const cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
     for (let i = 1; i + 1 < points.length; i++) {
       // CCW seen from above (x right, z down) means cross < 0
       if (cross < 0) this.index.push(start, start + i, start + i + 1);
@@ -322,6 +351,49 @@ class Builder {
   }
 }
 
+/**
+ * A far tile's mesh with each of its points stored once. A polygon is cut along the terrain's cells and
+ * every piece has corners of its own, so a point stood in the buffer two or three times and was shaded as
+ * often. Only points alike in all they carry are made one, and the triangles keep their order: the mesh's
+ * bounds and cells stay as they are.
+ */
+function pointsOnce(mesh: GroundMesh): GroundMesh {
+  const { positions, ground, colors, shore, edge, yard } = mesh, count = ground.length;
+  const places = new Int32Array(positions.buffer), heights = new Int32Array(ground.buffer), shores = shore && new Int32Array(shore.buffer);
+  let size = 1;
+  while (size < count * 2) size <<= 1;
+  const table = new Int32Array(size).fill(-1), renamed = new Uint32Array(count);
+  let n = 0;
+  for (let v = 0; v < count; v++) {
+    const x = places[v * 3], y = places[v * 3 + 1], z = places[v * 3 + 2], h = heights[v];
+    const r = colors[v * 3], g = colors[v * 3 + 1], b = colors[v * 3 + 2];
+    let slot = Math.imul(x, 0x9e3779b1) ^ Math.imul(z, 0x85ebca77) ^ Math.imul(r << 16 | g << 8 | b, 0x165667b1) ^ Math.imul(edge ? edge[v] : 0, 0x2545f491);
+    slot = (slot ^ slot >>> 15) & size - 1;
+    let at = table[slot];
+    for (; at >= 0; at = table[slot = slot + 1 & size - 1]) {
+      if (places[at * 3] === x && places[at * 3 + 2] === z && places[at * 3 + 1] === y && heights[at] === h
+        && colors[at * 3] === r && colors[at * 3 + 1] === g && colors[at * 3 + 2] === b
+        && (!edge || edge[at] === edge[v]) && (!yard || yard[at] === yard[v]) && (!shores || shores[at] === shores[v])) break;
+    }
+    if (at < 0) {
+      // no point moves past the one being read: the kept ones are gathered at the head of the same arrays
+      at = table[slot] = n++;
+      places[at * 3] = x; places[at * 3 + 1] = y; places[at * 3 + 2] = z; heights[at] = h;
+      colors[at * 3] = r; colors[at * 3 + 1] = g; colors[at * 3 + 2] = b;
+      if (edge) edge[at] = edge[v];
+      if (yard) yard[at] = yard[v];
+      if (shores) shores[at] = shores[v];
+    }
+    renamed[v] = at;
+  }
+  const index = new (surfaceIndexType(n))(mesh.index.length);
+  for (let i = 0; i < index.length; i++) index[i] = renamed[mesh.index[i]];
+  return {
+    ...mesh, index, positions: positions.slice(0, n * 3), ground: ground.slice(0, n), colors: colors.slice(0, n * 3),
+    shore: shore?.slice(0, n), edge: edge?.slice(0, n), yard: yard?.slice(0, n),
+  };
+}
+
 /** Liang–Barsky: clip a segment to the tile square [0, extent]². */
 export function clipSegment(ax: number, ay: number, bx: number, by: number, extent: number): [number, number, number, number] | null {
   let t0 = 0, t1 = 1;
@@ -337,17 +409,23 @@ export function clipSegment(ax: number, ay: number, bx: number, by: number, exte
   return [ax + dx * t0, ay + dy * t0, ax + dx * t1, ay + dy * t1];
 }
 
-/** Keep the part of a convex polygon where a·x + b·z + c ≥ 0. */
+/** Keep the part of a convex polygon where a·x + b·z + c ≥ 0. A polygon wholly there comes back itself, not a copy. */
 export function clipHalf(poly: Pt[], a: number, b: number, c: number): Pt[] {
+  let kept = 0;
+  for (let i = 0; i < poly.length; i++) if (a * poly[i][0] + b * poly[i][1] + c >= 0) kept++;
+  if (kept === poly.length) return poly;
   const out: Pt[] = [];
-  for (let i = 0; i < poly.length; i++) {
-    const p = poly[i], q = poly[(i + 1) % poly.length];
-    const dp = a * p[0] + b * p[1] + c, dq = a * q[0] + b * q[1] + c;
+  if (!kept) return out;
+  const last = poly.length - 1, first = a * poly[0][0] + b * poly[0][1] + c;
+  for (let i = 0, dp = first; i <= last; i++) {
+    const p = poly[i], q = i < last ? poly[i + 1] : poly[0];
+    const dq = i < last ? a * q[0] + b * q[1] + c : first;
     if (dp >= 0) out.push(p);
     if ((dp >= 0) !== (dq >= 0)) {
       const t = dp / (dp - dq);
       out.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]);
     }
+    dp = dq;
   }
   return out;
 }
@@ -517,7 +595,8 @@ export function flattenUnderRoads(H: Float32Array, grid: number, mask: Uint8Arra
 /** Segments bucketed on a square grid: a point only looks at the segments near it. */
 class SegmentGrid {
   private cells = new Map<number, number[]>();
-  private segs: [Pt, Pt][] = [];
+  /** ax, az, bx, bz each */
+  private segs: number[] = [];
   private size: number;
   private reach: number;
   constructor(size: number, reach: number) {
@@ -526,7 +605,7 @@ class SegmentGrid {
   }
   private key(i: number, j: number) { return i * 73856093 ^ j * 19349663; }
   add(a: Pt, b: Pt) {
-    const index = this.segs.push([a, b]) - 1, r = this.reach, c = this.size;
+    const index = this.segs.push(a[0], a[1], b[0], b[1]) - 4, r = this.reach, c = this.size;
     for (let j = Math.floor((Math.min(a[1], b[1]) - r) / c); j <= Math.floor((Math.max(a[1], b[1]) + r) / c); j++)
       for (let i = Math.floor((Math.min(a[0], b[0]) - r) / c); i <= Math.floor((Math.max(a[0], b[0]) + r) / c); i++) {
         const k = this.key(i, j), list = this.cells.get(k);
@@ -536,14 +615,19 @@ class SegmentGrid {
   /** Distance to the nearest segment. Only hits inside the reach write a closest point. */
   distance(x: number, z: number, closest?: Pt) {
     let best = this.reach;
-    for (const index of this.cells.get(this.key(Math.floor(x / this.size), Math.floor(z / this.size))) ?? []) {
-      const [a, b] = this.segs[index];
-      const dx = b[0] - a[0], dz = b[1] - a[1];
-      const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / (dx * dx + dz * dz || 1)));
-      const d = Math.hypot(x - a[0] - t * dx, z - a[1] - t * dz);
+    const near = this.cells.get(this.key(Math.floor(x / this.size), Math.floor(z / this.size)));
+    if (!near) return best;
+    const segs = this.segs;
+    for (let i = 0; i < near.length; i++) {
+      const s = near[i], ax = segs[s], az = segs[s + 1], dx = segs[s + 2] - ax, dz = segs[s + 3] - az;
+      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
+      const ex = x - ax - t * dx, ez = z - az - t * dz;
+      // no nearer than it is along either axis: most segments of a cell need no root
+      if (Math.abs(ex) >= best || Math.abs(ez) >= best) continue;
+      const d = hypot(ex, ez);
       if (d >= best) continue;
       best = d;
-      if (closest) { closest[0] = a[0] + t * dx; closest[1] = a[1] + t * dz; }
+      if (closest) { closest[0] = ax + t * dx; closest[1] = az + t * dz; }
     }
     return best;
   }
@@ -664,8 +748,8 @@ export function surveyGround(vt: VectorTile, span: number, grid: number, dem: Fl
   // no shallows along it, and the pieces it joins share one level.
   const waterAt = (x: number, z: number, skip = -1) => {
     for (let k = 0; k < waters.length; k++) {
-      const w = waters[k], [x0, z0, x1, z1] = w.box;
-      if (k !== skip && !w.pool && x >= x0 && x <= x1 && z >= z0 && z <= z1 && inside(x, z, w.rings)) return k;
+      const w = waters[k], box = w.box;
+      if (k !== skip && !w.pool && x >= box[0] && x <= box[2] && z >= box[1] && z <= box[3] && inside(x, z, w.rings)) return k;
     }
     return -1;
   };
@@ -798,18 +882,16 @@ export function resolveWater(tiles: { dx: number; dy: number; survey: Survey }[]
   // less than one tile away are guaranteed to occur in both windows.
   // Taper their weights near the limit. Compact lakes keep a single p10.
   function bankLevel(values: Station[], x: number, z: number, fallback: number) {
-    function weight(p: Station) {
-      const d = Math.max(Math.abs(p.x-x), Math.abs(p.z-z));
-      return Math.max(0, Math.min(1, (1-d)*4));
-    }
+    const weights = new Float64Array(values.length);
     let sum = 0, peak = 0;
-    for (const p of values) {
-      const w = weight(p);
+    for (let i = 0; i < values.length; i++) {
+      const p = values[i], d = Math.max(Math.abs(p.x-x), Math.abs(p.z-z));
+      const w = weights[i] = Math.max(0, Math.min(1, (1-d)*4));
       sum += w;
       peak = Math.max(peak, w);
     }
     let target = (sum-peak)*0.1;
-    for (const p of values) if ((target -= weight(p)) < 0) return p.h;
+    for (let i = 0; i < values.length; i++) if ((target -= weights[i]) < 0) return values[i].h;
     return fallback;
   }
   for (const values of samples.values()) values.sort((a,b) => a.h-b.h || a.x-b.x || a.z-b.z);
@@ -955,9 +1037,10 @@ function smoothRoads(own: Prepared, grid: number, cell: number, north?: number, 
   return { H, waterLevel, halo: { field, blocked, pad, stride } };
 }
 
-export function buildGround(vt: VectorTile, span: number, grid: number, dem: Float32Array | null, metersScale: number, heightsOnly?: false, corner?: [number, number], context?: GroundContext, vectors?: VectorContext): BuiltGround;
+export function buildGround(vt: VectorTile, span: number, grid: number, dem: Float32Array | null, metersScale: number, heightsOnly?: false, corner?: [number, number], context?: GroundContext, vectors?: VectorContext, far?: boolean): BuiltGround;
 export function buildGround(vt: VectorTile, span: number, grid: number, dem: Float32Array | null, metersScale: number, heightsOnly: true, corner?: [number, number], context?: GroundContext): GroundHeights;
-export function buildGround(vt: VectorTile, span: number, grid: number, dem: Float32Array | null, metersScale: number, heightsOnly = false, corner?: [number, number], context?: GroundContext, vectors?: VectorContext): BuiltGround | GroundHeights {
+/** `far`: the same ground for a tile seen from a kilometre and further, in fewer points and without the soft edges narrower than a pixel there. */
+export function buildGround(vt: VectorTile, span: number, grid: number, dem: Float32Array | null, metersScale: number, heightsOnly = false, corner?: [number, number], context?: GroundContext, vectors?: VectorContext, far = false): BuiltGround | GroundHeights {
   const n = grid + 1, cs = span / grid;
   let prepared = context?.(0, 0);
   if (!prepared) {
@@ -1048,36 +1131,50 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
     const add = (list: number[], clear: number) => {
       for (let s = 0; s < list.length; s += 5) roads.push(list[s], list[s + 1], list[s + 2], list[s + 3], list[s + 4] + clear / metersScale);
     };
-    add(roadSegments(vt, span, metersScale, true), ROAD_CLEAR);
-    add(roadSegments(vt, span, metersScale), PATH_CLEAR);
-    const widest = LIP_MAX * LIP_WIDTH / metersScale, roadCells = new Map<number, number[]>();
+    const widest = LIP_MAX * LIP_WIDTH / metersScale;
     const cellOf = (i: number, j: number) => j * (grid + 2) + i;
-    for (let s = 0; s < roads.length; s += 5) {
-      const pad = roads[s + 4] + widest;
-      const i0 = Math.floor((Math.min(roads[s], roads[s + 2]) - pad) / cs), i1 = Math.floor((Math.max(roads[s], roads[s + 2]) + pad) / cs);
-      const j0 = Math.floor((Math.min(roads[s + 1], roads[s + 3]) - pad) / cs), j1 = Math.floor((Math.max(roads[s + 1], roads[s + 3]) + pad) / cs);
-      for (let j = Math.max(-1, j0); j <= Math.min(grid, j1); j++) for (let i = Math.max(-1, i0); i <= Math.min(grid, i1); i++) {
-        const list = roadCells.get(cellOf(i, j));
-        if (list) list.push(s); else roadCells.set(cellOf(i, j), [s]);
+    // by the first bank high enough to ask: a tile without one need not read its roads again
+    let roadCells: Map<number, number[]> | undefined, asked = new Int32Array(0), turn = 0;
+    const roadsByCell = () => {
+      const cells = new Map<number, number[]>();
+      add(roadSegments(vt, span, metersScale, true), ROAD_CLEAR);
+      add(roadSegments(vt, span, metersScale), PATH_CLEAR);
+      for (let s = 0; s < roads.length; s += 5) {
+        const pad = roads[s + 4] + widest;
+        const i0 = Math.floor((Math.min(roads[s], roads[s + 2]) - pad) / cs), i1 = Math.floor((Math.max(roads[s], roads[s + 2]) + pad) / cs);
+        const j0 = Math.floor((Math.min(roads[s + 1], roads[s + 3]) - pad) / cs), j1 = Math.floor((Math.max(roads[s + 1], roads[s + 3]) + pad) / cs);
+        for (let j = Math.max(-1, j0); j <= Math.min(grid, j1); j++) for (let i = Math.max(-1, i0); i <= Math.min(grid, i1); i++) {
+          const list = cells.get(cellOf(i, j));
+          if (list) list.push(s); else cells.set(cellOf(i, j), [s]);
+        }
       }
-    }
+      asked = new Int32Array(roads.length / 5);
+      return cells;
+    };
     const toSeg = (x: number, z: number, ax: number, az: number, bx: number, bz: number) => {
       const dx = bx - ax, dz = bz - az;
       const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
-      return Math.hypot(x - ax - t * dx, z - az - t * dz);
+      return hypot(x - ax - t * dx, z - az - t * dz);
     };
     /** room between a shore segment and the nearest road's edge with its walks */
     const roomBy = (a: Pt, b: Pt) => {
       let room = Infinity;
-      const near = new Set<number>(), mid: Pt = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-      const i0 = Math.max(-1, Math.floor(Math.min(a[0], b[0]) / cs)), i1 = Math.min(grid, Math.floor(Math.max(a[0], b[0]) / cs));
-      const j0 = Math.max(-1, Math.floor(Math.min(a[1], b[1]) / cs)), j1 = Math.min(grid, Math.floor(Math.max(a[1], b[1]) / cs));
-      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) for (const s of roadCells.get(cellOf(i, j)) ?? []) near.add(s);
-      for (const s of near) {
-        const ax = roads[s], az = roads[s + 1], bx = roads[s + 2], bz = roads[s + 3];
-        const gap = Math.min(toSeg(...a, ax, az, bx, bz), toSeg(...b, ax, az, bx, bz), toSeg(...mid, ax, az, bx, bz),
-          toSeg(ax, az, ...a, ...b), toSeg(bx, bz, ...a, ...b));
-        room = Math.min(room, gap - roads[s + 4]);
+      const cells = roadCells ??= roadsByCell();
+      const px = a[0], pz = a[1], qx = b[0], qz = b[1], mx = (px + qx) / 2, mz = (pz + qz) / 2;
+      const i0 = Math.max(-1, Math.floor(Math.min(px, qx) / cs)), i1 = Math.min(grid, Math.floor(Math.max(px, qx) / cs));
+      const j0 = Math.max(-1, Math.floor(Math.min(pz, qz) / cs)), j1 = Math.min(grid, Math.floor(Math.max(pz, qz) / cs));
+      turn++;
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+        const near = cells.get(cellOf(i, j));
+        if (near) for (let k = 0; k < near.length; k++) {
+          const s = near[k];
+          if (asked[s / 5] === turn) continue; // a road of two cells
+          asked[s / 5] = turn;
+          const ax = roads[s], az = roads[s + 1], bx = roads[s + 2], bz = roads[s + 3];
+          const gap = Math.min(toSeg(px, pz, ax, az, bx, bz), toSeg(qx, qz, ax, az, bx, bz), toSeg(mx, mz, ax, az, bx, bz),
+            toSeg(ax, az, px, pz, qx, qz), toSeg(bx, bz, px, pz, qx, qz));
+          room = Math.min(room, gap - roads[s + 4]);
+        }
       }
       return room;
     };
@@ -1163,16 +1260,21 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
   /** how far the land at (x, z) sinks under the chamfer of the banks reaching that cell */
   const lipDrop = (x: number, z: number, key: number, height: number) => {
     let drop = 0;
-    for (const { a, b, c, d, water } of lips.get(key) ?? []) {
+    const list = lips.get(key);
+    if (!list) return drop;
+    for (let i = 0; i < list.length; i++) {
+      const lip = list[i], a = lip.a, b = lip.b, d = lip.d;
       const dx = b[0] - a[0], dz = b[1] - a[1];
       const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / (dx * dx + dz * dz)));
-      const s = Math.hypot(x - a[0] - t * dx, z - a[1] - t * dz) / d;
+      const ex = x - a[0] - t * dx, ez = z - a[1] - t * dz;
+      if (Math.abs(ex) >= d || Math.abs(ez) >= d) continue; // out of its reach along one axis already
+      const s = hypot(ex, ez) / d;
       if (s >= 1) continue;
       const f = (1 - s) ** 2;
       // One straight run may descend from a cliff all the way to a beach.
       // Taper its bevel with the local rise, so it cannot cut under the surf.
-      const rise = height - surfaceAt(water, x, z);
-      drop = Math.max(drop, Math.min(c, rise * LIP_SHARE) * f);
+      const rise = height - surfaceAt(lip.water, x, z);
+      drop = Math.max(drop, Math.min(lip.c, rise * LIP_SHARE) * f);
     }
     return drop;
   };
@@ -1187,15 +1289,20 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
     let land: Pt[][] = [];
     for (const piece of pieces) (wet(piece) ? out : land).push(piece);
     for (const { a, b, d, nx, nz } of list) {
-      const ux = b[0] - a[0], uz = b[1] - a[1], len = Math.hypot(ux, uz);
-      const along = (p: Pt) => ((p[0] - a[0]) * ux + (p[1] - a[1]) * uz) / len;
+      const ax = a[0], az = a[1], ux = b[0] - ax, uz = b[1] - az, len = hypot(ux, uz);
       for (let face = 1; face <= LIP_FACES; face++) {
         const off = d * face / LIP_FACES;
-        const c0 = -(nx * a[0] + nz * a[1]) - off, next: Pt[][] = [];
+        const c0 = -(nx * ax + nz * az) - off, next: Pt[][] = [];
         for (const piece of land) {
-          let lo = Infinity, hi = -Infinity;
-          for (const p of piece) { const s = along(p); lo = Math.min(lo, s); hi = Math.max(hi, s); }
-          if (hi < -d || lo > len + d) { next.push(piece); continue; }
+          let lo = Infinity, hi = -Infinity, over = 0, under = 0;
+          for (let i = 0; i < piece.length; i++) {
+            const x = piece[i][0], z = piece[i][1], s = ((x - ax) * ux + (z - az) * uz) / len, v = nx * x + nz * z + c0;
+            if (s < lo) lo = s;
+            if (s > hi) hi = s;
+            if (v > 0) over++; else if (v < 0) under++;
+          }
+          // past the bank's ends, or all of it on one side of the fold
+          if (hi < -d || lo > len + d || over === piece.length || under === piece.length) { next.push(piece); continue; }
           const one = clipHalf(piece, nx, nz, c0), two = clipHalf(piece, -nx, -nz, -c0);
           if (one.length >= 3 && two.length >= 3) next.push(one, two); else next.push(piece);
         }
@@ -1250,26 +1357,27 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
   };
   const pools = waters.filter((w) => w.pool);
   const inPool = (x: number, z: number) => pools.some((w) => x >= w.box[0] && x <= w.box[2] && z >= w.box[1] && z <= w.box[3] && inside(x, z, w.rings));
-  /** the water beside a land point, and how high the bank there stands over it. Pools are not shores. */
-  const shoreLevel = (x: number, z: number) => {
+  /** The water level by grid point without the pools, which are not shores. Each point by a shore asks for the 25 round it. */
+  let shoreLevels: Float32Array | undefined;
+  const levelsByShores = () => {
+    const out = waterLevel.slice();
+    if (pools.length) for (let k = 0; k < out.length; k++) if (Number.isFinite(out[k]) && inPool(k % n * cs, Math.floor(k / n) * cs)) out[k] = NaN;
+    return out;
+  };
+  /** a low shore: the ground meets the water. A bank a metre or more above it is a cliff. */
+  const gentleAt = (x: number, z: number) => {
+    const levels = shoreLevels ??= levelsByShores();
     const i = Math.max(0, Math.min(grid, Math.round(x / cs))), j = Math.max(0, Math.min(grid, Math.round(z / cs)));
+    // the water beside a land point, and how high the bank there stands over it
     let level = NaN, bestD = Infinity, lip = Infinity;
-    for (let dj = -2; dj <= 2; dj++) for (let di = -2; di <= 2; di++) {
-      const ii = i + di, jj = j + dj;
-      if (ii < 0 || jj < 0 || ii > grid || jj > grid) continue;
-      const w = waterLevel[jj * n + ii];
+    for (let jj = Math.max(0, j - 2); jj <= Math.min(grid, j + 2); jj++) for (let ii = Math.max(0, i - 2); ii <= Math.min(grid, i + 2); ii++) {
+      const w = levels[jj * n + ii];
       if (!Number.isFinite(w)) continue;
       const px = ii * cs, pz = jj * cs;
-      if (inPool(px, pz)) continue;
       const d = (px - x) * (px - x) + (pz - z) * (pz - z);
       if (d < bestD) { bestD = d; level = w; }
       if (!wet[jj * n + ii]) lip = Math.min(lip, driveHeights[jj * n + ii]);
     }
-    return { level, lip };
-  };
-  /** a low shore: the ground meets the water. A bank a metre or more above it is a cliff. */
-  const gentleAt = (x: number, z: number) => {
-    const { level, lip } = shoreLevel(x, z);
     const stand = Number.isFinite(lip) ? lip : bankAt(x, z);
     return Number.isFinite(level) && stand - level < GENTLE_BANK;
   };
@@ -1302,6 +1410,8 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
     return [Math.round(184 - 78 * t), Math.round(187 - 48 * t), Math.round(137 - 61 * t)];
   };
   let hasDesert = false;
+  // Most of the world is nowhere near one: asked once for the whole tile, not at every point of it.
+  const arable = !corner || !nearDesert(corner[0] * deg, latFromMercator(corner[1] - span), (corner[0] + span) * deg, latFromMercator(corner[1]));
   const landColorAt = (x: number, z: number): Rgb => {
     // Sand gives way to the local ground both inland and up a rising bank.
     const sea = seaBlend(x, z), t = landBlend(x, z, sea);
@@ -1312,7 +1422,7 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
       if (t === 1) return cover;
       return cover.map((c, i) => Math.round(lip[i] + t * (c - lip[i]))) as Rgb;
     }
-    const arid = corner ? desertness((corner[0] + x) * deg, latFromMercator(corner[1] - z)) : 0;
+    const arid = arable ? 0 : desertness((corner![0] + x) * deg, latFromMercator(corner![1] - z));
     if (arid) hasDesert = true;
     if (t === 1 && !arid) return base;
     const channel = (k: number) => Math.round(lip[k] + t * (base[k] + arid * (sand[k] - base[k]) - lip[k]));
@@ -1362,10 +1472,10 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
   const cutBeach = (piece: Pt[], wet: boolean): Pt[][] => {
     // Both ends of the uphill fade must follow the same contours on
     // terrain, lawns and the wall emitted from the wet side.
-    const top = piece.map(p => bankAt(...p) - BANK_SNAP);
+    const top = piece.map(p => bankAt(p[0], p[1]) - BANK_SNAP);
     if (top.every(h => h >= 0)) return [piece];
     return cutContour(piece, top).flatMap(slope => {
-      const rise = slope.map(p => bankAt(...p) - (GENTLE_BANK - 1e-6));
+      const rise = slope.map(p => bankAt(p[0], p[1]) - (GENTLE_BANK - 1e-6));
       if (rise.every(h => h >= 0)) return [slope];
       const parts = cutContour(slope, rise);
       return wet ? parts : parts.flatMap(part =>
@@ -1417,18 +1527,20 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
    * `height` gives each piece's vertex heights (terrain plane, or a flat level).
    */
   const drape = (rings: Pt[][], out: (piece: Pt[], ci: number, cj: number, upper: boolean) => void) => {
-    const flat: number[] = [], holes: number[] = [];
+    const flat: number[] = [], holes: number[] = [], columns: Pt[][] = [];
     rings.forEach((ring, r) => { if (r) holes.push(flat.length / 2); for (const p of ring) flat.push(p[0], p[1]); });
     const tris = earcut(flat, holes, 2);
     for (let t = 0; t < tris.length; t += 3) {
-      const tri: Pt[] = [0, 1, 2].map((o) => [flat[tris[t + o] * 2], flat[tris[t + o] * 2 + 1]] as Pt);
-      const xs = tri.map((p) => p[0]), zs = tri.map((p) => p[1]);
-      const i0 = Math.max(0, Math.floor(Math.min(...xs) / cs)), i1 = Math.min(grid - 1, Math.floor(Math.max(...xs) / cs));
-      const j0 = Math.max(0, Math.floor(Math.min(...zs) / cs)), j1 = Math.min(grid - 1, Math.floor(Math.max(...zs) / cs));
+      const a = tris[t] * 2, b = tris[t + 1] * 2, c = tris[t + 2] * 2;
+      const tri: Pt[] = [[flat[a], flat[a + 1]], [flat[b], flat[b + 1]], [flat[c], flat[c + 1]]];
+      const i0 = Math.max(0, Math.floor(Math.min(flat[a], flat[b], flat[c]) / cs)), i1 = Math.min(grid - 1, Math.floor(Math.max(flat[a], flat[b], flat[c]) / cs));
+      const j0 = Math.max(0, Math.floor(Math.min(flat[a + 1], flat[b + 1], flat[c + 1]) / cs)), j1 = Math.min(grid - 1, Math.floor(Math.max(flat[a + 1], flat[b + 1], flat[c + 1]) / cs));
+      // every row of cells takes the same columns of the triangle: cut them once
+      columns.length = 0;
+      for (let ci = i0; ci <= i1; ci++) columns.push(clipHalf(clipHalf(tri, 1, 0, -ci * cs), -1, 0, ci * cs + cs));
       for (let cj = j0; cj <= j1; cj++) for (let ci = i0; ci <= i1; ci++) {
         const x0 = ci * cs, z0 = cj * cs;
-        let piece = clipHalf(tri, 1, 0, -x0);
-        piece = clipHalf(piece, -1, 0, x0 + cs);
+        let piece = columns[ci - i0];
         piece = clipHalf(piece, 0, 1, -z0);
         piece = clipHalf(piece, 0, -1, z0 + cs);
         if (piece.length < 3) continue;
@@ -1446,14 +1558,17 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
     return upper ? hd + (hc - hd) * (1 - u) + (hb - hd) * (1 - v) : ha + (hb - ha) * u + (hc - ha) * v;
   };
 
+  /** the heights of the piece being laid: read before the next one is, so one list does for all */
+  const laid: number[] = [];
   /**
    * An overlay piece (park, landuse, airfield) laid on the ground as drawn. In a shore
    * cell the land is drawn on driveHeights (see below), not on H: the piece is cut along
    * the shore the same way, its land side follows that land and its water side is left
    * out, else it sinks under the bank in a saw of triangles.
    */
-  let overlay = (piece: Pt[], ci: number, cj: number, upper: boolean, emit: (points: [number, number, number][]) => void) => {
-    emit(piece.map((p) => [p[0], p[1], plane(p, ci, cj, upper)]));
+  let overlay = (piece: Pt[], ci: number, cj: number, upper: boolean, emit: (points: Pt[], heights: number[]) => void) => {
+    for (let i = 0; i < piece.length; i++) laid[i] = plane(piece[i], ci, cj, upper);
+    emit(piece, laid);
   };
 
   // ---- shore cells: each terrain triangle split along the shore lines in it -----
@@ -1469,7 +1584,7 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
     };
     const tiny = cs * cs * 1e-6;
     const split = (pieces: Pt[][], [p, q]: [Pt, Pt]) => {
-      const nx = p[1] - q[1], nz = q[0] - p[0], len = Math.hypot(nx, nz);
+      const nx = p[1] - q[1], nz = q[0] - p[0], len = hypot(nx, nz);
       if (len < 1e-9) return pieces;
       const a = nx / len, b = nz / len, c = -(a * p[0] + b * p[1]);
       const out: Pt[][] = [];
@@ -1499,8 +1614,8 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
     // ones round it, so the bank runs level to the shoreline and drops there in one wall
     // (not a slope into the water first, and a second step at the shore)
     const landHeight = (p: Pt, key: number) => {
-      const h = bankAt(...p);
-      return h - lipDrop(...p, key, h);
+      const x = p[0], z = p[1], h = bankAt(x, z);
+      return h - lipDrop(x, z, key, h);
     };
     const wetPiece = (piece: Pt[]) => {
       let cx = 0, cz = 0;
@@ -1521,7 +1636,8 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
       if (!segments) return flat(piece, ci, cj, upper, emit);
       for (const part of shorePieces(piece, key, segments)) {
         if (wetPiece(part)) continue;
-        emit(part.map((p) => [p[0], p[1], landHeight(p, key)]));
+        for (let i = 0; i < part.length; i++) laid[i] = landHeight(part[i], key);
+        emit(part, laid);
       }
     };
     for (const [key, segments] of shoreCells) {
@@ -1536,11 +1652,11 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
           let cx = 0, cz = 0;
           for (const p of piece) { cx += p[0]; cz += p[1]; }
           const water = waterAt(cx / piece.length, cz / piece.length);
-          const surface = water && piece.map((p) => surfaceAt(water, ...p));
+          const surface = water && piece.map((p) => surfaceAt(water, p[0], p[1]));
           // the land lowered by the chamfer, and the wall's top with it
           const land = piece.map(p => landHeight(p, key));
           const heights = surface ? piece.map((p, i) => Math.min(plane(p, ci, cj, upper), surface[i] - 0.05)) : land;
-          const ids = piece.map((p, i) => vertex(p, heights[i], surface ? bank : rimColor(landColorAt(...p), bankAt(...p) - land[i])));
+          const ids = piece.map((p, i) => vertex(p, heights[i], surface ? bank : rimColor(landColorAt(p[0], p[1]), bankAt(p[0], p[1]) - land[i])));
           for (let i = 1; i + 1 < ids.length; i++) index.push(ids[0], ids[i], ids[i + 1]);
           if (!surface) continue;
           for (let i = 0; i < piece.length; i++) {
@@ -1618,7 +1734,7 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
           if (contrasting) contrast.add(key);
           if (hard) urban.add(key);
           const paint = verdant && lips.has(key) ? rim : tint;
-          overlay(piece, ci, cj, upper, points => b.polygon(points, rgb, undefined, paint, edge));
+          overlay(piece, ci, cj, upper, (points, heights) => b.lay(points, heights, rgb, paint, edge));
         });
       const feather = (metres: number, include?: (p: Pt, q: Pt) => boolean) => {
         for (const { band, fade: outward } of featherBands(rings, metres / metersScale, span, include)) {
@@ -1629,7 +1745,7 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
       draw(rings, fade);
       // Narrow transition at the edge of a district. Individual lots
       // within it keep their own boundaries and their own material.
-      if (color === COURT) feather(0.32);
+      if (color === COURT && !far) feather(0.32);
       if (yard && b.ground.length > start) yards.push([start, b.ground.length, yard]);
       // The top polygon needs its own fade even if a wood under it already
       // has one. Keep playing fields, paving and airfield markings crisp.
@@ -1638,7 +1754,7 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
       if (!width) continue;
       if (color === GREEN) {
         const byPaving = (p: Pt, q: Pt) => urban.size > 0 && nearCells(urban, p, q);
-        if (urban.size) feather(0.44, byPaving);
+        if (urban.size && !far) feather(0.44, byPaving);
         if (contrast.size || hasDesert) feather(width, (p, q) => !byPaving(p, q) && (hasDesert || nearCells(contrast, p, q)));
       } else {
         feather(width);
@@ -1652,7 +1768,7 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
     for (const cls of ['aerodrome', 'apron']) {
       const rgb = hex(aerowayColor(cls)!);
       for (const field of fields) if (field.cls === cls) {
-        drape(field.rings, (piece, ci, cj, upper) => overlay(piece, ci, cj, upper, (points) => b.polygon(points, rgb)));
+        drape(field.rings, (piece, ci, cj, upper) => overlay(piece, ci, cj, upper, (points, heights) => b.lay(points, heights, rgb)));
       }
     }
     const layer = vt.layers.aeroway;
@@ -1671,7 +1787,7 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
             // a little past each end, so the pieces of a bent strip overlap at the joints
             const ux = (bx - ax) / len, uz = (bz - az) / len, ox = -uz * half, oz = ux * half, ex = ux * half * 0.5, ez = uz * half * 0.5;
             const quad: Pt[] = [[ax - ex + ox, az - ez + oz], [bx + ex + ox, bz + ez + oz], [bx + ex - ox, bz + ez - oz], [ax - ex - ox, az - ez - oz]];
-            drape([quad], (piece, ci, cj, upper) => overlay(piece, ci, cj, upper, (points) => b.polygon(points, rgb)));
+            drape([quad], (piece, ci, cj, upper) => overlay(piece, ci, cj, upper, (points, heights) => b.lay(points, heights, rgb)));
           }
         }
       }
@@ -1793,7 +1909,8 @@ export function buildGround(vt: VectorTile, span: number, grid: number, dem: Flo
     drape(w.rings, (piece) => water.polygon(piece.map((p) => [p[0], p[1], surfaceAt(waterAreas[k], ...p)]), rgb, piece.map(shoreOf)));
   });
 
-  return { heights: H, driveHeights, waterLevel, waterAreas, terrain: terrain.done(), layers, water: water.done(true), onBeach };
+  const built = { heights: H, driveHeights, waterLevel, waterAreas, terrain: terrain.done(), layers, water: water.done(true), onBeach };
+  return far ? { ...built, terrain: pointsOnce(built.terrain), layers: layers.map(pointsOnce), water: pointsOnce(built.water) } : built;
 }
 
 export function groundTransferables(g: GroundData): ArrayBuffer[] {

@@ -182,7 +182,7 @@ test('only casters are drawn, each with a depth variant of its own shader, and e
 test('a wide building sphere cannot force a block outside the light box into the shadow map', () => {
   const { root, house, lit } = world();
   house.layers.disable(0);
-  house.geometry.setAttribute('aFacade', house.geometry.attributes.position);
+  house.geometry.setAttribute('aPlace', house.geometry.attributes.position);
   house.geometry.computeBoundingBox();
   house.geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 3000);
   house.geometry.userData.groundSpan = [1000,1000];

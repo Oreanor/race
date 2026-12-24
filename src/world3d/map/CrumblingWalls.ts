@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { ROOF_STRIDE, type FootprintData } from '../tiles/buildTile.ts';
+import { houseRows, packVertices, plainVertices, readQuad, readVertex, setHousePoint, type HouseVertices } from '../tiles/housePack.ts';
+import { houseGeometry, houseVertices } from './houseGeometry.ts';
 import { insideFootprint } from './footprintQuery.ts';
 import { trimRoll } from './facadeTrim.ts';
 
@@ -50,6 +52,8 @@ const CORNERS = new Float32Array([
   1, -1, 1, 1, -1, -1, 1, 1, -1, 1, 1, 1,
   -1, -1, -1, -1, -1, 1, -1, 1, 1, -1, 1, -1,
 ]);
+/** a slab as it is put together, before it is packed like any wall */
+const slab = plainVertices(VERTS);
 
 export class CrumblingWalls {
   private readonly batches = new Set<Batch>();
@@ -101,7 +105,7 @@ export class CrumblingWalls {
       for (const i of near) if (insideFootprint(f, i, x, z)) top = Math.max(top, (f.roofs[i * ROOF_STRIDE + 7] - crest) * exaggeration + f.heights[i]);
       return top;
     };
-    const found = runs.map(run => ({ run, cells: this.cells(meshes[run.chunk]?.geometry, run, crest, cut, scale, roofOver) }));
+    const found = runs.map(run => ({ run, cells: this.cells(houseVertices(meshes[run.chunk]?.geometry), run, crest, cut, scale, roofOver) }));
     const all = found.reduce((n, { cells }) => n + cells.length, 0);
     // thinned evenly over all the walls
     const step = Math.max(1, all / room);
@@ -117,24 +121,24 @@ export class CrumblingWalls {
   }
 
   /** The wall quads of one house, as window bays by storeys above the cut. */
-  private cells(geometry: THREE.BufferGeometry | undefined, { start, end }: Run, crest: number, cut: number, scale: number, roofOver: (x: number, z: number) => number) {
+  private cells(walls: HouseVertices | null, { start, end }: Run, crest: number, cut: number, scale: number, roofOver: (x: number, z: number) => number) {
     const cells: Cell[] = [];
-    const { position: p, aFacade, aGround, aWin } = geometry?.attributes ?? {};
-    if (!p || !aFacade || !aWin || !aGround) return cells;
+    if (!walls) return cells;
     for (let i = start; i + 3 < end; i++) {
-      const pitch = aWin.getW(i);
-      if (aWin.getX(i) < 1 || aWin.getY(i) < 1 || pitch <= 0) continue;
+      if (!houseRows(walls.place, i)) continue;
+      const { positions: p, normals, facade, ground, win } = readQuad(walls, i), pitch = win[3];
+      if (pitch <= 0) continue;
       // a wall as buildTile's quad() lays it down: foot A, foot B, top B, top A
-      const xa = p.getX(i), za = p.getZ(i), xb = p.getX(i + 1), zb = p.getZ(i + 1);
-      if (xa !== p.getX(i + 3) || za !== p.getZ(i + 3) || xb !== p.getX(i + 2) || zb !== p.getZ(i + 2)) continue;
+      const xa = p[0], za = p[2], xb = p[3], zb = p[5];
+      if (xa !== p[9] || za !== p[11] || xb !== p[6] || zb !== p[8]) continue;
       const at = i;
       i += 3;
-      const length = Math.hypot(xb - xa, zb - za) * scale, ua = aFacade.getX(at), ub = aFacade.getX(at + 1);
-      const top = p.getY(at + 3) + aGround.getX(at + 3) - crest;
-      const foot = Math.max(cut, p.getY(at) + aGround.getX(at) - crest, p.getY(at + 1) + aGround.getX(at + 1) - crest);
+      const length = Math.hypot(xb - xa, zb - za) * scale, ua = facade[0], ub = facade[3];
+      const top = p[10] + ground[3] - crest;
+      const foot = Math.max(cut, p[1] + ground[0] - crest, p[4] + ground[1] - crest);
       if (length < MIN_WIDTH || top - foot < MIN_HEIGHT || ua === ub) continue;
-      const nx = geometry!.attributes.normal.getX(at), nz = geometry!.attributes.normal.getZ(at);
-      const vTop = aFacade.getY(at + 3), lo = Math.min(ua, ub), hi = Math.max(ua, ub);
+      const nx = normals[0] / 127, nz = normals[2] / 127;
+      const vTop = facade[10], lo = Math.min(ua, ub), hi = Math.max(ua, ub);
       for (let col = Math.floor(lo); col < hi - 1e-4; col++) {
         const u0 = Math.max(lo, col), u1 = Math.min(hi, col + 1);
         if ((u1 - u0) / (hi - lo) * length < MIN_WIDTH) continue;
@@ -153,22 +157,22 @@ export class CrumblingWalls {
 
   private build(group: THREE.Group, source: THREE.Mesh, cells: Cell[], crest: number, scale: number, exaggeration: number,
     roofOver: (x: number, z: number) => number, terrain?: (x: number, z: number) => number) {
-    const from = source.geometry.attributes, { position: p, normal, aFacade, aWin } = from;
-    const geometry = new THREE.BufferGeometry(), count = cells.length * VERTS;
-    for (const [name, attr] of Object.entries(from)) {
-      const Kind = attr.array.constructor as new (n: number) => Float32Array;
-      geometry.setAttribute(name, new THREE.BufferAttribute(new Kind(count * attr.itemSize), attr.itemSize, attr.normalized));
-    }
-    (geometry.attributes.position as THREE.BufferAttribute).setUsage(THREE.DynamicDrawUsage);
-    const to = geometry.attributes, index: number[] = [], panels: Panel[] = [];
+    const walls = houseVertices(source.geometry)!, words = cells.length * VERTS * 4;
+    const own = { place: new Uint32Array(words), paint: new Uint32Array(words), grid: new Uint32Array(words) };
+    const geometry = houseGeometry(own);
+    (geometry.attributes.aPlace as THREE.BufferAttribute).setUsage(THREE.DynamicDrawUsage);
+    // sorted with the block it breaks off from
+    geometry.boundingSphere = source.geometry.boundingSphere;
+    const index: number[] = [], panels: Panel[] = [];
     let landed = 0;
     for (const [k, { at, u0, u1, y0, y1 }] of cells.entries()) {
-      const xa = p.getX(at), za = p.getZ(at), dx = p.getX(at + 1) - xa, dz = p.getZ(at + 1) - za;
-      const long = Math.hypot(dx, dz), ua = aFacade.getX(at), ub = aFacade.getX(at + 1);
+      const { positions: p, normals, facade, ground, win, winSize } = readQuad(walls, at);
+      const xa = p[0], za = p[2], dx = p[3] - xa, dz = p[5] - za;
+      const long = Math.hypot(dx, dz), ua = facade[0], ub = facade[3];
       // the window columns can run either way along the wall
       const [left, right] = ub > ua ? [u0, u1] : [u1, u0];
       const t0 = (left - ua) / (ub - ua), t1 = (right - ua) / (ub - ua), t = (t0 + t1) / 2;
-      const nl = Math.hypot(normal.getX(at), normal.getZ(at)) || 1, nx = normal.getX(at) / nl, nz = normal.getZ(at) / nl;
+      const nl = Math.hypot(normals[0], normals[2]) || 1, nx = normals[0] / nl, nz = normals[2] / nl;
       const seed = Math.imul(Math.round((xa + dx * t) * 8), 73856093) ^ Math.imul(Math.round((za + dz * t) * 8), 19349663) ^ Math.round(y0 * 8);
       const roll = (n: number) => trimRoll(seed, n);
       const w = (t1 - t0) * long * scale / 2, h = (y1 - y0) / 2, d = 0.07 + 0.05 * roll(0);
@@ -180,7 +184,7 @@ export class CrumblingWalls {
         tumble: (roll(5) < 0.55 ? 1 : -1) * (0.5 + 2.1 * roll(6)), twist: (roll(7) - 0.5) * 1.7, land: 0, floor: 0,
       };
       // Where it comes down: the street, or a lower roof in its way.
-      let floor = Math.min(0, p.getY(at) + from.aGround.getX(at) - crest);
+      let floor = Math.min(0, p[1] + ground[0] - crest);
       for (let pass = 0; pass < 2; pass++) {
         panel.land = Math.sqrt(2 * Math.max(0.1, panel.y - floor) / GRAVITY);
         const go = this.travel(panel, panel.land) / scale, side = this.sideways(panel, panel.land) / scale;
@@ -194,30 +198,25 @@ export class CrumblingWalls {
       landed = Math.max(landed, panel.land);
       panels.push(panel);
 
-      const first = k * VERTS, charred = roll(8) < 0.25;
-      for (let v = 0; v < VERTS; v++) {
-        const face = v < 4, i = first + v, along = CORNERS[v * 3] < 0 ? t0 : t1, corner = CORNERS[v * 3 + 1];
-        for (const name of Object.keys(from)) {
-          if (name === 'position') continue;
-          const a = from[name], c = to[name], n = a.itemSize;
-          // the feet differ from one end of the wall to the other: what is equal stays exact
-          for (let j = 0; j < n; j++) c.array[i * n + j] = a.array[at * n + j];
-          if (name === 'aWinSize') for (let j = 2; j < n; j++) {
-            c.array[i * n + j] += (a.array[(at + 1) * n + j] - a.array[at * n + j]) * along;
-          }
-        }
-        to.aGround.setX(i, crest);
-        if (face) {
-          to.aFacade.setX(i, CORNERS[v * 3] < 0 ? left : right);
-          to.aFacade.setY(i, aFacade.getY(at + 3) - (p.getY(at + 3) + from.aGround.getX(at + 3) - crest - (corner < 0 ? y0 : y1)) / aWin.getW(at));
+      const first = k * VERTS, charred = roll(8) < 0.25, top = p[10] + ground[3] - crest;
+      for (let v = 0, a = 0, b = 0; v < VERTS; v++, a += 3, b += 4) {
+        readVertex(walls, at, slab, v);
+        slab.ground[v] = crest;
+        if (v < 4) {
+          const [along, u] = CORNERS[a] < 0 ? [t0, left] : [t1, right];
+          slab.facade[a] = u;
+          slab.facade[a + 1] = facade[10] - (top - (CORNERS[a + 1] < 0 ? y0 : y1)) / win[3];
+          // the ground under it differs from one end of the wall to the other
+          slab.winSize[b + 2] += (winSize[6] - winSize[2]) * along;
         } else {
           // the broken side: bare wall without windows, on some panels black from the fire
-          to.aWin.setXYZW(i, 0, 0, 0, 0);
-          to.aFacade.setXYZ(i, 0.012, 0.02, 0);
-          if (charred && to.aStyle && to.aStyle.getX(i) >= 0) to.aStyle.setX(i, -1 - to.aStyle.getX(i));
-          if (v < 8) to.normal.setXYZ(i, -nx, 0, -nz);
+          slab.win.fill(0, b, b + 4);
+          slab.facade.set([0.012, 0.02, 0], a);
+          if (charred && slab.style[a] >= 0) slab.style[a] = -1 - slab.style[a];
+          if (v < 8) slab.normals.set([Math.round(-nx * 127), 0, Math.round(-nz * 127)], a);
         }
       }
+      packVertices(slab, VERTS, own, first);
       // as quad() winds a wall whose outward side is this one
       const facesOut = dz * nx - dx * nz > 0;
       for (let q = first; q < first + VERTS; q += 4) {
@@ -243,7 +242,7 @@ export class CrumblingWalls {
   private sideways(p: Panel, t: number) { return p.slide * Math.max(0, t - p.off); }
 
   private move({ mesh, panels, scale }: Batch, age: number) {
-    const position = mesh.geometry.attributes.position as THREE.BufferAttribute, out = position.array as Float32Array;
+    const { aPlace } = mesh.geometry.attributes, place = aPlace.array as Uint32Array;
     for (const [k, p] of panels.entries()) {
       const t = Math.min(age, p.land), rest = age - p.land, loose = Math.max(0, t - p.off);
       let tilt = p.tumble * loose;
@@ -262,15 +261,13 @@ export class CrumblingWalls {
       const ax = p.ax * cy + p.nx * sy, az = p.az * cy + p.nz * sy, nx = p.nx * cy - p.ax * sy, nz = p.nz * cy - p.az * sy;
       const go = this.travel(p, t), side = this.sideways(p, t);
       const mx = p.x + (p.nx * go + p.ax * side) / scale, mz = p.z + (p.nz * go + p.az * side) / scale;
-      for (let v = 0, o = k * VERTS * 3; v < VERTS; v++, o += 3) {
+      for (let v = 0, i = k * VERTS; v < VERTS; v++, i++) {
         const a = CORNERS[v * 3] * p.w, u = CORNERS[v * 3 + 1] * p.h, d = CORNERS[v * 3 + 2] * p.d;
         const forth = d * ct + u * st;
-        out[o] = mx + (ax * a + nx * forth) / scale;
-        out[o + 1] = y + u * ct - d * st;
-        out[o + 2] = mz + (az * a + nz * forth) / scale;
+        setHousePoint(place, i, mx + (ax * a + nx * forth) / scale, y + u * ct - d * st, mz + (az * a + nz * forth) / scale);
       }
     }
-    position.needsUpdate = true;
+    aPlace.needsUpdate = true;
   }
 
   update(now: number) {

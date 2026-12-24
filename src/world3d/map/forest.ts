@@ -229,7 +229,7 @@ export const FOREST_VERTEX = /* glsl */ `
 const box = new THREE.Box3();
 
 /** 0 outside the frustum, 1 across its edge, 2 all inside. */
-function within(frustum: THREE.Frustum, { min, max }: THREE.Box3) {
+export function within(frustum: THREE.Frustum, { min, max }: THREE.Box3) {
   let inside = 2;
   for (const { normal: n, constant } of frustum.planes) {
     const far = n.x * (n.x > 0 ? max.x : min.x) + n.y * (n.y > 0 ? max.y : min.y) + n.z * (n.z > 0 ? max.z : min.z) + constant;
@@ -541,16 +541,17 @@ export class Forest extends THREE.BatchedMesh {
         const x0 = px + grove.x0 * s, x1 = px + grove.x1 * s, z0 = pz + grove.z0 * s, z1 = pz + grove.z1 * s;
         const inside = this.shows(grove, px, pz, s, relief, ex, ez, eyeY, reach, whole === 2 ? null : frustum);
         if (!inside) continue;
-        const near = Math.hypot(Math.max(x0 - ex, 0, ex - x1), Math.max(z0 - ez, 0, ez - z1));
+        // (roots written out, here and for each plant: Math.hypot is a slow call that makes garbage)
+        const nearX = Math.max(x0 - ex, 0, ex - x1), nearZ = Math.max(z0 - ez, 0, ez - z1);
         const { mesh } = grove, { attributes } = mesh.geometry;
         if (mesh.instanceMatrix.version !== grove.matrices || mesh.count !== grove.count
           || (attributes.iChar as THREE.BufferAttribute).version !== grove.chars
           || (attributes.iBreak as THREE.BufferAttribute).version !== grove.breaks) this.write(grove);
         const first = grove.kind * LEVELS;
         // the whole batch at one plain level: taken as it stands
-        const seen = Math.hypot(near, half) * times + aloft;
-        const furthest = Math.hypot(Math.max(ex - x0, x1 - ex), Math.max(ez - z0, z1 - ez));
-        const last = Math.hypot(furthest, half) * times + aloft;
+        const seen = Math.sqrt(nearX * nearX + nearZ * nearZ + half * half) * times + aloft;
+        const lastX = Math.max(ex - x0, x1 - ex), lastZ = Math.max(ez - z0, z1 - ez);
+        const last = Math.sqrt(lastX * lastX + lastZ * lastZ + half * half) * times + aloft;
         if (!shadow && seen >= distantTo) { bins[first + DISTANT].run(grove.first, grove.count); continue; }
         if (!shadow && seen >= farTo && last <= distantFrom) { bins[first + FAR].run(grove.first, grove.count); continue; }
         const { data } = this.table;
@@ -565,9 +566,9 @@ export class Forest extends THREE.BatchedMesh {
             }
             if (out) continue;
           }
-          const away = Math.hypot(x - ex, z - ez);
-          const truly = Math.hypot(away, above) * sooner;
-          const at = small ? truly : Math.hypot(away, half) + aloft;
+          const away2 = (x - ex) * (x - ex) + (z - ez) * (z - ez);
+          const truly = Math.sqrt(away2 + above * above) * sooner;
+          const at = small ? truly : Math.sqrt(away2 + half * half) + aloft;
           const slot = grove.first + i;
           if (truly < normalTo && ranges[first].count) bins[first].add(slot);
           if (truly > normalFrom && at < farTo) bins[first + NORMAL].add(slot);

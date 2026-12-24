@@ -1,5 +1,6 @@
-// Five bits per row, top to bottom. Keep only the glyphs on a given body
-// in its shader. Coordinates and cell sizes are in thousandths of car length.
+import * as THREE from 'three';
+
+// Five bits per row, top to bottom. Coordinates and cell sizes are in thousandths of car length.
 const glyphs: Record<string, number[]> = {
   ' ': [0,0,0,0,0,0], '1': [4,12,4,4,4,14],
   '2': [30,3,3,14,24,31], '3': [30,3,14,3,3,30],
@@ -19,29 +20,48 @@ const glyphs: Record<string, number[]> = {
 
 export function marking(text: string, point: string, width: number, height: number) {
   if (text.length > 8) throw Error('Vehicle marking exceeds eight glyphs');
-  const bits = [...text.padEnd(8)].map(c => glyphs[c].reduce((n, row) => n * 32 + row, 0) + 'u');
+  for (const c of text) if (!glyphs[c]) throw Error('No glyph for ' + c);
+  let row = texts.indexOf(text);
+  if (row < 0) row = texts.push(text) - 1;
+  if (row >= SHEET_ROWS) throw Error('Too many vehicle markings');
   const shift = (text.length * 6 - 1) / 2;
-  return `stamp((${point}) / vec2(${width},${height}) + vec2(${shift},3.0),
-    uvec4(${bits.slice(0,4)}),uvec4(${bits.slice(4)}))`;
+  return `stamp((${point}) / vec2(${width},${height}) + vec2(${shift},3.0),${row}.0)`;
+}
+
+// All the texts in one small picture, a strip of 64 x 8 for each with a clear edge all round. (As
+// bits in the shader, four letters looked up a pixel, they took the driver a second to compile each.)
+const texts: string[] = [];
+const SHEET_ROWS = 64;
+let sheet: { value: THREE.DataTexture } | undefined, drawnTexts = 0;
+
+/** The picture as a uniform, one for every car. */
+export function markings() {
+  if (!sheet) {
+    const picture = new THREE.DataTexture(new Uint8Array(64 * 8 * SHEET_ROWS), 64, 8 * SHEET_ROWS, THREE.RedFormat);
+    picture.magFilter = picture.minFilter = THREE.LinearFilter;
+    sheet = { value: picture };
+  }
+  if (drawnTexts < texts.length) {
+    const ink = sheet.value.image.data as Uint8Array;
+    for (; drawnTexts < texts.length; drawnTexts++) for (const [i, c] of [...texts[drawnTexts]].entries()) {
+      glyphs[c].forEach((bits, line) => {
+        for (let x = 0; x < 5; x++) if (bits >> 4 - x & 1) ink[(drawnTexts * 8 + 6 - line) * 64 + 1 + i * 6 + x] = 255;
+      });
+    }
+    sheet.value.needsUpdate = true;
+  }
+  return sheet;
 }
 
 export const markingTools = /* glsl */ `
-  float ink(ivec2 cell, uvec4 left, uvec4 right) {
-    if (cell.x < 0 || cell.x >= 48 || cell.y < 0 || cell.y >= 6) return 0.0;
-    int col = cell.x % 6;
-    if (col == 5) return 0.0;
-    int i = cell.x / 6;
-    uint letter = i < 4 ? left[i] : right[i-4];
-    return float((letter >> uint(5*cell.y + 4-col)) & 1u);
-  }
-  float stamp(vec2 p, uvec4 left, uvec4 right) {
+  uniform sampler2D uMarkings;
+  float stamp(vec2 p, float text) {
     vec2 w = max(fwidth(p),0.001);
     float fade = 1.0-smoothstep(0.9,2.4,max(w.x,w.y));
-    if (fade == 0.0 || p.x < -1.0 || p.x > 48.0 || abs(p.y-3.0)>4.0) return 0.0;
-    ivec2 c = ivec2(floor(p-0.5));
-    vec2 f = clamp((fract(p-0.5)-0.5)/w+0.5,0.0,1.0);
-    return fade * mix(mix(ink(c,left,right),ink(c+ivec2(1,0),left,right),f.x),
-                      mix(ink(c+ivec2(0,1),left,right),ink(c+ivec2(1,1),left,right),f.x),f.y);
+    // from the middle of one cell to the next, over a pixel's width: the picture's filter does the rest
+    vec2 cell = floor(p-0.5) + clamp((fract(p-0.5)-0.5)/w+0.5,0.0,1.0) + 1.5;
+    cell = clamp(cell, vec2(0.5), vec2(63.5,7.5)) + vec2(0.0,8.0*text);
+    return fade * textureLod(uMarkings, cell/vec2(64.0,${8 * SHEET_ROWS}.0), 0.0).r;
   }
 `;
 

@@ -1,6 +1,7 @@
 import { ROWS_FROM_FOOT, isAirportStyle, type ChunkData } from '../tiles/buildTile.ts';
 import { basementBays, CITY_RHYTHM, cityRhythm, DISPLAY, DOOR_HEADROOM, doorRoom, GARAGE_PITCH, GRADE_SCALE, HUMP_STEPS, OPENING_PLAN, pavementBend, seeded3, SHOP_DOOR_HEIGHT, SIGNED_ENTRY } from '../tiles/doorSteps.ts';
 import { balconyAt, BALCONY_DOOR } from '../tiles/facadeRelief.ts';
+import { houseGround, houseX, houseY, houseZ, readQuad, type HouseVertices, type RawHouses } from '../tiles/housePack.ts';
 import { OPENINGS } from './buildingOpenings.ts';
 import { isCastleStyle, type SkinId } from '../buildings/skins.ts';
 import { HIGH_RISE_HEIGHT } from '../../game/buildings/BuildingStyles.ts';
@@ -12,8 +13,8 @@ import { HIGH_RISE_HEIGHT } from '../../game/buildings/BuildingStyles.ts';
  * paneIn gives the glass of one cell. Keep the algebra as the GLSL has it.
  */
 
-type FacadeChunk = Pick<ChunkData, 'positions' | 'normals' | 'facade' | 'ground' | 'win' | 'winSize' | 'windowStart' | 'colors' | 'style'>
-  & Partial<Pick<ChunkData, 'wallQuads'>>;
+/** A tile's houses as the game holds them, or as buildTile wrote them. */
+type FacadeChunk = (HouseVertices | RawHouses) & Partial<Pick<ChunkData, 'wallQuads'>>;
 type WindowChunk = FacadeChunk & Pick<ChunkData, 'center'>;
 
 /**
@@ -49,8 +50,8 @@ const MODERN_SCHEME = { vertical: 0, horizontal: 1, pairs: 2, ribbon: 3, groups:
 type ModernScheme = (typeof MODERN_SCHEME)[keyof typeof MODERN_SCHEME];
 
 /** Match the facade shader's building color hash for the window rhythm. */
-function seeded(colors: Uint8Array, i: number, salt: number) {
-  const r = colors[i] / 255 * 0.1031, g = colors[i + 1] / 255 * 0.103, b = colors[i + 2] / 255 * 0.0973;
+function seeded(colors: Uint8Array, salt: number) {
+  const r = colors[0] / 255 * 0.1031, g = colors[1] / 255 * 0.103, b = colors[2] / 255 * 0.0973;
   const mix = r * (g + 33.33) + g * (r + 33.33) + b * (b + 33.33);
   const x = r + mix, y = g + mix, z = b + mix;
   const s = salt * 0.1013;
@@ -76,7 +77,8 @@ const GLASS_ASPECT = OPENINGS.map((o) => +((o.pane[2] - o.pane[0]) / (o.pane[3] 
 
 /**
  * One wall quad as the fragment shader sees it: its window grid and its building's rolls, named
- * as there. readWall fills this one object for each quad looked at: no garbage per query.
+ * as there. readWall fills this one object for each quad looked at (readQuad's corners, the
+ * first one's values): no garbage per query.
  */
 const wall = {
   style: ORIGINAL as FacadeSkin, cols: 0, rows: 0, cellW: 0, cellH: 0,
@@ -104,44 +106,43 @@ const wall = {
 /** paneIn's answer: the glass's half size and how far its middle is above the cell's (m); a loggia is a dark recess until its picture glazes it */
 const pane = { hw: 0, hh: 0, oy: 0, loggia: false };
 
-function readWall(chunk: FacadeChunk, vertex: number, exaggeration: number, skin: SkinId, textured: boolean, doors: boolean, futureTextures = textured) {
-  const { win, winSize, colors, normals } = chunk;
-  const a = vertex * 3, w = vertex * 4, start = chunk.windowStart[vertex] & 255;
-  const cols = wall.cols = win[w], cellW = wall.cellW = win[w + 2], cellH = wall.cellH = win[w + 3];
-  const paneW = winSize[w], paneH = winSize[w + 1];
-  wall.rows = win[w + 1];
-  wall.u0 = chunk.facade[a]; wall.foot = winSize[w + 2]; wall.footSlope = winSize[w + 3];
-  wall.bend = (chunk.windowStart[vertex] >> 8) / GRADE_SCALE / cellH;
+function readWall(corners: RawHouses, exaggeration: number, skin: SkinId, textured: boolean, doors: boolean, futureTextures = textured) {
+  const { win, winSize, colors, normals, facade, style: own } = corners, start = corners.windowStart[0] & 255;
+  const cols = wall.cols = win[0], cellW = wall.cellW = win[2], cellH = wall.cellH = win[3];
+  const paneW = winSize[0], paneH = winSize[1];
+  wall.rows = win[1];
+  wall.u0 = facade[0]; wall.foot = winSize[2]; wall.footSlope = winSize[3];
+  wall.bend = (corners.windowStart[0] >> 8) / GRADE_SCALE / cellH;
   wall.hump = exaggeration < 0.5 || start === ROWS_FROM_FOOT ? -1 : (start / HUMP_STEPS) ** 2;
   wall.textured = textured; wall.doors = doors;
-  const flags = chunk.facade[a + 2];
+  const flags = facade[2];
   wall.signed = !!(flags & SIGNED_ENTRY);
   wall.plan = Math.floor(flags / OPENING_PLAN);
-  wall.tall = chunk.style[a + 2];
+  wall.tall = own[2];
   // Match the fixed local styles in the vertex shader, including southern.
-  const oldTown = isCastleStyle(chunk.style[a + 1]);
+  const oldTown = isCastleStyle(own[1]);
   if (oldTown) skin = 'original';
-  const style = wall.style = isAirportStyle(chunk.style[a + 1]) ? FUTURISTIC
-    : skin === 'mixed' ? (chunk.style[a] < 0 ? -1 - chunk.style[a] : chunk.style[a]) as FacadeSkin : skin === 'southern' ? ORIGINAL : skins.indexOf(skin) as FacadeSkin;
+  const style = wall.style = isAirportStyle(own[1]) ? FUTURISTIC
+    : skin === 'mixed' ? (own[0] < 0 ? -1 - own[0] : own[0]) as FacadeSkin : skin === 'southern' ? ORIGINAL : skins.indexOf(skin) as FacadeSkin;
   if (style === FUTURISTIC) {
-    futureLayout(chunk, a, futureTextures);
+    futureLayout(corners, futureTextures);
     return;
   }
   // a facade's own rolls: the building's colour shifted along the wall's normal (vColor + vNormal * 0.37)
-  const nl = Math.hypot(normals[a], normals[a + 1], normals[a + 2]) || 1;
-  const fr = colors[a] / 255 + normals[a] / nl * 0.37, fg = colors[a + 1] / 255 + normals[a + 1] / nl * 0.37;
-  const fb = colors[a + 2] / 255 + normals[a + 2] / nl * 0.37;
+  const nl = Math.hypot(normals[0], normals[1], normals[2]) || 1;
+  const fr = colors[0] / 255 + normals[0] / nl * 0.37, fg = colors[1] / 255 + normals[1] / nl * 0.37;
+  const fb = colors[2] / 255 + normals[2] / nl * 0.37;
   if (doors) {
-    wall.hb = seeded(colors, a, 0);
+    wall.hb = seeded(colors, 0);
     if (textured) { wall.hf = seeded3(fr, fg, fb, 8.1); wall.hg = oldTown ? 1 : seeded3(fr, fg, fb, 9.7); }
   }
   let hx = paneW * 0.5, hy = paneH * 0.5;
   if (style === ORIGINAL && wall.tall >= HIGH_RISE_HEIGHT) {
     hx = Math.min(paneW * 0.62, cellW * 0.41);
     hy = Math.min(paneH * 0.62, cellH * 0.39);
-    if (textured) wall.hp = seeded(colors, a, 57.3);
+    if (textured) wall.hp = seeded(colors, 57.3);
   } else if (style === ORIGINAL) {
-    const r = seeded(colors, a, 31.3), hr = seeded(colors, a, 17.9), hk = seeded(colors, a, 23.3);
+    const r = seeded(colors, 31.3), hr = seeded(colors, 17.9), hk = seeded(colors, 23.3);
     const arch: CityArch = oldTown ? CITY_ARCH.oldEuropean : r < 0.3 ? CITY_ARCH.stucco : r < 0.5 ? CITY_ARCH.italian : r < 0.7 ? CITY_ARCH.portuguese : r < 0.85 ? CITY_ARCH.southern : CITY_ARCH.oldEuropean;
     let kind: CityPane = arch === CITY_ARCH.italian ? CITY_PANE.framed : arch === CITY_ARCH.oldEuropean ? CITY_PANE.tall : CITY_PANE.plain;
     if (arch === CITY_ARCH.portuguese) kind = hk < 0.83 ? CITY_PANE.shutters : CITY_PANE.framed;
@@ -159,9 +160,9 @@ function readWall(chunk: FacadeChunk, vertex: number, exaggeration: number, skin
       hx = Math.min(paneW * .5, cellW * .36);
       hy = Math.min(paneH * .5, cellH * .31);
     }
-    if (textured) wall.hp = seeded(colors, a, 57.3);
+    if (textured) wall.hp = seeded(colors, 57.3);
   } else if (style === MODERN) {
-    const r = seeded(colors, a, 51.7), hs = seeded(colors, a, 61.3);
+    const r = seeded(colors, 51.7), hs = seeded(colors, 61.3);
     const type: ModernUse = r < 0.4 ? MODERN_USE.residential : r < 0.6 ? MODERN_USE.office : r < 0.75 ? MODERN_USE.commercial : r < 0.9 ? MODERN_USE.hotel : MODERN_USE.public;
     let scheme: ModernScheme = type === MODERN_USE.residential ? (hs < 0.4 ? MODERN_SCHEME.vertical : hs < 0.7 ? MODERN_SCHEME.pairs : hs < 0.9 ? MODERN_SCHEME.groups : MODERN_SCHEME.horizontal)
       : type === MODERN_USE.office ? (hs < 0.68 ? MODERN_SCHEME.ribbon : hs < 0.88 ? MODERN_SCHEME.horizontal : MODERN_SCHEME.pairs)
@@ -177,13 +178,13 @@ function readWall(chunk: FacadeChunk, vertex: number, exaggeration: number, skin
     else if (scheme === MODERN_SCHEME.groups) hx *= 1.2;
     if (scheme !== MODERN_SCHEME.ribbon) hx = Math.min(hx, cellW * 0.45);
     hy = Math.min(hy, cellH * 0.44);
-    wall.type = type; wall.scheme = scheme; wall.hl = seeded(colors, a, 67.9);
-    if (textured) wall.hp = seeded(colors, a, 59.1);
+    wall.type = type; wall.scheme = scheme; wall.hl = seeded(colors, 67.9);
+    if (textured) wall.hp = seeded(colors, 59.1);
   } else {
     // victorian: taller, narrower sash windows
     hx = paneW * 0.8 * 0.46;
     hy = paneH * 1.06 * 0.46;
-    if (textured) wall.hp = seeded(colors, a, 61.7);
+    if (textured) wall.hp = seeded(colors, 61.7);
   }
   wall.hx = hx; wall.hy = hy;
 }
@@ -337,11 +338,10 @@ function paneIn(column: number, row: number) {
 // The same centred, whole modules as the futuristic pass in facadeMaterial.
 // Share the computation between point queries and enumerating the panes.
 const run = { pitch: 0, count: 0, start: 0, reach: 0, middle: 0, half: 0, entrance: 0 };
-function futureLayout(chunk: FacadeChunk, a: number, textured: boolean) {
-  const { colors, normals } = chunk;
+function futureLayout({ colors, normals, facade }: RawHouses, textured: boolean) {
   const { cellH, cellW, cols } = wall;
-  const kind = seeded(colors, a, 11.3), hb2 = seeded(colors, a, 3.7);
-  const cuts = (chunk.facade[a + 2] & (SIGNED_ENTRY - 1)) >> 2;
+  const kind = seeded(colors, 11.3), hb2 = seeded(colors, 3.7);
+  const cuts = (facade[2] & (SIGNED_ENTRY - 1)) >> 2;
   const inset = (cuts & 63) * cellW / 128, rise = 1 - (cuts >> 6) / 128;
   let pitch = 0.95 + hb2 * 0.5, share = 0.32, middle = 0.6, half = 0.24;
   if (kind < 0.4) {
@@ -376,9 +376,9 @@ function futureLayout(chunk: FacadeChunk, a: number, textured: boolean) {
   const fits = wall.signed || wall.plan >= DISPLAY.front ? cols >= 2 : cols >= 3 && cols * cellW >= 6;
   if (textured && wall.plan >= 0 && fits && run.count >= span) {
     const g = pavement(cols * .5);
-    const nl = Math.hypot(normals[a], normals[a + 1], normals[a + 2]) || 1;
-    const hf = seeded3(colors[a] / 255 + normals[a] / nl * 0.37, colors[a + 1] / 255 + normals[a + 1] / nl * 0.37,
-      colors[a + 2] / 255 + normals[a + 2] / nl * 0.37, 8.1);
+    const nl = Math.hypot(normals[0], normals[1], normals[2]) || 1;
+    const hf = seeded3(colors[0] / 255 + normals[0] / nl * 0.37, colors[1] / 255 + normals[1] / nl * 0.37,
+      colors[2] / 255 + normals[2] / nl * 0.37, 8.1);
     const entry = wall.plan >= DISPLAY.side ? wall.plan >= DISPLAY.front : hf < 0.42;
     if (wall.signed || g * cellH >= -2.2 && (0.91 * rise - g) * cellH > 2.12 && entry) run.entrance = span;
   }
@@ -422,35 +422,42 @@ function griddedQuads(chunk: FacadeChunk) {
   if (chunk.wallQuads) return chunk.wallQuads;
   let quads = gridded.get(chunk);
   if (!quads) {
-    const { win } = chunk, list: number[] = [];
-    for (let vertex = 0; vertex + 3 < chunk.ground.length; vertex++) if (win[vertex * 4] >= 1) { list.push(vertex); vertex += 3; }
+    const list: number[] = [];
+    if ('win' in chunk) for (let vertex = 0; vertex + 3 < chunk.ground.length; vertex++) if (chunk.win[vertex * 4] >= 1) { list.push(vertex); vertex += 3; }
     gridded.set(chunk, quads = Uint32Array.from(list));
   }
   return quads;
 }
 
+const xOf = (chunk: FacadeChunk, i: number) => 'place' in chunk ? houseX(chunk.place, i) : chunk.positions[i * 3];
+const zOf = (chunk: FacadeChunk, i: number) => 'place' in chunk ? houseZ(chunk.place, i) : chunk.positions[i * 3 + 2];
+/** A vertex's height over the sea, the ground under it stretched as it is drawn. */
+const heightOf = (chunk: FacadeChunk, i: number, exaggeration: number) => 'place' in chunk
+  ? houseY(chunk.place, i) + houseGround(chunk.place, i) * exaggeration
+  : chunk.positions[i * 3 + 1] + chunk.ground[i] * exaggeration;
+
 /** Test the window area in the baked facade grid. Window pictures can add finer bars and frames. */
 export function facadeGlassAt(chunk: FacadeChunk, x: number, z: number, altitude: number,
   normal: [number, number, number], exaggeration: number, metersScale: number, skin: SkinId, futureTextures = false): boolean {
-  const { positions, normals, facade, ground } = chunk;
   const tolerance = 0.25 / metersScale;
   for (const first of griddedQuads(chunk)) {
-    const a = first * 3, b = a + 3, d = a + 9;
-    const bottomA = positions[a + 1] + ground[first] * exaggeration;
-    const bottomB = positions[b + 1] + ground[first + 1] * exaggeration;
-    const top = positions[d + 1] + ground[first + 3] * exaggeration;
+    const bottomA = heightOf(chunk, first, exaggeration), bottomB = heightOf(chunk, first + 1, exaggeration);
+    const top = heightOf(chunk, first + 3, exaggeration);
     if (altitude > top || altitude < Math.min(bottomA, bottomB)) continue;
-    if (normals[a] * normal[0] - normals[a + 2] * normal[2] < 115) continue;
-    const dx = positions[b] - positions[a], dz = positions[b + 2] - positions[a + 2];
-    const px = x - positions[a], pz = z - positions[a + 2], lengthSquared = dx * dx + dz * dz;
+    const ax = xOf(chunk, first), az = zOf(chunk, first);
+    const dx = xOf(chunk, first + 1) - ax, dz = zOf(chunk, first + 1) - az;
+    const px = x - ax, pz = z - az, lengthSquared = dx * dx + dz * dz;
     if (lengthSquared === 0 || Math.abs(px * dz - pz * dx) > tolerance * Math.sqrt(lengthSquared)) continue;
     const along = (px * dx + pz * dz) / lengthSquared;
     if (along < 0 || along > 1) continue;
     if (altitude < bottomA + (bottomB - bottomA) * along || top <= Math.max(bottomA, bottomB)) continue;
-    const u = facade[a] + (facade[b] - facade[a]) * along;
-    const v = facadeV(along, altitude, facade[a + 1], facade[b + 1], facade[d + 1], bottomA, bottomB, top);
+    // Few walls get this far: only theirs are unpacked whole.
+    const corners = readQuad(chunk, first), { normals, facade } = corners;
+    if (normals[0] * normal[0] - normals[2] * normal[2] < 115) continue;
+    const u = facade[0] + (facade[3] - facade[0]) * along;
+    const v = facadeV(along, altitude, facade[1], facade[4], facade[10], bottomA, bottomB, top);
     // The textured curtain and ribbon pitches depend on the picture aspect.
-    readWall(chunk, first, exaggeration, skin, false, false, futureTextures);
+    readWall(corners, exaggeration, skin, false, false, futureTextures);
     const column = Math.floor(u), row = Math.floor(v);
     if (u < 0 || u >= wall.cols || row < firstRow(column) || v >= wall.rows) continue;
     if (wall.style === FUTURISTIC) {
@@ -499,21 +506,20 @@ function place(u: number, v: number, hw: number, hh: number, visit: (window: Fac
 export function eachFacadeWindow(chunk: WindowChunk, cx: number, cz: number, tolerance: number, exaggeration: number,
   metersScale: number, skin: SkinId, textured: boolean, visit: (window: FacadeWindow) => void,
   keep?: (ax: number, az: number, bx: number, bz: number, nx: number, nz: number, foot: number, top: number) => boolean) {
-  const { positions, normals, facade, ground, center } = chunk;
-  const quads = griddedQuads(chunk);
+  const { center } = chunk, quads = griddedQuads(chunk);
   for (let q = 0; q < quads.length; q++) {
     const first = quads[q], offset = (chunk.wallQuads ? q : first) * 2;
     if (Math.abs(center[offset] - cx) > tolerance || Math.abs(center[offset + 1] - cz) > tolerance) continue;
-    const a = first * 3, b = a + 3, d = a + 9;
-    const ax = positions[a], az = positions[a + 2], dx = positions[b] - ax, dz = positions[b + 2] - az;
-    const length = Math.hypot(dx, dz), nl = Math.hypot(normals[a], normals[a + 2]);
-    const uA = facade[a], uB = facade[b], vA = facade[a + 1], vB = facade[b + 1], vT = facade[d + 1];
-    const footA = positions[a + 1] + ground[first] * exaggeration, footB = positions[b + 1] + ground[first + 1] * exaggeration;
-    const top = positions[d + 1] + ground[first + 3] * exaggeration;
+    const corners = readQuad(chunk, first), { positions, normals, facade, ground } = corners;
+    const ax = positions[0], az = positions[2], dx = positions[3] - ax, dz = positions[5] - az;
+    const length = Math.hypot(dx, dz), nl = Math.hypot(normals[0], normals[2]);
+    const uA = facade[0], uB = facade[3], vA = facade[1], vB = facade[4], vT = facade[10];
+    const footA = positions[1] + ground[0] * exaggeration, footB = positions[4] + ground[1] * exaggeration;
+    const top = positions[10] + ground[3] * exaggeration;
     if (length === 0 || nl === 0 || uA === uB || vT <= Math.max(vA, vB) || top <= Math.max(footA, footB)) continue;
-    const nx = normals[a] / nl, nz = normals[a + 2] / nl;
+    const nx = normals[0] / nl, nz = normals[2] / nl;
     if (keep && !keep(ax, az, ax + dx, az + dz, nx, nz, Math.min(footA, footB), top)) continue;
-    readWall(chunk, first, exaggeration, skin, textured, true);
+    readWall(corners, exaggeration, skin, textured, true);
     const { cols, rows, cellW, cellH } = wall;
     quad.ax = ax; quad.az = az; quad.dx = dx; quad.dz = dz;
     quad.uA = uA; quad.uB = uB; quad.vA = vA; quad.vB = vB; quad.vT = vT;
