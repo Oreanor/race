@@ -68,6 +68,33 @@ test('a short exit returns to its end section without folding the last half metr
   }
 });
 
+test('the turn of an exit goes on over the place where the map cuts the road in two', () => {
+  const water = { driveAt: () => 10, waterAt: () => 10, groundAt: () => 10, toMerc: 1 };
+  const branch: RoadPoint[] = [[0, 0], [9, 3], [16, 5.5], [26, 10], [60, 27]], main: RoadPoint[][] = [[[-40, 0], [0, 0]], [[0, 0], [60, 0]]];
+  const outline = (...lines: RoadPoint[][]) => {
+    const ways = new Map([...lines, ...main].map((line, i) => [i, {
+      lines: [line.map(([x, y]) => ({ x: x + 60, y: y + 50 }))], bridge: true, level: 1, half: 5, width: 7, foot: false,
+    }]));
+    const plan = planBridges(ways, 200, 200, water);
+    return lines.map((_, i) => plan.get(i)!.decks[0]).map(({ pts, frame, half }) => pts.map(([x, z], n) =>
+      [1, -1].map(side => [x + side * frame![n][0] * half![n], z + side * frame![n][1] * half![n]])));
+  };
+  const [whole] = outline(branch);
+  const off = ([x, z]: number[], side: number) => Math.min(...whole.slice(1).map((q, i) => {
+    const [ax, az] = whole[i][side], [bx, bz] = q[side], dx = bx - ax, dz = bz - az;
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz)));
+    return Math.hypot(x - ax - t * dx, z - az - t * dz);
+  }));
+  for (const cut of [1, 2, 3]) {
+    const [near, far] = outline(branch.slice(0, cut + 1), branch.slice(cut));
+    for (const side of [0, 1]) {
+      const a = near[near.length - 1][side], b = far[0][side];
+      assert.ok(Math.hypot(a[0] - b[0], a[1] - b[1]) < 0.01, 'the two decks share the section at cut ' + cut);
+      for (const section of [...near, ...far]) assert.ok(off(section[side], side) < 0.12, `cut ${cut} moves the edge by ${off(section[side], side).toFixed(2)} m`);
+    }
+  }
+});
+
 test('two opposing forks keep their common edges and a traversable strip in between', () => {
   const branch: RoadPoint[] = [[0, 0], [22.4, 0], [26, 0], [52, 0]];
   for (const direction of [branch, branch.slice().reverse()]) {
@@ -163,7 +190,7 @@ test('a fork keeps a single end face even if another junction interrupts the wel
   }
 });
 
-test('three exits share the incoming end face unless it would fold a short exit', () => {
+test('three exits share the incoming end face however near the next station of one is', () => {
   for (const short of [false, true]) {
     const turn = arm(3, 1, 0.6);
     if (short) {
@@ -175,7 +202,7 @@ test('three exits share the incoming end face unless it would fold a short exit'
     joinRoadForks(plan, () => ({ lines: [], bridge: true, foot: false, level: 1 }), 1);
     for (const d of roads) checkPavement(d);
     for (const d of [turn, roads[3]]) {
-      assert.equal(Math.abs(d.frame![0][0]) < 1e-8, !short);
+      assert.ok(Math.abs(d.frame![0][0]) < 1e-8);
     }
   }
 });
@@ -224,6 +251,27 @@ test('a descending exit leaves a four-way fork without a shelf on any wheel line
   assert.ok(forward.every((h, i) => Math.abs(h - backward[i]) < 1e-8));
 });
 
+test('roads that share asphalt without a common point on the map meet at their edges', () => {
+  // Two slip roads close in on one another, one climbing and one level, and the map never joins them.
+  for (const reverse of [false, true]) {
+    const level = arm(1, 1, 0), climbing = arm(2, 1, 0.25, 0.05);
+    climbing.nodes!.forEach((_, i) => climbing.nodes![i] = 900 + i);
+    for (const p of climbing.pts) p[1] += 4;
+    const roads = reverse ? [climbing, level] : [level, climbing];
+    const before = pavementHeight(climbing, 0, 3, 12, 4.4)! - deckHeight(level, 3, 12, 4.4);
+    assert.ok(before > 0.4, 'a ledge of ' + before);
+    roadPavement(level, 0);
+    joinRoadForks(new Map(roads.map((d, id) => [id, { decks: [d], rest: [] }])),
+      () => ({ lines: [], bridge: true, foot: false, level: 1 }), 1);
+    for (const x of [8, 10, 12]) {
+      const edge = [climbing, level].map(d => Math.max(...d.pts.slice(1).map((_, i) => pavementHeight(d, 0, i + 1, x, 4.4) ?? -Infinity)));
+      assert.ok(Math.abs(edge[0] - edge[1]) < 0.15, 'a ledge of ' + Math.abs(edge[0] - edge[1]) + ' at ' + x);
+    }
+    checkPavement(climbing);
+    for (const d of roads) for (const i of [0, d.h.length - 1]) assert.equal(deckHeight(d, i, ...d.pts[i]), d.h[i]);
+  }
+});
+
 test('an exit meets the fixed edge of the next weld on either side', () => {
   for (const sign of [-1, 1]) {
     const main = arm(1, 1, 0), exit = arm(2, 1, sign * 0.3, -0.02);
@@ -269,4 +317,28 @@ test('joined uphill approaches leave room between the through lane and its outsi
   assert.ok(through.seams?.size);
   for (const i of through.seams.keys()) assert.ok(through.half![i] >= 4, 'squeezed at ' + through.s[i]);
   checkPavement(through);
+});
+
+test('a road that takes the shared cut of a junction turns back to its own section over several steps', () => {
+  // The branch leaves at 35 degrees, too far from the main road for a weld, and has a station every three metres.
+  const water = { driveAt: () => 10, waterAt: () => 10, groundAt: () => 10, toMerc: 1 };
+  const turn = 35 * Math.PI / 180, ux = Math.cos(turn), uz = Math.sin(turn);
+  for (const reverse of [false, true]) {
+    const branch = Array.from({ length: 14 }, (_, i): RoadPoint => [3 * i * ux, 3 * i * uz]);
+    if (reverse) branch.reverse();
+    const lines: RoadPoint[][] = [branch, [[-50, 0], [0, 0]], [[0, 0], [30, -8], [60, -30]]];
+    const ways = new Map(lines.map((line, i) => [i, {
+      lines: [line.map(([x, y]) => ({ x: x + 70, y: y + 90 }))], bridge: true, level: 1, half: 5.5, width: 8, foot: false,
+    }]));
+    const deck = planBridges(ways, 200, 200, water).get(0)!.decks[0], step = reverse ? -1 : 1, last = deck.pts.length - 1;
+    const first = deck.frame![reverse ? last : 0];
+    assert.ok(Math.abs(first[0]) < 1e-6, 'the junction has one cut across the incoming road');
+    // Along the outside of the turn the edge never runs across the road.
+    const edges = [1, -1].map(side => deck.pts.map(([x, z], i): RoadPoint => [x + side * deck.frame![i][0] * deck.half![i], z + side * deck.frame![i][1] * deck.half![i]]));
+    for (const edge of edges) for (let i = reverse ? last : 0; edge[i + step]; i += step) {
+      const [p, q] = [edge[i], edge[i + step]], x = q[0] - p[0], z = q[1] - p[1];
+      assert.ok((x * ux + z * uz) / Math.hypot(x, z) > 0.85, `the edge turns by ${(Math.acos((x * ux + z * uz) / Math.hypot(x, z)) * 180 / Math.PI).toFixed(0)} degrees at ${i}`);
+    }
+    checkPavement(deck);
+  }
 });

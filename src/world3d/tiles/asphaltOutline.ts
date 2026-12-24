@@ -37,10 +37,13 @@ export function edgeNormal(e: Edge, t: number): [number, number] {
   return isArc(e) ? [Math.cos(e.angle + t), Math.sin(e.angle + t)] : [e.dz, -e.dx];
 }
 
-function distance(r: Capsule, x: number, z: number) {
-  const dx = r.bx - r.ax, dz = r.bz - r.az;
-  const t = Math.max(0, Math.min(1, ((x - r.ax) * dx + (z - r.az) * dz) / (dx * dx + dz * dz)));
-  return Math.hypot(x - r.ax - t * dx, z - r.az - t * dz);
+/** A capsule with its direction and length worked out: every edge asks its neighbours for them many times. */
+type Road = Capsule & { ux: number; uz: number; len: number };
+
+function distance(r: Road, x: number, z: number) {
+  const px = x - r.ax, pz = z - r.az, t = Math.max(0, Math.min(r.len, px * r.ux + pz * r.uz));
+  const dx = px - t * r.ux, dz = pz - t * r.uz;
+  return Math.sqrt(dx * dx + dz * dz);
 }
 
 /** The roads near each other, for any `grow` up to `reach`. */
@@ -76,13 +79,17 @@ export function nearRoads(roads: readonly Capsule[], reach: number): number[][] 
 }
 
 /** The edge of the asphalt with every road `grow` metres wider on each side. */
-export function asphaltOutline(roads: readonly Capsule[], near: readonly number[][], grow: number): Edge[] {
+export function asphaltOutline(capsules: readonly Capsule[], near: readonly number[][], grow: number): Edge[] {
   const out: Edge[] = [];
-  const cuts: number[] = [];
+  const cuts: number[] = [], close: number[] = [];
+  const roads = capsules.map(({ ax, az, bx, bz, half }): Road => {
+    const len = Math.hypot(bx - ax, bz - az);
+    return { ax, az, bx, bz, half, ux: (bx - ax) / len, uz: (bz - az) / len, len };
+  });
   roads.forEach((r, i) => {
-    const len = Math.hypot(r.bx - r.ax, r.bz - r.az);
-    const ux = (r.bx - r.ax) / len, uz = (r.bz - r.az) / len, radius = r.half + grow;
-    const others = near[i];
+    const { ux, uz, len } = r, radius = r.half + grow;
+    // Where two edges coincide, the first road draws the one line.
+    const covers = (j: number, x: number, z: number) => distance(roads[j], x, z) < roads[j].half + grow + (j < i ? EPS : -EPS);
     for (let part = 0; part < 4; part++) {
       const right = part === 0 || part === 3;
       const e: Edge = part % 2 === 0
@@ -90,9 +97,20 @@ export function asphaltOutline(roads: readonly Capsule[], near: readonly number[
           dx: right ? ux : -ux, dz: right ? uz : -uz, angle: 0, radius: 0, next: -1 }
         : { road: i, part, from: 0, to: Math.PI, x: part === 1 ? r.bx : r.ax, z: part === 1 ? r.bz : r.az,
           dx: 0, dz: 0, angle: part === 1 ? Math.atan2(-ux, uz) : Math.atan2(ux, -uz), radius, next: -1 };
+      // Of the roads near this one only a few come near this very edge. It lies within a circle: a road
+      // over the whole circle hides the edge, one that does not reach the circle has nothing to do with it.
+      const mx = e.x + e.dx * len / 2, mz = e.z + e.dz * len / 2, reach = (part % 2 ? radius : len / 2) + SNAP;
+      let hidden = false;
+      close.length = 0;
+      for (const j of near[i]) {
+        const apart = distance(roads[j], mx, mz) - roads[j].half - grow;
+        if (apart < -reach) { hidden = true; break; }
+        if (apart < reach) close.push(j);
+      }
+      if (hidden) continue;
       cuts.length = 0;
       cuts.push(0, e.to);
-      for (const j of others) cross(e, roads[j], roads[j].half + grow, cuts);
+      for (const j of close) cross(e, roads[j], roads[j].half + grow, cuts);
       cuts.sort((a, b) => a - b);
       // Pieces shorter than a hair cannot be told from a touch.
       const least = 10 * EPS / (part % 2 ? radius : 1);
@@ -100,14 +118,12 @@ export function asphaltOutline(roads: readonly Capsule[], near: readonly number[
       for (let c = 1; c < cuts.length; c++) if (cuts[c] - cuts[n - 1] >= least) cuts[n++] = cuts[c];
       cuts.length = n;
       if (n > 1 && e.to - cuts[n - 1] < least) cuts[n - 1] = e.to;
-      let from = -1;
+      let from = -1, last = -1;
       for (let c = 1; c < n; c++) {
         const [x, z] = edgePoint(e, (cuts[c - 1] + cuts[c]) / 2);
-        let clear = true;
-        for (const j of others) {
-          // Where two edges coincide, the first road draws the one line.
-          if (distance(roads[j], x, z) < roads[j].half + grow + (j < i ? EPS : -EPS)) { clear = false; break; }
-        }
+        // The road over the piece before is mostly over this one as well.
+        let clear = last < 0 || !covers(last, x, z);
+        if (clear) for (const j of close) if (covers(j, x, z)) { clear = false; last = j; break; }
         if (clear && from < 0) from = cuts[c - 1];
         if (from >= 0 && (!clear || c === n - 1)) {
           out.push({ ...e, from, to: clear ? cuts[c] : cuts[c - 1] });
@@ -121,13 +137,13 @@ export function asphaltOutline(roads: readonly Capsule[], near: readonly number[
 }
 
 /** Where the edge of another road crosses this one. */
-function cross(e: Edge, r: Capsule, radius: number, cuts: number[]) {
+function cross(e: Edge, r: Road, radius: number, cuts: number[]) {
   const add = (t: number) => {
     if (!(t > 0 && t < e.to)) return;
     const [x, z] = edgePoint(e, t);
     if (Math.abs(distance(r, x, z) - radius) < 1e-4) cuts.push(t);
   };
-  const len = Math.hypot(r.bx - r.ax, r.bz - r.az), ux = (r.bx - r.ax) / len, uz = (r.bz - r.az) / len;
+  const { ux, uz } = r;
   if (!isArc(e)) {
     const turn = e.dx * uz - e.dz * ux;
     if (Math.abs(turn) > 1e-9) for (const side of [-1, 1]) {
@@ -160,7 +176,7 @@ function cross(e: Edge, r: Capsule, radius: number, cuts: number[]) {
     at(fx - ux * half, fz - uz * half);
   }
   for (let end = 0; end < 2; end++) {
-    const px = (end ? r.bx : r.ax) - e.x, pz = (end ? r.bz : r.az) - e.z, d = Math.hypot(px, pz);
+    const px = (end ? r.bx : r.ax) - e.x, pz = (end ? r.bz : r.az) - e.z, d = Math.sqrt(px * px + pz * pz);
     if (d < 1e-6) continue;
     const along = (d * d + e.radius * e.radius - radius * radius) / (2 * d), room = e.radius * e.radius - along * along;
     if (room < -1e-4) continue;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PbfWriter } from 'pbf';
-import { buildWorldTile } from '../src/world3d/tiles/worldTile.ts';
+import { buildWorldTile, groundRoadLines } from '../src/world3d/tiles/worldTile.ts';
 import { surfaceHeight } from '../src/world3d/tiles/roadSurface.ts';
 import { tileSpan } from '../src/world3d/mercator.ts';
 
@@ -60,6 +60,7 @@ test('a bridge fork supports wheels beyond its tile even where the neighbour has
 
 // Translate the same road and DEM by half a tile. The ridge's two pixels
 // straddle the cut, so clamping either input gives a different result.
+// Every tile of the map carries the roads for 64 units past its edge.
 function scene(vertical, turn, bend = 0) {
   function source(origin, points) {
     const buffer = road(points.map(([x,y]) => vertical ? [2048+y, origin+x] : [origin+x, 2048+y]));
@@ -69,9 +70,9 @@ function scene(vertical, turn, bend = 0) {
     });
     return { buffer, dem };
   }
-  const line = [[-1024,0], [bend,0], [1024,turn]];
-  const left = source(4096, [line[0], [0,0]]);
-  const right = source(0, bend ? [[0,0], ...line.slice(1)] : line.slice(1));
+  const line = [[-1024,0], [bend,0], [1024+bend,turn]];
+  const left = source(4096, [...line.slice(0,2), [64,(64-bend)*turn/1024]]);
+  const right = source(0, [[-64,0], ...line.slice(1)]);
   function build(src, other, step = 0) {
     const dx = vertical ? 0 : step, dy = vertical ? step : 0;
     return buildWorldTile(src.buffer, { z:14, x:7808 + +(dx < 0), y:6190 + +(dy < 0) }, {
@@ -162,4 +163,14 @@ test('four independent tiles agree with a single terrain grid at a diagonal cros
         whole.ground.heights[(32+dy)*65+32+dx]);
     }
   }
+});
+
+test('a road the map rounds to another unit in each tile still meets itself at the cut', () => {
+  const way = (...points) => ({ cls: 'secondary', half: 4.6, bridge: false, foot: false, level: 0, source: 'secondary:1', lines: [points.map(([x, y]) => ({ x, y }))] });
+  const ours = way([3196, 1823], [4160, 2064]), theirs = way([4096, 2049], [5060, 2290]);
+  // The height solver has drawn their end onto ours. Nothing is raised, so the asphalt stays where the map has it.
+  const plan = new Map([[2, { decks: [], rest: [[{ x: 4095.9, y: 2048.4 }, { x: 5060, y: 2290 }]] }]]);
+  const [line] = groundRoadLines(new Map([[1, ours]]), new Map([[2, theirs]]), plan, 4096, 4).get(1);
+  assert.ok(line.some(p => p.x === 4096 && p.y === 2048.5), JSON.stringify(line));
+  assert.deepEqual(line.at(-1), { x: 5060, y: 2290 }, 'and goes on as theirs');
 });

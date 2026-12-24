@@ -96,3 +96,27 @@ test('deck selection uses a fixed level for all overlapping wearing courses', ()
     assert.equal(at(pair, 15.5), 15.5);
   }
 });
+
+test('a crest is rounded alike however many points the map gives the road', () => {
+  const heights = (step: number) => {
+    const line = (x0: number, x1: number) => { const n = Math.max(1, Math.round((x1 - x0) / step)); return Array.from({ length: n + 1 }, (_, i) => ({ x: x0 + (x1 - x0) * i / n, y: 300 })); };
+    const road = { foot: false, half: 5.5, width: 8, cls: 'primary' };
+    const plan = planBridges(new Map<number, RoadWay>([
+      [0, { ...road, lines: [line(40, 270)], bridge: false, level: 0 }], [1, { ...road, lines: [line(270, 330)], bridge: true, level: 1 }],
+      [2, { ...road, lines: [line(330, 560)], bridge: false, level: 0 }], [3, { ...road, lines: [[{ x: 300, y: 40 }, { x: 300, y: 560 }]], bridge: false, level: 0 }],
+    ]), 600, 600, { groundAt: () => 0, driveAt: () => 0, waterAt: () => null, toMerc: 1 });
+    return (x: number) => {
+      for (const id of [0, 1, 2]) for (const { pts, h } of plan.get(id)?.decks ?? []) for (let i = 1; i < pts.length; i++) {
+        const [a, b] = [pts[i - 1][0], pts[i][0]];
+        if (Math.min(a, b) <= x && Math.max(a, b) >= x) return h[i - 1] + (h[i] - h[i - 1]) * (x - a) / (b - a || 1);
+      }
+      return 0;
+    };
+  };
+  const few = heights(1000), many = heights(2);
+  assert.ok(few(300) > 4, 'it goes over the road below');
+  for (let x = 45; x < 556; x += 5) assert.ok(Math.abs(few(x) - many(x)) < 0.35, `${few(x)} and ${many(x)} at ${x}`);
+  /** the sharpest change of grade over 8 m */
+  const crest = (h: (x: number) => number) => Math.max(...Array.from({ length: 480 }, (_, i) => Math.abs(h(52 + i) + h(68 + i) - 2 * h(60 + i)) / 8));
+  assert.ok(crest(many) < crest(few) * 1.25 + 0.005, `${crest(many)} against ${crest(few)}`);
+});

@@ -93,8 +93,13 @@ function acrossSection(deck: RoadDeck, i: number, x: number, z: number) {
   return ((x - cx) * nx + (z - cz) * nz) / ((nx * nx + nz * nz) * deck.half![i]);
 }
 
+/** The steepest slope across a road, where one edge lies on a street and the axis is up already. */
+const LEAN = 0.2;
+
 /** At touchdown the entire cross section meets the draped roadway. Higher
- * up, ease out the transverse ground slope without changing the solved grade. */
+ * up, ease out the transverse ground slope without changing the solved grade.
+ * An edge on another street stays down with it, as far as a car can take the
+ * slope, and lets go as gradually as the road climbs. */
 function sectionHeight(deck: RoadDeck, i: number, x: number, z: number) {
   const ramp = deck.approach, h = deck.h[i];
   if (!ramp || ramp.flat[i] === 1) return h;
@@ -103,7 +108,8 @@ function sectionHeight(deck: RoadDeck, i: number, x: number, z: number) {
   if (!ramp.left[i] && !ramp.right[i]) return height;
   const across = acrossSection(deck, i, x, z);
   if (!(across > 0 ? ramp.left[i] : ramp.right[i])) return height;
-  return height + (ground - height) * Math.min(1, Math.abs(across));
+  const lean = LEAN * deck.half![i] / ramp.at.toMerc * (1 - ramp.flat[i] ** 2);
+  return height - Math.min(height - ground, lean) * Math.min(1, Math.abs(across));
 }
 
 export function deckLift(deck: RoadDeck, i: number) {
@@ -249,7 +255,9 @@ export function roadPavement(deck: RoadDeck, half: number) {
 export function pavementHeight(deck: RoadDeck, half: number, i: number, x: number, z: number, includeLift = false,
   weights?: (station: number, across: number, weight: number) => void) {
   for (const { corners, from, to } of roadPavement(deck, half)[i]) {
-    const a = corners[0];
+    const [a, p, q, r] = corners;
+    if (x < Math.min(a[0], p[0], q[0], r[0]) - 1e-3 || x > Math.max(a[0], p[0], q[0], r[0]) + 1e-3 ||
+        z < Math.min(a[1], p[1], q[1], r[1]) - 1e-3 || z > Math.max(a[1], p[1], q[1], r[1]) + 1e-3) continue;
     for (let j = 1; j <= 2; j++) {
       const b = corners[j], c = corners[j + 1];
       const ux = b[0] - a[0], uz = b[1] - a[1], vx = c[0] - a[0], vz = c[1] - a[1];
@@ -277,7 +285,13 @@ export function pavementHeight(deck: RoadDeck, half: number, i: number, x: numbe
  * are affine along the line, so even a short diagonal exit is detected. */
 export function pavementIntervals(deck: RoadDeck, half: number, i: number, p: RoadPoint, q: RoadPoint,
   ha: number, hb: number, out: [number, number][], tolerance = ONE_SURFACE) {
-  for (const { corners } of roadPavement(deck, half)[i]) for (let j = 1; j <= 2; j++) {
+  for (const { corners } of roadPavement(deck, half)[i]) faceIntervals(corners, p, q, ha, hb, out, tolerance);
+}
+
+/** The parts of p-q over one four-cornered face [x, z, height] and level with it. */
+export function faceIntervals(corners: readonly (readonly number[])[], p: RoadPoint, q: RoadPoint,
+  ha: number, hb: number, out: [number, number][], tolerance = ONE_SURFACE) {
+  for (let j = 1; j <= 2; j++) {
     const a = corners[0], b = corners[j], c = corners[j + 1];
     const ux = b[0]-a[0], uz = b[1]-a[1], vx = c[0]-a[0], vz = c[1]-a[1];
     const det = ux*vz - uz*vx;

@@ -166,25 +166,22 @@ type StreetContext = {
 
 /** Two parallel spans or a mapped bridge outline can put a wall on
  * what looks like a clear shoulder from the road centreline alone. */
-function clearBridgePost(p: Lamp, bridge: NonNullable<StreetContext['bridge']>, toMerc: number) {
-  const { surface, solids } = bridge;
-  const h = surfaceHeight(surface, p.x, p.z, undefined, 'deck');
-  if (h == null) return false;
-  const pad = 0.3 * toMerc;
+function bridgePosts({ surface, solids }: NonNullable<StreetContext['bridge']>, toMerc: number) {
+  const pad = 0.3 * toMerc, walls = new Grid<{ ring: Pt[]; low: number; high: number }>(12 * toMerc);
   for (let i = 0; i < solids.length; i += 13) {
-    // Only walls and supports intersecting the foot of the lamp.
-    if (solids[i+12] || Math.min(solids[i+8], solids[i+10]) > h + 1 ||
-        Math.max(solids[i+9], solids[i+11]) < h) continue;
-    if (p.x < Math.min(solids[i], solids[i+2], solids[i+4], solids[i+6]) - pad ||
-        p.x > Math.max(solids[i], solids[i+2], solids[i+4], solids[i+6]) + pad ||
-        p.z < Math.min(solids[i+1], solids[i+3], solids[i+5], solids[i+7]) - pad ||
-        p.z > Math.max(solids[i+1], solids[i+3], solids[i+5], solids[i+7]) + pad) continue;
+    if (solids[i+12]) continue;
     const ring: Pt[] = [];
     for (let j = i; j < i + 8; j += 2) ring.push([solids[j], solids[j+1]]);
-    if (insideRing(p.x, p.z, ring) ||
-        ring.some((a, j) => segmentDistance(p.x, p.z, a, ring[(j+1) % 4]) < pad)) return false;
+    const x = ring.map(p => p[0]), z = ring.map(p => p[1]);
+    walls.addBox(Math.min(...x) - pad, Math.min(...z) - pad, Math.max(...x) + pad, Math.max(...z) + pad,
+      { ring, low: Math.min(solids[i+8], solids[i+10]), high: Math.max(solids[i+9], solids[i+11]) });
   }
-  return true;
+  return (p: Lamp) => {
+    const h = surfaceHeight(surface, p.x, p.z, undefined, 'deck');
+    // Only walls and supports intersecting the foot of the lamp.
+    return h != null && !walls.at(p.x, p.z).some(({ ring, low, high }) => low <= h + 1 && high >= h &&
+      (insideRing(p.x, p.z, ring) || ring.some((a, j) => segmentDistance(p.x, p.z, a, ring[(j+1) % 4]) < pad)));
+  };
 }
 
 /** The streets houses have to leave open, as drawn: at a sharp turn the rounded
@@ -433,6 +430,7 @@ export function planStreets(
     };
   };
   const spacedLight = spacing(14), spacedWaste = spacing(30);
+  const clearOfWalls = context.bridge && bridgePosts(context.bridge, toMerc);
   // A stop stands by itself: first look along the kerb for a place with room all round
   // (lamps, trees, houses, the next corner), then for any place it fits at all.
   const openSite = (p: Lamp) => fits(p, 4.5, 1.9, 3.2) && [-6, 6].every(d => fits(beside(p, d), 0.8, 1, 0.8));
@@ -530,7 +528,7 @@ export function planStreets(
           // A taper or a skewed abutment can take away the usable shoulder.
           if (![0, -0.55].every(d => { const q = beside(p, 0, d); return pavedAt(q.x, q.z, true); })) continue;
         }
-        if (road.bridge && context.bridge && !clearBridgePost(p, context.bridge, toMerc)) continue;
+        if (road.bridge && clearOfWalls && !clearOfWalls(p)) continue;
         if (!fits(p, 1.5, 0.5, 0.4, road.bridge) || !spacedLight(p)) continue;
         lamps.push({ ...p, yaw: p.yaw - Math.PI / 2, heightScale });
         reserve(p, 1, true);

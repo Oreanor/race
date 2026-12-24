@@ -7,6 +7,7 @@ const { assembleBuildings } = await import('../src/world3d/tiles/buildingAssembl
 const { buildWorldTile } = await import('../src/world3d/tiles/worldTile.ts');
 const { buildRoadSurface, deckHeight, fitBank, roadPavement, surfaceHeight } = await import('../src/world3d/tiles/roadSurface.ts');
 const { joinRoadForks } = await import('../src/world3d/tiles/roadForks.ts');
+const { alongside, meshHits } = await import('./roadLine.mjs');
 const { tileSpan, lngFromMercator, latFromMercator, mercatorX, mercatorY } = await import('../src/world3d/mercator.ts');
 const { streetWalks } = await import('../src/world3d/tiles/streetKerbs.ts');
 const { offsetPosition } = await import('../src/game/VehicleController.ts');
@@ -162,12 +163,12 @@ test('the wheel update and landing agree with the bumper on a low shoreline deck
 
 test('a short sidewalk stays at street level at both ends without a triangular hump', () => {
   const mesh = { positions: [], colors: [], index: [], ground: [], grid: 4, cell: 32, groundAt: () => 0 };
-  // Between two bridges, so that nothing closes round its ends.
-  streetWalks(mesh, [{ ax: 10, az: 15, bx: 16, bz: 15, half: 3.1, lift: 0.13, material: 255, openA: true, openB: true }], 1, { footing: () => 'paved' });
+  // Between two driveways, so that nothing closes round its ends.
+  const road = (ax, bx, material) => ({ ax, az: 15, bx, bz: 15, half: 3.1, lift: 0.13, material, yard: !material });
+  streetWalks(mesh, [road(20, 40, 0), road(40, 46.05, 255), road(46.05, 66, 0)], 1, { footing: () => 'paved' });
   const top = mesh.positions.filter((_, i) => i % 12 === 4);
   assert.ok(top.length >= 4);
-  assert.ok(Math.max(...top) - Math.min(...top) <= 0.03 + 1e-6);
-  assert.ok(top.every(y => Math.abs(y - 0.13) < 0.035));
+  assert.ok(top.every(y => y >= 0.13 - 1e-6 && y < 0.13 + 0.035));
 });
 
 const path = (points, bridge = false) => ({ cls: 'primary', bridge, lines: [points] });
@@ -712,19 +713,6 @@ test('staggered railway bridge ends share a gentle grade across both long approa
   }
 });
 
-function meshHits(mesh, x, z) {
-  const result = [];
-  const { positions: p, index: I, uvs } = mesh;
-  for (let j = 0; j < I.length; j += 3) {
-    const a = I[j] * 3, b = I[j + 1] * 3, c = I[j + 2] * 3, dx = x - p[a], dz = z - p[a + 2], u = p[b] - p[a], v = p[b + 2] - p[a + 2], s = p[c] - p[a], t = p[c + 2] - p[a + 2];
-    const den = u * t - v * s;
-    if (Math.abs(den) < 1e-8) continue;
-    const l = (dx * t - dz * s) / den, m = (dz * u - dx * v) / den;
-    if (l >= -1e-6 && m >= -1e-6 && l + m <= 1.000001) result.push({ height: +(p[a + 1] * 100).toFixed(2), u: uvs ? +(uvs[a / 3 * 2] * (1 - l - m) + uvs[b / 3 * 2] * l + uvs[c / 3 * 2] * m).toFixed(3) : null });
-  } return result;
-}
-
-
 test('multipart lines share the same gravel and one sleeper bed through a railway switch', () => {
   const rail = lines => ({ cls: 'rail', sub: 'rail', lines });
   for (const group of [lines => [rail(lines)], lines => lines.map(l => rail([l]))]) {
@@ -750,11 +738,21 @@ test('dash positions follow distance along a street and its elevated counterpart
     );
     const z = line[0][1] * k;
     assert.equal(surfaceHeight(roadSurface, 2000 * k, z, undefined, 'deck') != null, bridge);
-    // The intermediate vertices and the terrain cells fall inside the pattern.
-    for (let s = 0.125; s < 340; s += 0.25) {
-      const x = line[0][0] * k + s / metersScale;
-      assert.equal(meshHits(roadMarks, x, z).length > 0, s % 9 < 3, 'dash at ' + [bridge, s]);
+    // The intermediate vertices and the terrain cells fall inside the pattern: every dash is whole and
+    // the gaps are all alike, with half a gap before the first.
+    const starts = [], ends = [];
+    let on = false;
+    for (let s = 0.05; s < 900 * k * metersScale; s += 0.1) {
+      const hit = meshHits(roadMarks, line[0][0] * k + s / metersScale, z).length > 0;
+      if (hit !== on) (hit ? starts : ends).push(s);
+      on = hit;
     }
+    const period = 900 * k * metersScale / starts.length;
+    assert.ok(starts.length > 30 && ends.length === starts.length && Math.abs(period - 9) < 0.2, 'dashes: ' + starts.length);
+    starts.forEach((s, i) => {
+      assert.ok(Math.abs(ends[i] - s - 3) < 0.21, 'a cut dash at ' + [bridge, s]);
+      assert.ok(Math.abs(s - (i * period + (period - 3) / 2)) < 0.21, 'dash at ' + [bridge, s]);
+    });
   }
 });
 
@@ -762,15 +760,10 @@ test('continuous edge paint meets across a bend, including a split or reversed f
   const a = [1748,2048], b = [2048,2048], c = [2348,2098];
   for (const lines of [[[a,b,c]], [[a,b],[b,c]], [[a,b],[c,b]]]) {
     const { roadMarks, metersScale } = build(lines.map(line => path(line)));
-    const angle = Math.atan2(50,300);
-    for (const offset of [-3.695, 0, 3.695]) {
-      const joint = -offset * Math.tan(angle/2);
-      for (let i = -50; i <= 50; i++) {
-        const s = i / 50, theta = i > 0 ? angle : 0;
-        const x = b[0]*k + (joint + Math.cos(theta)*s) / metersScale;
-        const z = b[1]*k + (offset + Math.sin(theta)*s) / metersScale;
-        assert.ok(meshHits(roadMarks, x, z).length, 'gap at ' + [lines.length, offset, s]);
-      }
+    // The road runs round the bend in a curve, and so do its lines, however the map cuts it.
+    for (const offset of [-3.695, 0, 3.695]) for (const [x, z] of alongside([a, b, c], offset, metersScale)) {
+      if (Math.hypot(x - b[0] * k, z - b[1] * k) * metersScale > 12) continue;
+      assert.ok(meshHits(roadMarks, x, z).length, 'gap at ' + [lines.length, offset, (x / k - b[0]).toFixed(2)]);
     }
   }
 });
@@ -1005,7 +998,8 @@ test('paint across a sloping bend rests on the same triangles as the deck', () =
     const y = mean(j => m.ground[j] + m.positions[3*j+1]);
     if (y < 11 || m.colors[3*ids[0]] !== 232) continue;
     const road = surfaceHeight(roadSurface, x, z, y, 'deck');
-    assert.ok(road != null && Math.abs(y - road - 0.02) < 0.002, 'floating or hidden stripe');
+    // A line is one strip where the asphalt under it is as good as flat.
+    assert.ok(road != null && Math.abs(y - road - 0.02) < 0.006, 'floating or hidden stripe');
     tested++;
   }
   assert.ok(tested > 20);

@@ -185,8 +185,12 @@ export type WalkRoad = Capsule & {
   lift: number;
   /** Paving pattern, 0 for a road without a pavement of its own. */
   material: number;
+  /** A driveway: the pavement goes on behind its mouth, and comes up to it at full width. */
+  yard?: boolean;
   /** The road runs on past this end as a bridge or a tunnel: nothing closes it there. */
   openA?: boolean; openB?: boolean;
+  /** The foot of a ramp: the road leaves the ground here. */
+  climbs?: boolean;
 };
 
 export type WalkPlan = {
@@ -204,12 +208,13 @@ export type WalkPlan = {
 
 /** A cross section of the walk, in metres: the kerb, the back edge and the way along the kerb. */
 type Station = Section & { s: number; lift: number };
-/** What lies between a station and the next one. */
-type Bay = { state: Footing | 'far'; material: number; road?: number };
+/** What lies between a station and the next one. `away`: the street leaves the ground here or goes under a
+ * deck too low to walk below, `far`: out of sight. */
+type Bay = { state: Footing | 'far' | 'away'; material: number; road?: number; yard?: boolean };
 /** An inside corner rounded off between two streets, or a round end or a side of a street. */
 type Part = { stations: Station[]; bays: Bay[] };
 type Corner = Part & { a: Edge; b: Edge };
-type Band = Part & { closed: boolean };
+type Band = Part & { closed: boolean; edges: Edge[] };
 /** A dropped kerb: level for `flat` metres either way, then up over `ramp`. */
 type Dip = { s: number; flat: number; ramp: number };
 
@@ -223,8 +228,9 @@ const SLIT = 3;
 /** How far (m) past the edge of the tile the verges are still looked at: over any gap above, so
  * both tiles settle it alike, and within the 29 m of roads the map gives beyond the edge. */
 const OVER_EDGE = 26;
-/** Nor is there a pavement shorter than this between two driveways. */
-const SHORT_WALK = 2 * (RAMP + ZEBRA_HALF);
+/** Nor is there a pavement shorter than this between two driveways. One that comes from nowhere, out of
+ * the open country or from under a bridge, has to be longer to be worth it, and narrows into the kerb. */
+const SHORT_WALK = 2 * (RAMP + ZEBRA_HALF), LONE_WALK = 25, NARROWS = 5;
 /** Below this turn an inside corner is a mitre: the asphalt it leaves out is under 3 cm deep. */
 const MITRE = Math.PI / 10;
 /** An island is paved all round or not at all, up to this size (m²) or this mean width (m). */
@@ -234,9 +240,9 @@ const REFUGE = 150;
 /** The lawn left inside a paved island is at least this large (m²). */
 const LAWN = 15;
 /** The middle of a roundabout: an island up to this size (m²) and at least this round, 1 for a true
- * circle. A wider one is a square with people in it, a city block comes to 0.8. The rounded corners
- * alone make a small islet nearly round. The map does not always tell a roundabout is one-way. */
-const CIRCLE = 8000, ROUND = 0.88, ISLET = 400, ROUND_ISLET = 0.95;
+ * circle. A wider one is a square with people in it, a city block comes to 0.8. The map does not always tell
+ * a roundabout is one-way. */
+const CIRCLE = 8000, ROUND = 0.88;
 /** Nobody walks there. It has the kerb stone alone, this share of a pavement's width. */
 const STONE = 0.31;
 /** The wedge between two roads running together that goes to the asphalt, at most (m²). */
@@ -246,6 +252,12 @@ const GORE = 60;
 const TUCK = 0.02;
 
 const pieces = (n: number, size: number) => Math.max(1, Math.ceil(n / size - 1e-6));
+const open = (b: Bay) => b.state === 'bare' || b.state === 'median';
+const shut = (b: Bay) => b.state === 'no' || b.state === 'away';
+/** A pavement that stops here stops at nothing: the street goes on without it. */
+const nowhere = (b?: Bay) => !!b && (open(b) || b.state === 'away');
+/** Or it stops at a road that has none. Only a driveway is a gap in it. */
+const without = (b?: Bay) => b?.state === 'no' && !b.yard;
 
 /** Items by 16 m cell. */
 class Buckets<T> {
@@ -290,7 +302,7 @@ const between = (a: Station, b: Station, t: number): Station => ({
 function layBand(edges: readonly Edge[], ids: readonly number[], closed: boolean, roads: readonly WalkRoad[],
   footing: (e: Edge, t: number) => Bay['state'], under: (x: number, z: number) => boolean, corners: Corner[]): Band {
   const parts = ids.map((id): Part => {
-    const e = edges[id], { lift, material } = roads[e.road], arc = isArc(e);
+    const e = edges[id], { lift, material, yard } = roads[e.road], arc = isArc(e);
     const count = arc ? pieces(e.to - e.from, Math.PI / 8) : pieces(e.to - e.from, 1.4);
     const at = (i: number) => e.from + (e.to - e.from) * i / count;
     const stations = [stationOn(e, e.from, lift)], bays: Bay[] = [];
@@ -298,7 +310,7 @@ function layBand(edges: readonly Edge[], ids: readonly number[], closed: boolean
     for (let i = 1; i <= count; i++) {
       const next = i < count ? footing(e, at(i + 0.5)) : undefined;
       if (!arc && next === state) continue;
-      bays.push({ state, material, road: arc ? undefined : e.road });
+      bays.push({ state, material, road: arc ? undefined : e.road, yard });
       stations.push(stationOn(e, at(i), lift, arc && i < count ? TUCK * roads[e.road].half : 0));
       if (next) state = next;
     }
@@ -326,7 +338,7 @@ function layBand(edges: readonly Edge[], ids: readonly number[], closed: boolean
     const corner: Corner = { a, b, stations: [from[from.length - 1]], bays: [] };
     for (let i = 1; i <= count; i++) {
       // Split at the bisector so the shader never interpolates paving IDs.
-      corner.bays.push({ state, material: i <= count / 2 ? p.material || q.material : q.material || p.material });
+      corner.bays.push({ state, material: i <= count / 2 ? p.material || q.material : q.material || p.material, yard: p.yard || q.yard });
       if (i === count) break;
       const cos = Math.cos(turn * i / count), sin = Math.sin(turn * i / count);
       const nx = ax * cos + az * sin, nz = az * cos - ax * sin, near = CORNER_RADIUS - 2 * WALK_WIDTH;
@@ -336,7 +348,7 @@ function layBand(edges: readonly Edge[], ids: readonly number[], closed: boolean
     corner.stations.push(to[0]);
     corner.bays.forEach((bay, i) => {
       const s = between(corner.stations[i], corner.stations[i + 1], 0.5);
-      if (under(s.x + (s.ox - s.x) / 4, s.z + (s.oz - s.z) / 4)) bay.state = 'no';
+      if (under(s.x + (s.ox - s.x) / 4, s.z + (s.oz - s.z) / 4)) bay.state = 'away';
     });
     corners.push(corner);
     all.push(corner);
@@ -348,7 +360,7 @@ function layBand(edges: readonly Edge[], ids: readonly number[], closed: boolean
     bays.push(...part.bays);
   }
   measure(stations);
-  return { stations, bays, closed };
+  return { stations, bays, closed, edges: ids.map(id => edges[id]) };
 }
 
 function measure(stations: Station[]) {
@@ -368,6 +380,10 @@ function runs({ bays }: Band, alike: (a: Bay, b: Bay) => boolean) {
   return out;
 }
 
+/** The bays on either side of a run. */
+const around = ({ bays, closed }: Band, from: number, to: number) => closed
+  ? [bays[(from || bays.length) - 1], bays[to % bays.length]] : [bays[from - 1], bays[to]] as (Bay | undefined)[];
+
 /** All of an island is in sight. Across an edge the neighbour must see all of it too. */
 const inSight = (ring: readonly Station[], size: number) => (['x', 'z'] as const).every(axis => {
   const low = Math.min(...ring.map(p => p[axis])), high = Math.max(...ring.map(p => p[axis]));
@@ -385,9 +401,9 @@ function settle(band: Band, size: number) {
     let paved = 0, bare = 0;
     bays.forEach((b, i) => {
       if (b.state === 'paved' || (b.state === 'median' && hole < REFUGE)) paved += length(i, i + 1);
-      else if (b.state !== 'no') bare += length(i, i + 1);
+      else if (!shut(b)) bare += length(i, i + 1);
     });
-    for (const b of bays) if (b.state !== 'no') b.state = paved > bare ? 'paved' : 'bare';
+    for (const b of bays) if (!shut(b)) b.state = paved > bare ? 'paved' : 'bare';
   }
   // Start a ring at a change, so no run is cut in two.
   const turn = (alike: (a: Bay, b: Bay) => boolean) => {
@@ -402,7 +418,6 @@ function settle(band: Band, size: number) {
   const last = bays.length;
   const beside = (from: number, to: number) => (closed || (from > 0 && to < last)) &&
     [bays[(from || last) - 1], bays[to % last]].every(b => b.state === 'paved');
-  const open = (b: Bay) => b.state === 'bare' || b.state === 'median';
   const kind = (a: Bay, b: Bay) => a.state === b.state || (open(a) && open(b));
   const same = (a: Bay, b: Bay) => (a.state === 'paved') === (b.state === 'paved');
   turn(kind);
@@ -416,22 +431,31 @@ function settle(band: Band, size: number) {
   turn(same);
   for (const [from, to] of runs(band, same)) {
     if (bays[from].state !== 'paved' || (closed && to - from === last)) continue;
-    // A scrap in the open country takes more to be worth it than one between two driveways.
-    const lonely = (i: number) => (closed || (i >= 0 && i < last)) && open(bays[(i + last) % last]);
-    if (length(from, to) < (lonely(from - 1) || lonely(to) ? 2 : 1) * SHORT_WALK) for (let i = from; i < to; i++) bays[i].state = 'bare';
+    const [before, after] = around(band, from, to);
+    // An end that narrows takes its own length.
+    const least = SHORT_WALK + NARROWS * [before, after].filter(without).length;
+    if (length(from, to) < (nowhere(before) || nowhere(after) ? LONE_WALK : least)) for (let i = from; i < to; i++) bays[i].state = 'bare';
   }
   turn(same);
   return { hole, whole };
 }
 
 /** The middle of a roundabout is edged all round, whatever its roads are and whoever lives there. */
-function circle({ stations, bays, closed }: Band, size: number, under: (x: number, z: number) => boolean) {
+function circle({ stations, bays, closed, edges }: Band, size: number, under: (x: number, z: number) => boolean) {
   const hole = closed ? -area(stations.slice(1)) : 0;
   if (hole < LAWN || hole > CIRCLE || !bays.some(b => b.material) || !inSight(stations, size)) return false;
-  if (4 * Math.PI * hole < (hole < ISLET ? ROUND_ISLET : ROUND) * stations[stations.length - 1].s ** 2) return false;
+  // The rounded corners alone make any narrow wedge a round spot. Judge it with its corners as sharp as the asphalt has them.
+  let full = hole, round = stations[stations.length - 1].s;
+  edges.forEach((e, i) => {
+    const turn = turnBetween(e, edges[(i + 1) % edges.length]), half = Math.tan(Math.max(0, Math.min(turn, 3)) / 2);
+    if (turn < MITRE) return;
+    full += CORNER_RADIUS ** 2 * (half - turn / 2);
+    round += CORNER_RADIUS * (2 * half - turn);
+  });
+  if (4 * Math.PI * full < ROUND * round ** 2) return false;
   bays.forEach((b, i) => {
     const p = between(stations[i], stations[i + 1], 0.5);
-    if (b.state !== 'no' || (!b.material && !under(p.x, p.z))) b.state = 'paved';
+    if (!shut(b) || (!b.material && !under(p.x, p.z))) b.state = 'paved';
   });
   for (const p of stations) { p.ox = p.x + (p.ox - p.x) * STONE; p.oz = p.z + (p.oz - p.z) * STONE; }
   return true;
@@ -490,16 +514,19 @@ export function streetWalks(out: EdgeMesh, input: readonly WalkRoad[], toMerc: n
   const under = (x: number, z: number) => !!plan.under?.(x * toMerc, z * toMerc);
   const footing = (e: Edge, t: number): Bay['state'] => {
     const road = roads[e.road];
-    if (!road.material || (e.part === 1 && road.openB) || (e.part === 3 && road.openA)) return 'no';
+    if (road.climbs || (road.material && ((e.part === 1 && road.openB) || (e.part === 3 && road.openA)))) return 'away';
+    if (!road.material) return 'no';
     const [x, z] = edgePoint(e, t, WALK_WIDTH / 2 - CORNER_RADIUS), [nx, nz] = edgeNormal(e, t);
     if (Math.min(x, z) < -OVER_EDGE || Math.max(x, z) > size + OVER_EDGE) return 'far';
-    if (under(x, z)) return 'no';
+    if (under(x, z)) return 'away';
     return plan.footing(e.road, x * toMerc, z * toMerc, nx, nz);
   };
 
   const corners: Corner[] = [], paved = new Set<Bay>(), firstIndex = out.index.length, firstVertex = out.ground.length;
   for (const { edges: ids, closed } of outlineRings(edges)) {
     const band = layBand(edges, ids, closed, roads, footing, under, corners);
+    // Nothing but rounded corners: a spot in a wedge too narrow for a pavement along its sides.
+    if (closed && ids.reduce((sum, id) => sum + (edges[id].to - edges[id].from) * (isArc(edges[id]) ? roads[edges[id].road].half : 1), 0) < CORNER_RADIUS) continue;
     const stone = circle(band, size, under), { hole, whole } = settle(band, size), { stations, bays } = band;
     const all = closed && bays.every(b => b.state === 'paved');
     // The speck of grass in the middle of a small paved island is paved too.
@@ -507,7 +534,10 @@ export function streetWalks(out: EdgeMesh, input: readonly WalkRoad[], toMerc: n
     for (const [from, to] of runs(band, (a, b) => (a.state === 'paved') === (b.state === 'paved'))) {
       if (bays[from].state !== 'paved') continue;
       const run = { stations: stations.slice(from, to + 1), bays: bays.slice(from, to) };
-      const rim = pave(out, run, dips(run, paths, landings, all), toMerc, !all, filled, stone ? STONE : 1);
+      // Round the corner of a driveway it comes up to the mouth at full width: it goes on behind it.
+      const turns = [cornerAt(band, from, 1), cornerAt(band, to, -1)];
+      const narrows = all || stone ? [false, false] : around(band, from, to).map((b, i) => without(b) || b?.state === 'no' && !turns[i] || nowhere(b));
+      const rim = pave(out, run, dips(run, paths, landings, all), toMerc, !all, filled, stone ? STONE : 1, narrows);
       if (filled) {
         const index = earcut(rim.flatMap(v => [out.positions[3 * v], out.positions[3 * v + 2]]), undefined, 2);
         for (let i = 0; i < index.length; i += 3) face(out, rim[index[i]], rim[index[i + 1]], rim[index[i + 2]]);
@@ -526,6 +556,14 @@ export function streetWalks(out: EdgeMesh, input: readonly WalkRoad[], toMerc: n
   fillCorners(out, roads, asphaltOutline(roads, near, 0), edges, corners.filter(c => paved.has(c.bays[0])), plan, toMerc);
   clipToTile(out, firstIndex, firstVertex);
   fitTerrain(out);
+}
+
+/** Whether the walk that starts or ends at this station goes round a real corner there, not a bend. */
+function cornerAt({ stations, bays }: Band, end: number, step: 1 | -1) {
+  let i = end;
+  while (bays[step > 0 ? i : i - 1]?.road === undefined && bays[step > 0 ? i : i - 1]) i += step;
+  const p = stations[end], q = stations[i], ax = p.ox - p.x, az = p.oz - p.z, bx = q.ox - q.x, bz = q.oz - q.z;
+  return ax * bx + az * bz < Math.SQRT1_2 * Math.hypot(ax, az) * Math.hypot(bx, bz);
 }
 
 /** Where the walk comes down to the road: at the painted crossings and at the footpaths over it. */
@@ -564,7 +602,7 @@ function dips({ stations, bays }: Part, paths: Buckets<Capsule>, landings: Bucke
 }
 
 /** Lay a paved run. Returns the vertices along its back edge. */
-function pave(out: EdgeMesh, { stations, bays }: Part, low: Dip[], toMerc: number, dropped: boolean, filled: boolean, across: number): number[] {
+function pave(out: EdgeMesh, { stations, bays }: Part, low: Dip[], toMerc: number, dropped: boolean, filled: boolean, across: number, narrows: boolean[]): number[] {
   const start = stations[0].s, end = stations[stations.length - 1].s, length = end - start;
   const ramp = Math.min(RAMP, length * 0.25);
   const rise = dropped ? RISE * Math.min(1, Math.max(0, length - 5) / 4) : RISE;
@@ -575,6 +613,23 @@ function pave(out: EdgeMesh, { stations, bays }: Part, low: Dip[], toMerc: numbe
   };
   const creases = low.flatMap(d => [d.s - d.flat - d.ramp, d.s - d.flat, d.s + d.flat, d.s + d.flat + d.ramp]);
   if (dropped) creases.push(start + ramp, end - ramp);
+  /** Where a narrowing run ends in a corner only its kerb stone goes round: the back of the walk would fold there. */
+  const sides = bays.flatMap((b, i) => b.road === undefined ? [] : [i]);
+  const first = narrows[0] && sides.length ? stations[sides[0]].s : start, last = narrows[1] && sides.length ? stations[sides[sides.length - 1] + 1].s : end;
+  /** the share of its width the walk has here */
+  const room = Math.min(NARROWS, (last - first) / 3);
+  const share = (s: number) => {
+    const t = Math.max(0, Math.min(narrows[0] ? (s - first) / room : 1, narrows[1] ? (last - s) / room : 1, 1));
+    return Math.max(0.08, t * (2 - t));
+  };
+  const narrowed = (p: Station): Station => {
+    const k = share(p.s);
+    return k < 1 ? { ...p, ox: p.x + (p.ox - p.x) * k, oz: p.z + (p.oz - p.z) * k } : p;
+  };
+  for (const n of [1, 2, 3, 4, 5, 6]) {
+    if (narrows[0]) creases.push(first + room * n / 6);
+    if (narrows[1]) creases.push(last - room * n / 6);
+  }
   creases.sort((a, b) => a - b);
 
   // A road with no pavement of its own takes the pattern of the one beside it.
@@ -585,11 +640,11 @@ function pave(out: EdgeMesh, { stations, bays }: Part, low: Dip[], toMerc: numbe
   stations.forEach((p, i) => {
     const q = stations[i + 1];
     const material = bays[Math.min(i, bays.length - 1)].material || line[line.length - 1]?.material || pattern;
-    line.push({ at: p, material });
+    line.push({ at: narrowed(p), material });
     if (!q) return;
     while (next < creases.length && creases[next] <= p.s + 1e-3) next++;
     for (; next < creases.length && creases[next] < q.s - 1e-3; next++) {
-      line.push({ at: between(p, q, (creases[next] - p.s) / (q.s - p.s)), material });
+      line.push({ at: narrowed(between(p, q, (creases[next] - p.s) / (q.s - p.s))), material });
     }
   });
   const kept = [line[0]];
@@ -610,7 +665,7 @@ function pave(out: EdgeMesh, { stations, bays }: Part, low: Dip[], toMerc: numbe
 
   const span = out.cell * out.grid, rim: number[] = [];
   const place = (p: Station, top: number, material: number) => {
-    const v = profile(out, p, top, material, across);
+    const v = profile(out, p, top, material, across * share(p.s));
     if (filled) {
       out.positions[3 * v + 10] = top;
       out.colors[3 * v + 9] = 128;

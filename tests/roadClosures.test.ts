@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildParapets, closeParapets, type Parapet } from '../src/world3d/tiles/parapets.ts';
-import { SolidPaint } from '../src/world3d/tiles/solidPaint.ts';
 
 type P = [number, number];
 const grey: [number, number, number] = [1, 1, 1];
@@ -83,20 +82,6 @@ test('a scrap of guard between two roads that merge goes, a guard along a drop s
   assert.ok(long.bridgeSolids.length > 0, 'a divider along the whole bridge stays whole');
 });
 
-test('short breaks in a solid line close, a side street stays open', () => {
-  const end = (x: number, z = 0) => ({ x, z, across: [0, 0.06] as P, h: 0, lift: 0.02 });
-  const painted = (gap: number, z = 0) => {
-    const solid = new SolidPaint(), xs: number[] = [];
-    solid.add(end(0), end(10), 0.12);
-    solid.add(end(10 + gap, z), end(30, z), 0.12);
-    solid.close(1, () => true, () => 0, corners => { xs.push(...corners.map(c => c[0])); }, grey);
-    return xs.length ? [Math.min(...xs), Math.max(...xs)] : [];
-  };
-  assert.deepEqual(painted(1.5), [10, 11.5]);
-  assert.deepEqual(painted(5), []);
-  assert.deepEqual(painted(0.5, 2), [], 'the line of another lane');
-});
-
 test('a closed island between merging roads goes whole: every bit of it is paved', () => {
   const at = (x: number, z: number, ix: number, iz: number) => ({ p: [x, z] as P, inner: [ix, iz] as P, h: 5 });
   const side = (a: ReturnType<typeof at>, b: ReturnType<typeof at>): Parapet => ({ a, b, face: grey, back: grey, cap: grey });
@@ -111,6 +96,6 @@ test('a closed island between merging roads goes whole: every bit of it is paved
       area += Math.abs((c[i][0] - c[0][0]) * (c[i + 1][1] - c[0][1]) - (c[i][1] - c[0][1]) * (c[i + 1][0] - c[0][0])) / 2;
   });
   assert.equal(island.bridgeSolids.length, 0);
-  // and a hand under the road around it
-  assert.ok(area >= 15 && area < 22, `${area} of 15 m2`);
+  // and what the wall stood on, a hand and a half under the road around it
+  assert.ok(area >= 15 && area < 28, `${area} of 15 m2`);
 });

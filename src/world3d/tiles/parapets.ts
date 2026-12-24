@@ -126,7 +126,8 @@ const REACH = 4;
 /** A slit this narrow (m) at the end of the wall: from there on the two roads are one. */
 const MERGE = 2;
 
-type Beside = (x: number, z: number, h: number) => number | null;
+/** The pavement of another road there, if it lies `within` so much (m) of the height `h`. */
+type Beside = (x: number, z: number, h: number, within?: number) => number | null;
 
 /** Drop the scraps of a divider where two roads run together into one surface: a wall that
  * starts at nothing and ends in the middle of the pavement. The slit it stood over is
@@ -150,32 +151,32 @@ function mergeDividers(mesh: Mesh, scale: number, beside: Beside, pave: (corners
     if (run) run.push(wall); else runs.set(key, [wall]);
   }
   // From the outer face of the wall across to the other road's pavement.
-  const across = (p: Pt, inner: Pt, h: number) => {
+  const across = (p: Pt, inner: Pt, h: number, within?: number) => {
     const dx = p[0] - inner[0], dz = p[1] - inner[1], len = Math.hypot(dx, dz) || 1;
     const at = (d: number): Pt => [p[0] + dx / len * d * scale, p[1] + dz / len * d * scale];
     for (let d = 0.1; d <= REACH; d += 0.15) {
-      const y = beside(...at(d), h);
+      const y = beside(...at(d), h, within);
       if (y != null) return { d, q: at(d + 0.05), y };
     }
     return null;
   };
-  // The outline of a closed island, end to end; null where the run is no single loop.
+  // Both ends of every wall round a closed island, in turn; null where the run is no single loop.
   const outline = (run: Parapet[]): End[] | null => {
     const near = (a: End, b: End) => tipKey(a.p) === tipKey(b.p) && Math.abs(a.h - b.h) < ONE_SURFACE;
-    const rest = run.slice(1), loop = [run[0].a];
+    const rest = run.slice(1), loop = [run[0].a, run[0].b];
     let end = run[0].b;
     while (rest.length) {
       const i = rest.findIndex(({ a, b }) => near(a, end) || near(b, end));
       if (i < 0) return null;
       const [{ a, b }] = rest.splice(i, 1);
-      loop.push(end);
-      end = near(a, end) ? b : a;
+      const on = near(a, end);
+      loop.push(on ? a : b, end = on ? b : a);
     }
     return near(end, loop[0]) ? loop : null;
   };
   const own = (end: End) => beside(end.p[0] + (end.inner[0] - end.p[0]) * 0.2, end.p[1] + (end.inner[1] - end.p[1]) * 0.2, end.h) ?? end.h + BASE;
-  // The patch reaches a hand under the road it closes up to, so no seam shows between them.
-  const lap = (end: End): Corner => [end.p[0] + (end.inner[0] - end.p[0]) * 0.5, end.p[1] + (end.inner[1] - end.p[1]) * 0.5, own(end), -0.015];
+  // The patch reaches under the road it closes up to as far as the wall stood, so no seam shows between them.
+  const lap = (end: End): Corner => [...end.inner, own(end), -0.015];
   const remove = (run: Parapet[]) => run.forEach(wall => {
     gone.add(wall);
     // What carried it stays, its top edge under the paving.
@@ -192,7 +193,9 @@ function mergeDividers(mesh: Mesh, scale: number, beside: Beside, pave: (corners
     const ends = loose.get(key);
     if (length > (ends ? DIVIDER : 2 * DIVIDER)) continue;
     const mix = (a: Pt, b: Pt): Pt => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-    const faces = run.map(({ a, b }) => [across(a.p, a.inner, a.h), across(mix(a.p, b.p), mix(a.inner, b.inner), (a.h + b.h) / 2), across(b.p, b.inner, b.h)]);
+    // Round a closed island the roads touch at both ends: they are one storey even where one lies a step higher.
+    const within = ends ? ONE_SURFACE : 2 * ONE_SURFACE;
+    const faces = run.map(({ a, b }) => [across(a.p, a.inner, a.h, within), across(mix(a.p, b.p), mix(a.inner, b.inner), (a.h + b.h) / 2, within), across(b.p, b.inner, b.h, within)]);
     const hits = faces.flat().filter(Boolean).length / (faces.length * 3);
     const merges = !ends || ends.some(end => (across(end.p, end.inner, end.h)?.d ?? Infinity) <= MERGE);
     if (length > CRUMB && (hits < 0.9 || !merges)) continue;
@@ -210,11 +213,22 @@ function mergeDividers(mesh: Mesh, scale: number, beside: Beside, pave: (corners
     remove(run);
     run.forEach(({ a, b, face }, i) => {
       const [u, , v] = faces[i];
-      if (!u || !v || Math.max(u.d, v.d) < 0.12) return;
-      const top: Corner[] = [lap(a), lap(b), [...v.q, v.y, -0.015], [...u.q, u.y, -0.015]];
-      cover(top, face);
+      if (!u || !v) return;
+      // The other road bends its own way along a long straight wall.
+      const from = lap(a), to = lap(b), steps = Math.ceil(Math.hypot(a.p[0] - b.p[0], a.p[1] - b.p[1]) / scale);
+      const at = (n: number) => {
+        const t = n / steps, on = (p: Pt, q: Pt): Pt => [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
+        const hit = n === 0 ? u : n === steps ? v : across(on(a.p, b.p), on(a.inner, b.inner), a.h + (b.h - a.h) * t);
+        return hit && { hit, own: [...on(a.inner, b.inner), from[2] + (to[2] - from[2]) * t, -0.015] as Corner, other: [...hit.q, hit.y, -0.015] as Corner };
+      };
+      for (let n = 1, p = at(0)!; n <= steps; n++) {
+        const q = at(n);
+        if (!q) continue;
+        if (Math.max(p.hit.d, q.hit.d) > 0.12) cover([p.own, q.own, q.other, p.other], face);
+        p = q;
+      }
       // Close the slit at its open mouth, down into the bank.
-      for (const [end, hit, y] of [[a, u, top[0][2]], [b, v, top[1][2]]] as const) {
+      for (const [end, hit, y] of [[a, u, from[2]], [b, v, to[2]]] as const) {
         if (hit.d < 0.2 || !ends?.includes(end)) continue;
         mesh.quad([[...end.p, y, -1.5], [...hit.q, hit.y, -1.5], [...hit.q, hit.y, 0], [...end.p, y, 0]], face);
       }

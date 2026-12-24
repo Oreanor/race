@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { driveTerrainHeight, groundRoadLines, planBridges } from '../src/world3d/tiles/worldTile.ts';
 import { stairTower } from '../src/world3d/tiles/footbridge.ts';
-import { planRoadNetwork, ROAD_GRADE, ROAD_GRADE_MAX, ROAD_CLEARANCE, ROAD_CLEARANCE_MIN, ROAD_CREST_GIVE, type RoadWay } from '../src/world3d/tiles/roadNetwork.ts';
+import { HIGHWAY_GRADE, ONE_SURFACE, planRoadNetwork, ROAD_GRADE, ROAD_GRADE_MAX, ROAD_CLEARANCE, ROAD_CLEARANCE_MIN, ROAD_CREST_GIVE, type RoadDeck, type RoadWay } from '../src/world3d/tiles/roadNetwork.ts';
 import { buildRoadSurface, deckHeight, deckSections, deckSideOpening, pavementHeight, roadPavement, surfaceHeight } from '../src/world3d/tiles/roadSurface.ts';
 
 type Way = { lines: { x: number; y: number }[][]; bridge: boolean; level: number; foot: boolean };
@@ -240,6 +240,39 @@ test('only the edge shared with a draped fork stays on the terrain as the other 
   assert.ok(Math.abs(deckHeight(ramp, i, ...left) - 10) < 1e-6);
   assert.ok(deckHeight(ramp, i, ...right) > 10.5);
   assert.equal(deckHeight(ramp, i, x, z), ramp.h[i]);
+});
+
+test('an edge lying on a street lets go gradually as its own road climbs', () => {
+  const street = { bridge: false, level: 0, width: 8, half: 5.5 };
+  const plan = planRoadNetwork(new Map([
+    [1, line([[100, 100], [210, 100]], { width: 8, half: 5.5 })],
+    [2, line([[0, 100], [100, 100]], street)],
+    [3, line([[108, 0], [108, 200]], street)],
+    [4, line([[0, 108], [100, 108]], street)],
+  ]), 240, 240, { ...flat, groundAt: flat.driveAt });
+  const ramp = plan.get(2)!.decks[0], sections = deckSections(ramp, 5.5, true);
+  let before: number | undefined, high = 0;
+  for (const [i, { left, right, x, z }] of sections.entries()) for (const edge of [right, left]) {
+    const h = deckHeight(ramp, i, ...edge), axis = deckHeight(ramp, i, x, z), across = Math.hypot(edge[0] - x, edge[1] - z);
+    assert.ok(axis - h <= 0.21 * across, `a slope of ${(axis - h) / across} across at ${x}`);
+    if (edge === right) continue;
+    if (before != null && i) assert.ok(Math.abs(h - before) < 0.3 * (ramp.s[i] - ramp.s[i - 1]) + 0.05, `the edge jumps from ${before} to ${h} at ${x}`);
+    before = h; high = Math.max(high, axis);
+  }
+  assert.ok(high > 12, 'the road does climb');
+});
+
+test('a tram along the edge of a street bridge keeps to its deck', () => {
+  const plan = planBridges(new Map([
+    [1, line([[50, 100], [250, 100]], { width: 8, half: 5.5 })],
+    [2, line([[50, 105.5], [250, 105.5]], { rail: true, tram: true, half: 2.1 })],
+    [3, line([[150, 0], [150, 200]], { bridge: false, level: 0, width: 8, half: 5.5 })],
+  ]), 300, 300, flat);
+  const [road, tram] = [1, 2].map(id => plan.get(id)!.decks[0]);
+  tram.pts.forEach(([x], i) => {
+    const n = road.pts.findIndex(p => p[0] >= x - 1e-6);
+    assert.ok(Math.abs(tram.h[i] - road.h[n]) < 0.35, `${tram.h[i]} on ${road.h[n]} at ${x}`);
+  });
 });
 
 test('a lift in a narrow median shares the same footprint for glass and collisions', () => {
@@ -626,6 +659,47 @@ test('a bridge running along over a lower road clears it all the way, not only a
   ]), 400, 400, { ...flat, groundAt: flat.driveAt });
   const deck = plan.get(1)!.decks[0];
   assert.ok(deck.h.every(h => h - 10 >= ROAD_CLEARANCE - 1e-6), `lowest ${Math.min(...deck.h) - 10} m over the road under it`);
+});
+
+test('a slip road keeps its headroom under a motorway beside the ramp it will join', () => {
+  // The Edobashi junction in Tokyo: a ramp leaves the upper motorway and comes down to a slip
+  // road that has just passed under that motorway. Until they join, only the shoulders touch.
+  const road = (level: number, ramp: boolean, ...points: [number, number][]) => ({
+    lines: [points.map(([x, y]) => ({ x: x + 400, y: y + 200 }))], bridge: true, foot: false,
+    level, ramp, oneway: true, width: 8.1, half: 5.55,
+  });
+  const plan = planRoadNetwork(new Map<number, RoadWay>([
+    [1, road(4, false, [-400, 0], [-90, 0], [400, 0])],
+    [2, road(4, true, [-90, 0], [-40, -5.5], [0, -10])],
+    [3, road(2, true, [0, -10], [120, -24])],
+    [4, road(2, true, [-400, 150], [-60, 6], [0, 0], [60, -8], [120, -24])],
+    [5, road(2, true, [120, -24], [400, -60])],
+  ]), 800, 800, flat);
+  const height = (id: number, x: number) => {
+    const deck = plan.get(id)!.decks[0], i = deck.pts.findIndex(p => p[0] > x + 400);
+    const [a, b] = [deck.pts[i - 1], deck.pts[i]];
+    return deck.h[i - 1] + (deck.h[i] - deck.h[i - 1]) * (x + 400 - a[0]) / (b[0] - a[0]);
+  };
+  for (let x = -40; x <= 25; x += 5) {
+    const room = height(1, x) - height(4, x);
+    assert.ok(room > ROAD_CLEARANCE_MIN - ROAD_CREST_GIVE, `${room.toFixed(2)} m at ${x}`);
+  }
+  assert.ok(Math.abs(height(3, 100) - height(4, 100)) < ONE_SURFACE, 'level where their lanes meet');
+});
+
+test('a motorway crosses a farm track on a low, gentle bank and a street on a full storey', () => {
+  const ground = { bridge: false, foot: false, level: 0, width: 8, half: 5.5 };
+  const plan = (over: string, under: string) => planRoadNetwork(new Map<number, RoadWay>([
+    [1, { ...ground, cls: over, lines: [[{ x: 0, y: 400 }, { x: 800, y: 400 }]] }],
+    [2, { ...ground, cls: under, level: -1, underpass: true, lines: [[{ x: 400, y: 380 }, { x: 400, y: 420 }]] }],
+    [3, { ...ground, cls: under, lines: [[{ x: 400, y: 0 }, { x: 400, y: 380 }], [{ x: 400, y: 420 }, { x: 400, y: 800 }]] }],
+  ]), 800, 800, { ...flat, groundAt: flat.driveAt }).get(1)!.decks[0];
+  const top = (deck: RoadDeck) => Math.max(...deck.h.map((h, i) => h - deck.bed[i]));
+  const steepest = (deck: RoadDeck) => Math.max(...deck.h.slice(1).map((h, i) => Math.abs(h - deck.h[i]) / (deck.s[i + 1] - deck.s[i])));
+  const bank = plan('motorway', 'track'), street = plan('secondary', 'minor');
+  assert.ok(Math.abs(top(bank) - ROAD_CLEARANCE_MIN) < 0.1, `${top(bank)} m over the track`);
+  assert.ok(steepest(bank) < HIGHWAY_GRADE + 1e-6, `${steepest(bank)} on the bank`);
+  assert.ok(top(street) > ROAD_CLEARANCE - ROAD_CREST_GIVE - 1e-6, `${top(street)} m over the street`);
 });
 
 test('a flyover above a roof does not conceal a lower deck inside the building', () => {
